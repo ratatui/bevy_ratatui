@@ -69,7 +69,8 @@ For splitting the terminal into regions with Ratatui layouts, see the
 [layout example](examples/layout.rs), and the
 [layout stress test](examples/layout_test.rs) for nested layouts, every
 constraint and flex mode, and every widget. For a larger multi-file game
-example, see the [snake example](examples/snake/README.md).
+example, see the [snake example](examples/snake/README.md). For several
+systems drawing one frame, see the [multi_draw example](examples/multi_draw.rs).
 
 ## features
 
