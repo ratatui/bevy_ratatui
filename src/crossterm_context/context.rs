@@ -14,15 +14,13 @@ use ratatui::{
     crossterm::{
         ExecutableCommand, cursor,
         event::{
-            DisableFocusChange, EnableFocusChange, KeyboardEnhancementFlags,
+            DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+            EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags,
             PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
         },
         terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
     },
 };
-
-#[cfg(feature = "mouse")]
-use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 
 static ACTIVE: Mutex<Option<Session>> = Mutex::new(None);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -38,7 +36,7 @@ struct Session {
     raw: bool,
     focus: bool,
     kitty: bool,
-    #[cfg(feature = "mouse")]
+    paste: bool,
     mouse: bool,
 }
 
@@ -71,7 +69,9 @@ impl Session {
         if self.kitty {
             record(out.execute(PopKeyboardEnhancementFlags).map(drop));
         }
-        #[cfg(feature = "mouse")]
+        if self.paste {
+            record(out.execute(DisableBracketedPaste).map(drop));
+        }
         if self.mouse {
             record(out.execute(DisableMouseCapture).map(drop));
         }
@@ -132,7 +132,7 @@ impl CrosstermContext {
             raw,
             kitty: false,
             focus: false,
-            #[cfg(feature = "mouse")]
+            paste: false,
             mouse: false,
         });
         Ok(Self { terminal, id })
@@ -196,8 +196,27 @@ impl CrosstermContext {
             .is_some_and(|s| s.id == self.id && s.focus)
     }
 
+    /// Enable bracketed paste for this session.
+    pub fn enable_bracketed_paste(&self) -> io::Result<()> {
+        let mut guard = active();
+        let Some(session) = guard.as_mut().filter(|s| s.id == self.id) else {
+            return Err(io::Error::other("crossterm session is not active"));
+        };
+        if !session.paste {
+            stdout().execute(EnableBracketedPaste)?;
+            session.paste = true;
+        }
+        Ok(())
+    }
+
+    /// Whether this session has bracketed paste enabled.
+    pub fn bracketed_paste_enabled(&self) -> bool {
+        active()
+            .as_ref()
+            .is_some_and(|s| s.id == self.id && s.paste)
+    }
+
     /// Enable mouse capture for this session.
-    #[cfg(feature = "mouse")]
     pub fn enable_mouse_capture(&self) -> io::Result<()> {
         let mut guard = active();
         let Some(session) = guard.as_mut().filter(|s| s.id == self.id) else {
@@ -211,7 +230,6 @@ impl CrosstermContext {
     }
 
     /// Whether this session captures mouse input.
-    #[cfg(feature = "mouse")]
     pub fn mouse_enabled(&self) -> bool {
         active()
             .as_ref()

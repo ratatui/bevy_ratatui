@@ -11,11 +11,6 @@ fn main() {
             let status = std::process::Command::new("python3")
                 .arg(script)
                 .arg(exe)
-                .env(
-                    "PTY_KEYBOARD",
-                    if cfg!(feature = "keyboard") { "1" } else { "" },
-                )
-                .env("PTY_MOUSE", if cfg!(feature = "mouse") { "1" } else { "" })
                 .status();
             assert!(status.expect("python3").success(), "pty scenarios failed");
         }
@@ -32,10 +27,11 @@ mod scenario {
     };
 
     use bevy::{
+        app::PluginGroupBuilder,
         ecs::schedule::{LogLevel, ScheduleBuildSettings},
         prelude::*,
     };
-    use bevy_ratatui::{ContextSystems, RatatuiContext, RatatuiPlugins};
+    use bevy_ratatui::{ContextSystems, RatatuiContext, RatatuiPlugins, context::ContextPlugin};
 
     pub fn run(scenario: &str) {
         match scenario {
@@ -129,8 +125,8 @@ mod scenario {
                              mut exit: MessageWriter<AppExit>|
                              -> Result {
                                 assert!(context.kitty_enabled());
-                                #[cfg(feature = "mouse")]
                                 assert!(context.mouse_enabled());
+                                assert!(context.bracketed_paste_enabled());
                                 draw(context)?;
                                 exit.write_default();
                                 Ok(())
@@ -139,18 +135,11 @@ mod scenario {
                     )
                     .run();
             }
-            #[cfg(feature = "keyboard")]
             "startup_kitty" => {
                 use bevy_ratatui::translation::{Capability, Detected};
 
                 let mut app = App::new();
-                app.add_plugins((
-                    MinimalPlugins,
-                    RatatuiPlugins {
-                        enable_input_forwarding: true,
-                        ..plugins(false, false)
-                    },
-                ));
+                app.add_plugins((MinimalPlugins, plugins(false, false)));
                 strict_startup(&mut app, false);
                 app.add_systems(Startup, |context: Res<RatatuiContext>| {
                     assert!(context.enable_kitty_protocol().expect("kitty"));
@@ -163,9 +152,8 @@ mod scenario {
                 let context = app.world().resource::<RatatuiContext>();
                 assert!(context.focus_reporting_enabled());
             }
-            #[cfg(feature = "keyboard")]
             "forwarding" | "forwarding_panic" => forwarding(scenario == "forwarding_panic"),
-            #[cfg(feature = "keyboard")]
+            "kitty_paste" => kitty_paste(),
             "focus_unavailable" => {
                 let context = RatatuiContext::init().expect("a context");
                 RatatuiContext::restore().expect("restored");
@@ -190,22 +178,21 @@ mod scenario {
                 let mut old = RatatuiContext::init().expect("first context");
                 assert!(old.enable_kitty_protocol().expect("kitty"));
                 assert!(old.kitty_enabled());
-                #[cfg(feature = "mouse")]
-                {
-                    old.enable_mouse_capture().expect("mouse");
-                    assert!(old.mouse_enabled());
-                }
+                old.enable_mouse_capture().expect("mouse");
+                assert!(old.mouse_enabled());
+                old.enable_bracketed_paste().expect("paste");
+                assert!(old.bracketed_paste_enabled());
                 old.draw(|frame| frame.render_widget("first", frame.area()))
                     .expect("drawn");
                 RatatuiContext::restore().expect("restored");
                 RatatuiContext::restore().expect("second restore is no-op");
                 assert!(!old.kitty_enabled());
-                #[cfg(feature = "mouse")]
                 assert!(!old.mouse_enabled());
+                assert!(!old.bracketed_paste_enabled());
                 let new = RatatuiContext::init().expect("resumed context");
                 assert!(new.enable_kitty_protocol().expect("kitty resumed"));
-                #[cfg(feature = "mouse")]
                 new.enable_mouse_capture().expect("mouse resumed");
+                new.enable_bracketed_paste().expect("paste resumed");
                 drop(old);
                 eprint!("<STALE-DROPPED>");
                 drop(new);
@@ -248,7 +235,6 @@ mod scenario {
         }
     }
 
-    #[cfg(feature = "keyboard")]
     fn forwarding(panic_after_input: bool) {
         use bevy::input::keyboard::Key;
         use bevy_ratatui::{
@@ -258,13 +244,7 @@ mod scenario {
         use std::time::{Duration, Instant};
 
         let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            RatatuiPlugins {
-                enable_input_forwarding: true,
-                ..plugins(true, false)
-            },
-        ));
+        app.add_plugins((MinimalPlugins, plugins(true, false)));
         app.update();
         assert_eq!(
             app.world().resource::<Detected>().0,
@@ -302,12 +282,72 @@ mod scenario {
         }
     }
 
-    fn plugins(kitty: bool, mouse: bool) -> RatatuiPlugins {
-        RatatuiPlugins {
+    fn kitty_paste() {
+        use bevy::input::keyboard::Key;
+        use bevy_ratatui::{
+            crossterm::event,
+            event::PasteMessage,
+            translation::{Capability, Detected},
+        };
+        use std::time::{Duration, Instant};
+
+        #[derive(Resource, Default)]
+        struct Pasted(Vec<String>);
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, plugins(true, false)))
+            .init_resource::<Pasted>()
+            .add_systems(
+                Update,
+                |mut reader: MessageReader<PasteMessage>, mut pasted: ResMut<Pasted>| {
+                    for msg in reader.read() {
+                        pasted.0.push(msg.0.clone());
+                    }
+                },
+            );
+        app.update();
+        assert_eq!(
+            app.world().resource::<Detected>().0,
+            Capability::KEY_RELEASE
+        );
+        assert!(
+            app.world()
+                .resource::<RatatuiContext>()
+                .bracketed_paste_enabled()
+        );
+
+        eprint!("<SEND-PASTE>");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.world().resource::<Pasted>().0.is_empty() {
+            assert!(Instant::now() < deadline, "timed out waiting for paste");
+            event::poll(Duration::from_millis(10)).expect("driver input");
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Pasted>().0, ["hello world"]);
+        assert_eq!(
+            app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .get_pressed()
+                .count(),
+            0,
+            "bracketed paste leaked held physical keys"
+        );
+        assert_eq!(
+            app.world()
+                .resource::<ButtonInput<Key>>()
+                .get_pressed()
+                .count(),
+            0,
+            "bracketed paste leaked held logical keys"
+        );
+    }
+
+    fn plugins(kitty: bool, mouse: bool) -> PluginGroupBuilder {
+        RatatuiPlugins.set(ContextPlugin {
             enable_kitty_protocol: kitty,
             enable_mouse_capture: mouse,
             ..default()
-        }
+        })
     }
 
     /// Enforces strict ambiguity detection on `PreStartup` and `Startup`, and configures

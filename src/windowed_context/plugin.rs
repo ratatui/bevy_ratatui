@@ -1,7 +1,7 @@
 use bevy::{
     camera::RenderTarget,
     ecs::query::QueryData,
-    input::InputSystems,
+    input::{InputSystems, mouse::MouseScrollPixelsPerLine},
     math::DVec2,
     prelude::*,
     ui::{DefaultUiCamera, UiSystems},
@@ -10,7 +10,7 @@ use bevy::{
 use bevy_terminal_ratatui::prelude::*;
 use ratatui::layout::Position;
 
-use crate::RatatuiContext;
+use crate::{MouseCell, RatatuiContext};
 
 /// A plugin that, rather than drawing to a terminal buffer, renders the ratatui buffer to a 2D
 /// texture with `bevy_terminal`, and displays the result in a window. The grid is resized to fill
@@ -45,41 +45,23 @@ use crate::RatatuiContext;
 /// `Update` (or in `PostUpdate` ordered `.before(TerminalSystems::Sync)`). Drawing in `Last`
 /// shows one frame late.
 ///
-/// For mouse input, [`WindowedCursor`] is the cell under the cursor.
+/// For mouse input, [`MouseCell`] is the cell under the cursor.
 pub struct WindowedPlugin;
 
 /// System set for [`WindowedPlugin`]'s per-frame `PreUpdate` systems (window scaling, grid
-/// fitting, and [`WindowedCursor`] tracking; one-shot view/camera setup runs outside the set).
+/// fitting, and [`MouseCell`] tracking; one-shot view/camera setup runs outside the set).
 ///
 /// Ordered after Bevy's [`InputSystems`](bevy::input::InputSystems) and before
 /// [`UiSystems::Focus`](bevy::ui::UiSystems::Focus) in `PreUpdate`, so a `PreUpdate` system
 /// ordered `.after(WindowedSystems)` observes both fresh Bevy mouse/keyboard input and this
-/// frame's [`WindowedCursor`] (and resized [`RatatuiContext`]).
+/// frame's [`MouseCell`] (and resized [`RatatuiContext`]).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WindowedSystems;
-
-/// The terminal cell under the mouse cursor, updated in `PreUpdate` in [`WindowedSystems`]
-/// (after Bevy's [`InputSystems`](bevy::input::InputSystems)) from the current pointer position
-/// against the last completed UI layout and measured grid.
-///
-/// It is `None` before UI layout has run, while there is no unique primary window, while the
-/// terminal view is hidden, transparent, not drawn, or showing another image, when its camera is
-/// missing, inactive, not a 2D/3D UI camera, or not targeting the primary window, or while the
-/// cursor is outside the visible terminal. It does not check occlusion by other UI nodes and
-/// assumes the plugin-managed view keeps its default image box and orientation.
-///
-/// Order `PreUpdate` consumers `.after(WindowedSystems)` to observe both fresh Bevy input and
-/// this frame's cursor position.
-///
-/// Windowed mode has no mouse messages of its own. Read this with Bevy's
-/// `ButtonInput<MouseButton>` and `MouseWheel` to know which cell a click or a scroll is over.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WindowedCursor(pub Option<Position>);
 
 impl Plugin for WindowedPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(RatatuiSourcePlugin::<RatatuiContext>::default())
-            .init_resource::<WindowedCursor>()
+            .init_resource::<MouseCell>()
             .configure_sets(
                 PreUpdate,
                 WindowedSystems.after(InputSystems).before(UiSystems::Focus),
@@ -201,6 +183,7 @@ fn fit_to_window(
     ui_scale: Option<Res<UiScale>>,
     texture: Single<&TerminalTexture, With<RatatuiContext>>,
     mut context: ResMut<RatatuiContext>,
+    mut scroll_px: Option<ResMut<MouseScrollPixelsPerLine>>,
 ) {
     let window_size = window.resolution.physical_size().as_vec2();
     // A minimized window has no size; keep the grid, and what is drawn in it, until it returns.
@@ -214,6 +197,13 @@ fn fit_to_window(
     // `bevy_terminal` clamped the scale. Whole pixels divide into whole cells exactly, which
     // sizes in UI pixels do not at fractional scales.
     let raster_per_window = cell.raster_scale() / ui_scale_factor(&window, ui_scale.as_deref());
+    // Calibrate Bevy's pixel-to-line scroll ratio to one terminal row in window physical pixels.
+    if let Some(scroll_px) = scroll_px.as_deref_mut() {
+        let px_per_line = cell.physical_size().y / raster_per_window;
+        if px_per_line.is_finite() && px_per_line > 0.0 && **scroll_px != px_per_line {
+            **scroll_px = px_per_line;
+        }
+    }
     // A window larger than a texture can be is filled as far as one reaches.
     let grid = cell.grid_for(window_size * raster_per_window);
     // Compared first, so that an unchanged context is not marked changed.
@@ -234,14 +224,14 @@ struct TerminalViewLayout {
 
 /// Finds the cell under the cursor in the terminal as it was last laid out by Bevy UI.
 ///
-/// Clears [`WindowedCursor`] whenever there is no unique primary window, no measured terminal
+/// Clears [`MouseCell`] whenever there is no unique primary window, no measured terminal
 /// texture, or no visible, laid-out view displaying it.
 fn track_cursor(
     window: Option<Single<(Entity, &Window), With<PrimaryWindow>>>,
     texture: Option<Single<&TerminalTexture, With<RatatuiContext>>>,
     view: Option<Single<TerminalViewLayout, With<TerminalView>>>,
     cameras: Query<(&Camera, &RenderTarget), UiCameraFilter>,
-    mut cursor: ResMut<WindowedCursor>,
+    mut cursor: ResMut<MouseCell>,
 ) {
     let cell = || {
         let &(window_entity, window) = window.as_deref()?;
@@ -337,7 +327,7 @@ fn track_cursor(
         (cell.cmpge(DVec2::ZERO).all() && cell.cmplt(dimensions).all())
             .then(|| Position::new(cell.x as u16, cell.y as u16))
     };
-    let cell = WindowedCursor(cell());
+    let cell = MouseCell(cell());
     // Compared first, so that systems run on its change only when the cell does.
     if *cursor != cell {
         *cursor = cell;

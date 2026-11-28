@@ -48,14 +48,32 @@ impl WindowedContext {
         false
     }
 
+    /// No-op: the windowed renderer uses Bevy focus events.
+    pub fn enable_focus_reporting(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Always `false`: the windowed renderer uses Bevy focus events.
+    pub fn focus_reporting_enabled(&self) -> bool {
+        false
+    }
+
+    /// No-op: the windowed renderer does not use terminal bracketed paste.
+    pub fn enable_bracketed_paste(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Always `false`: the windowed renderer does not use terminal bracketed paste.
+    pub fn bracketed_paste_enabled(&self) -> bool {
+        false
+    }
+
     /// No-op: the windowed renderer uses Bevy mouse input.
-    #[cfg(feature = "mouse")]
     pub fn enable_mouse_capture(&self) -> io::Result<()> {
         Ok(())
     }
 
     /// Always `false`: the windowed renderer uses Bevy mouse input.
-    #[cfg(feature = "mouse")]
     pub fn mouse_enabled(&self) -> bool {
         false
     }

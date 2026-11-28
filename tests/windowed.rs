@@ -6,14 +6,17 @@ use bevy::{
         CameraUpdateSystems, RenderTarget, RenderTargetInfo, Viewport, visibility::VisibilityPlugin,
     },
     ecs::schedule::{LogLevel, ScheduleBuildSettings},
-    input::{ButtonState, InputPlugin, mouse::MouseButtonInput},
+    input::{
+        ButtonState, InputPlugin,
+        mouse::{MouseButtonInput, MouseScrollPixelsPerLine},
+    },
     mesh::MeshPlugin,
     prelude::*,
     text::{DEFAULT_FONT_DATA, TextPlugin},
     ui::{UiPlugin, UiSystems},
     window::{PrimaryWindow, WindowRef},
 };
-use bevy_ratatui::{ContextSystems, RatatuiContext, RatatuiPlugins, windowed::*};
+use bevy_ratatui::{ContextSystems, MouseCell, RatatuiContext, RatatuiPlugins, windowed::*};
 
 /// An app with a 640×400 primary window.
 fn app() -> App {
@@ -22,7 +25,7 @@ fn app() -> App {
         MinimalPlugins,
         AssetPlugin::default(),
         TextPlugin,
-        RatatuiPlugins::default(),
+        RatatuiPlugins,
     ))
     .init_asset::<Image>();
     app.world_mut().spawn((
@@ -636,7 +639,7 @@ fn cell_at(app: &mut App, pixel: Option<(f64, f64)>) -> Option<(u16, u16)> {
         window.set_physical_cursor_position(pixel.map(Into::into));
     });
     frames(app, 1);
-    let cell = app.world().resource::<WindowedCursor>().0;
+    let cell = app.world().resource::<MouseCell>().0;
     cell.map(|cell| (cell.x, cell.y))
 }
 
@@ -1069,7 +1072,7 @@ fn cursor_respects_camera_viewport_and_clipping_ancestor() {
     );
 }
 
-/// Returns a `ui_app` with `WindowedCursor` hovering a valid cell.
+/// Returns a `ui_app` with `MouseCell` hovering a valid cell.
 fn hovered_ui_app() -> App {
     let mut app = ui_app();
     frames(&mut app, 4);
@@ -1095,10 +1098,10 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
     // 2. Stable `Some` does not trigger change detection on subsequent frames.
     {
         let mut app = hovered_ui_app();
-        let last_changed = app.world().resource_ref::<WindowedCursor>().last_changed();
+        let last_changed = app.world().resource_ref::<MouseCell>().last_changed();
         frames(&mut app, 2);
         assert_eq!(
-            app.world().resource_ref::<WindowedCursor>().last_changed(),
+            app.world().resource_ref::<MouseCell>().last_changed(),
             last_changed,
             "unchanged Some cursor should not trigger change detection"
         );
@@ -1116,11 +1119,11 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .expect("primary window");
         app.world_mut().despawn(primary);
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
-        let last_changed = app.world().resource_ref::<WindowedCursor>().last_changed();
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
+        let last_changed = app.world().resource_ref::<MouseCell>().last_changed();
         frames(&mut app, 2);
         assert_eq!(
-            app.world().resource_ref::<WindowedCursor>().last_changed(),
+            app.world().resource_ref::<MouseCell>().last_changed(),
             last_changed
         );
     }
@@ -1133,17 +1136,17 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .spawn((Window::default(), PrimaryWindow))
             .id();
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
-        let last_changed = app.world().resource_ref::<WindowedCursor>().last_changed();
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
+        let last_changed = app.world().resource_ref::<MouseCell>().last_changed();
         frames(&mut app, 2);
         assert_eq!(
-            app.world().resource_ref::<WindowedCursor>().last_changed(),
+            app.world().resource_ref::<MouseCell>().last_changed(),
             last_changed
         );
         app.world_mut().entity_mut(other).remove::<PrimaryWindow>();
         // Frame 1's `PostUpdate` restores camera target info; frame 2's `PreUpdate` recovers it.
         frames(&mut app, 2);
-        assert!(app.world().resource::<WindowedCursor>().0.is_some());
+        assert!(app.world().resource::<MouseCell>().0.is_some());
     }
 
     // 5. Hiding `TerminalView` clears the cursor and restoring visibility recovers it.
@@ -1158,12 +1161,12 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .entity_mut(view_entity)
             .insert(Visibility::Hidden);
         frames(&mut app, 2);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
         app.world_mut()
             .entity_mut(view_entity)
             .insert(Visibility::Visible);
         frames(&mut app, 2);
-        assert!(app.world().resource::<WindowedCursor>().0.is_some());
+        assert!(app.world().resource::<MouseCell>().0.is_some());
     }
 
     // 6. Removing `RatatuiContext` clears the cursor.
@@ -1171,7 +1174,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
         let mut app = hovered_ui_app();
         app.world_mut().remove_resource::<RatatuiContext>();
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
 
     // 7. Mismatched `ImageNode` handle clears the cursor.
@@ -1189,10 +1192,10 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
         // Inspect during `Update` right after `track_cursor` runs, before `PostUpdate`'s
         // `present` restores the texture handle.
         #[derive(Resource, Default)]
-        struct SeenInUpdate(WindowedCursor);
+        struct SeenInUpdate(MouseCell);
         app.init_resource::<SeenInUpdate>().add_systems(
             Update,
-            |cursor: Res<WindowedCursor>, mut seen: ResMut<SeenInUpdate>| {
+            |cursor: Res<MouseCell>, mut seen: ResMut<SeenInUpdate>| {
                 seen.0 = *cursor;
             },
         );
@@ -1209,7 +1212,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .expect("one view")
             .color = Color::NONE;
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
 
     // 9. Inactive camera, non-2D/3D bare camera, or camera targeting a non-primary window clears
@@ -1222,7 +1225,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .expect("one camera")
             .is_active = false;
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
     {
         let mut app = hovered_ui_app();
@@ -1233,7 +1236,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .expect("one camera");
         app.world_mut().entity_mut(cam_entity).remove::<Camera2d>();
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
     {
         let mut app = hovered_ui_app();
@@ -1243,7 +1246,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .single_mut(app.world_mut())
             .expect("one camera") = RenderTarget::Window(WindowRef::Entity(other));
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
 
     // 10. A custom viewport whose `physical_position + physical_size` would overflow `u32` does
@@ -1263,7 +1266,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
         // `Camera::physical_viewport_rect()`, which overflows `u32`.
         app.configure_sets(PreUpdate, UiSystems::Focus.run_if(|| false));
         frames(&mut app, 1);
-        assert!(app.world().resource::<WindowedCursor>().0.is_some());
+        assert!(app.world().resource::<MouseCell>().0.is_some());
     }
 
     // 11. A singular `UiGlobalTransform` (determinant 0) clears to `None` without panicking.
@@ -1278,7 +1281,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .expect("view transform")
             .scale = Vec2::ZERO;
         frames(&mut app, 2);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
 
     // 12. A `NaN` `ComputedNode::size` clears to `None` without panicking in `content_box()`.
@@ -1291,7 +1294,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .expect("computed node")
             .size = Vec2::NAN;
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
 }
 
@@ -1299,7 +1302,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
 fn windowed_systems_orders_after_input_without_ambiguities() {
     #[derive(Resource, Default)]
     struct Observed {
-        cursor: WindowedCursor,
+        cursor: MouseCell,
         left_just_pressed: bool,
     }
 
@@ -1317,7 +1320,7 @@ fn windowed_systems_orders_after_input_without_ambiguities() {
         PreUpdate,
         (
             (|_windows: Query<&mut Window, With<PrimaryWindow>>| {}).after(UiSystems::Focus),
-            (|cursor: Res<WindowedCursor>,
+            (|cursor: Res<MouseCell>,
               buttons: Res<ButtonInput<MouseButton>>,
               mut observed: ResMut<Observed>| {
                 observed.cursor = *cursor;
@@ -1362,4 +1365,40 @@ fn windowed_systems_orders_after_input_without_ambiguities() {
     let observed = app.world().resource::<Observed>();
     assert_eq!(observed.cursor.0.map(|pos| (pos.x, pos.y)), Some(last));
     assert!(observed.left_just_pressed);
+}
+
+#[test]
+fn scroll_pixels_per_line_tracks_physical_cell_height() {
+    let mut app = ui_app();
+    frames(&mut app, 4);
+    let px_1x = app
+        .world_mut()
+        .query_filtered::<&TerminalTexture, With<RatatuiContext>>()
+        .single(app.world())
+        .expect("texture")
+        .cell()
+        .expect("measured cell")
+        .physical_size()
+        .y;
+    assert_eq!(**app.world().resource::<MouseScrollPixelsPerLine>(), px_1x);
+
+    // At 2× HiDPI scale, physical cell height doubles and `MouseScrollPixelsPerLine` tracks it.
+    app.world_mut()
+        .query_filtered::<&mut Window, With<PrimaryWindow>>()
+        .single_mut(app.world_mut())
+        .expect("primary window")
+        .resolution
+        .set_scale_factor_override(Some(2.0));
+    frames(&mut app, 4);
+    let px_2x = app
+        .world_mut()
+        .query_filtered::<&TerminalTexture, With<RatatuiContext>>()
+        .single(app.world())
+        .expect("texture")
+        .cell()
+        .expect("measured cell")
+        .physical_size()
+        .y;
+    assert!(px_2x > px_1x);
+    assert_eq!(**app.world().resource::<MouseScrollPixelsPerLine>(), px_2x);
 }

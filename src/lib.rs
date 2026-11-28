@@ -13,22 +13,14 @@
     doc = "For the windowed backend, enable the `windowed` feature and see the `windowed` module."
 )]
 //!
-#![cfg_attr(
-    all(feature = "crossterm", not(feature = "windowed")),
-    doc = "```rust,no_run"
-)]
-#![cfg_attr(
-    not(all(feature = "crossterm", not(feature = "windowed"))),
-    doc = "```rust,ignore"
-)]
+//! ```rust,no_run
 //! use std::time::Duration;
 //!
 //! use bevy::{
 //!     app::{AppExit, ScheduleRunnerPlugin},
 //!     prelude::*,
 //! };
-//! use bevy_ratatui::{event::KeyMessage, RatatuiContext, RatatuiPlugins};
-//! use ratatui::crossterm::event::KeyCode;
+//! use bevy_ratatui::{RatatuiContext, RatatuiPlugins};
 //! use ratatui::text::Text;
 //!
 //! fn main() {
@@ -37,10 +29,9 @@
 //!     App::new()
 //!         .add_plugins((
 //!             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(frame_time)),
-//!             RatatuiPlugins::default(),
+//!             RatatuiPlugins,
 //!         ))
-//!         .add_systems(PreUpdate, input_system)
-//!         .add_systems(Update, draw_system)
+//!         .add_systems(Update, (input_system, draw_system).chain())
 //!         .run();
 //! }
 //!
@@ -53,11 +44,9 @@
 //!     Ok(())
 //! }
 //!
-//! fn input_system(mut messages: MessageReader<KeyMessage>, mut exit: MessageWriter<AppExit>) {
-//!     for message in messages.read() {
-//!         if let KeyCode::Char('q') = message.code {
-//!             exit.write_default();
-//!         }
+//! fn input_system(keys: Res<ButtonInput<KeyCode>>, mut exit: MessageWriter<AppExit>) {
+//!     if keys.any_just_pressed([KeyCode::KeyQ, KeyCode::Escape]) {
+//!         exit.write_default();
 //!     }
 //! }
 //! ```
@@ -169,16 +158,19 @@
 //!    `Frame` records, so it is silently dropped. Store it in the pass instead and present with
 //!    `pass.cursor.take()`, which also hides the cursor on later frames that set none.
 //!
-//! # Input Forwarding
+//! # Input
 //!
-//! The terminal input can be forwarded to the bevy input system.
+//! Both backends feed Bevy's own input types (`ButtonInput<KeyCode>`, `ButtonInput<Key>`,
+//! `KeyboardInput`, `ButtonInput<MouseButton>`, `MouseWheel`, `AccumulatedMouseScroll`) and the
+//! [`MouseCell`] resource, so an application's input systems compile and run identically in
+//! terminal and windowed builds.
 #![cfg_attr(
-    all(feature = "crossterm", feature = "keyboard"),
-    doc = "See the [`translation`] module documentation for details."
+    feature = "crossterm",
+    doc = "See the [`translation`] module documentation for terminal forwarding details."
 )]
 #![cfg_attr(
-    not(all(feature = "crossterm", feature = "keyboard")),
-    doc = "See the `translation` module documentation (requires the `crossterm` and `keyboard` features) for details."
+    not(feature = "crossterm"),
+    doc = "See the `translation` module documentation (requires the `crossterm` feature) for terminal forwarding details."
 )]
 //!
 //! [Bevy]: https://bevyengine.org
@@ -213,6 +205,40 @@ pub use context::DefaultContext as RatatuiContext;
 #[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub use ratatui_plugin::{ContextSystems, RatatuiPlugins};
 
+/// The terminal cell currently under the mouse pointer, if known.
+///
+/// Updated in `PreUpdate` on both backends:
+#[cfg_attr(
+    feature = "windowed",
+    doc = "- In `windowed` builds, [`WindowedPlugin`](windowed::WindowedPlugin) computes it against the laid-out terminal view in [`WindowedSystems`](windowed::WindowedSystems) and sets `None` outside the visible terminal."
+)]
+#[cfg_attr(
+    not(feature = "windowed"),
+    doc = "- In `windowed` builds, `WindowedPlugin` computes it against the laid-out terminal view in `WindowedSystems` and sets `None` outside the visible terminal."
+)]
+#[cfg_attr(
+    feature = "crossterm",
+    doc = "- In `crossterm` builds, [`TranslationPlugin`](translation::TranslationPlugin) updates it from terminal mouse reports (requires mouse capture enabled on [`ContextPlugin`](context::ContextPlugin)) and clears it to `None` on focus loss."
+)]
+#[cfg_attr(
+    not(feature = "crossterm"),
+    doc = "- In `crossterm` builds, `TranslationPlugin` updates it from terminal mouse reports (requires mouse capture enabled on `ContextPlugin`) and clears it to `None` on focus loss."
+)]
+#[cfg(any(feature = "crossterm", feature = "windowed"))]
+#[cfg_attr(docsrs, doc(auto_cfg = false))]
+#[derive(
+    bevy::prelude::Resource,
+    bevy::prelude::Deref,
+    bevy::prelude::DerefMut,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+)]
+pub struct MouseCell(pub Option<ratatui::layout::Position>);
+
 #[cfg(feature = "crossterm")]
 pub use ratatui::crossterm;
 
@@ -238,11 +264,8 @@ pub mod event {
     };
 }
 
-#[cfg(all(feature = "crossterm", feature = "keyboard"))]
+#[cfg(feature = "crossterm")]
 pub use crossterm_context::translation;
-
-#[cfg(all(feature = "crossterm", not(feature = "keyboard")))]
-pub mod translation {}
 
 /// The windowed backend: the plugin, the backend the context draws into, and the renderer's
 /// configuration and inspection types.
@@ -266,12 +289,12 @@ pub mod translation {}
 /// }
 ///
 /// App::new()
-///     .add_plugins((DefaultPlugins, RatatuiPlugins::default()))
+///     .add_plugins((DefaultPlugins, RatatuiPlugins))
 ///     .add_systems(Startup, larger_text);
 /// ```
 #[cfg(feature = "windowed")]
 pub mod windowed {
-    pub use super::windowed_context::plugin::{WindowedCursor, WindowedPlugin, WindowedSystems};
+    pub use super::windowed_context::plugin::{WindowedPlugin, WindowedSystems};
     /// The backend the windowed context draws into.
     pub use bevy_terminal_ratatui::RatatuiBackend;
     /// Renderer configuration and inspection types for the windowed terminal.

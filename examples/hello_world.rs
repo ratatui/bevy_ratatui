@@ -12,7 +12,7 @@ fn main() -> Result<()> {
             MinimalPlugins.set(bevy::app::ScheduleRunnerPlugin::run_loop(
                 std::time::Duration::from_secs_f32(1. / 60.),
             )),
-            RatatuiPlugins::default(),
+            RatatuiPlugins,
         ))
         .add_systems(PreUpdate, input_system)
         .add_systems(Update, draw_system)

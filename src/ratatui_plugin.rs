@@ -8,45 +8,28 @@ use crate::RatatuiContext;
 ///
 /// ```rust
 /// use bevy::prelude::*;
-/// use bevy_ratatui::RatatuiPlugins;
+/// use bevy_ratatui::{RatatuiPlugins, context::ContextPlugin};
 ///
-/// App::new().add_plugins(RatatuiPlugins::default());
+/// App::new().add_plugins(RatatuiPlugins);
+///
+/// // Configure terminal session modes with Bevy's standard `.set(..)` builder:
+/// App::new().add_plugins(RatatuiPlugins.set(ContextPlugin {
+///     enable_mouse_capture: true,
+///     ..default()
+/// }));
 /// ```
 ///
 /// [`ContextPlugin`] creates the context in `PreStartup`, in [`ContextSystems`], so after
 /// successful setup and `PreStartup`'s deferred flush it is ready for ordinary `Startup` systems
 /// (see [`ContextSystems`] for the full contract). A [`RatatuiContext`] inserted after adding the
-/// plugins and before [`ContextSystems`] is kept. In terminal (non-`windowed`) builds, Kitty and
-/// mouse modes apply only to a context [`ContextPlugin`] creates, while input forwarding (if
-/// enabled) still requests focus reporting in `PostStartup` and the context is still removed on
-/// [`AppExit`].
+/// plugins and before [`ContextSystems`] is kept.
 ///
-/// When the `windowed` feature is enabled anywhere in the build, this plugin group adds only
-/// `WindowedPlugin` and [`ContextPlugin`], and its three terminal flags
-/// ([`enable_kitty_protocol`](Self::enable_kitty_protocol),
-/// [`enable_mouse_capture`](Self::enable_mouse_capture), and
-/// [`enable_input_forwarding`](Self::enable_input_forwarding)) have no effect. In terminal
-/// builds, `enable_input_forwarding` requires the `keyboard` feature and `enable_mouse_capture`
-/// requires the `mouse` feature.
-pub struct RatatuiPlugins {
-    /// Use kitty protocol if available and enabled. Has no effect under `windowed`.
-    pub enable_kitty_protocol: bool,
-    /// Capture mouse if enabled (requires the `mouse` feature). Has no effect under `windowed`.
-    pub enable_mouse_capture: bool,
-    /// Forwards terminal input events to the bevy input system if enabled (requires the
-    /// `keyboard` feature). Has no effect under `windowed`.
-    pub enable_input_forwarding: bool,
-}
-
-impl Default for RatatuiPlugins {
-    fn default() -> Self {
-        Self {
-            enable_kitty_protocol: true,
-            enable_mouse_capture: false,
-            enable_input_forwarding: false,
-        }
-    }
-}
+/// When the `windowed` feature is enabled anywhere in the build, this plugin group adds
+/// `WindowedPlugin` and [`ContextPlugin`]. Otherwise it adds `EventPlugin`, `TranslationPlugin`
+/// (forwarding terminal keyboard and mouse input into Bevy input and [`MouseCell`](crate::MouseCell)
+/// by default; disable with `.disable::<TranslationPlugin>()` if unwanted), and [`ContextPlugin`].
+#[derive(Default)]
+pub struct RatatuiPlugins;
 
 impl PluginGroup for RatatuiPlugins {
     fn build(self) -> PluginGroupBuilder {
@@ -54,20 +37,10 @@ impl PluginGroup for RatatuiPlugins {
         #[cfg(feature = "windowed")]
         let builder = builder.add(crate::windowed::WindowedPlugin);
         #[cfg(not(feature = "windowed"))]
-        let builder = builder.add(crate::event::EventPlugin::default());
-        #[cfg(all(feature = "keyboard", not(feature = "windowed")))]
-        let builder = {
-            let builder = builder.add(crate::translation::TranslationPlugin);
-            if self.enable_input_forwarding {
-                builder
-            } else {
-                builder.disable::<crate::translation::TranslationPlugin>()
-            }
-        };
-        builder.add(ContextPlugin {
-            enable_kitty_protocol: self.enable_kitty_protocol,
-            enable_mouse_capture: self.enable_mouse_capture,
-        })
+        let builder = builder
+            .add(crate::event::EventPlugin::default())
+            .add(crate::translation::TranslationPlugin);
+        builder.add(ContextPlugin::default())
     }
 }
 
@@ -100,13 +73,16 @@ pub struct ContextSystems;
 /// the context on [`AppExit`] in terminal (crossterm) mode.
 ///
 /// If a [`RatatuiContext`] already exists when [`ContextSystems`] runs, the plugin keeps it; in
-/// terminal (non-`windowed`) builds, `enable_kitty_protocol` and `enable_mouse_capture` apply
-/// only to a context it creates.
+/// terminal (non-`windowed`) builds, its session mode flags apply only to a context it creates.
+/// Under `windowed`, these terminal-session flags are ignored.
 pub struct ContextPlugin {
     /// Enable the Kitty keyboard protocol when supported by the terminal.
     pub enable_kitty_protocol: bool,
-    /// Enable mouse capture when built with the `mouse` feature.
+    /// Enable terminal mouse capture (off by default to preserve terminal text selection).
     pub enable_mouse_capture: bool,
+    /// Enable terminal bracketed paste so pasted text arrives as `PasteMessage` instead of stray
+    /// keystrokes (on by default).
+    pub enable_bracketed_paste: bool,
 }
 
 impl Default for ContextPlugin {
@@ -114,6 +90,7 @@ impl Default for ContextPlugin {
         Self {
             enable_kitty_protocol: true,
             enable_mouse_capture: false,
+            enable_bracketed_paste: true,
         }
     }
 }
@@ -121,9 +98,11 @@ impl Default for ContextPlugin {
 impl Plugin for ContextPlugin {
     fn build(&self, app: &mut App) {
         #[cfg(not(feature = "windowed"))]
-        let kitty = self.enable_kitty_protocol;
-        #[cfg(all(not(feature = "windowed"), feature = "mouse"))]
-        let mouse = self.enable_mouse_capture;
+        let (kitty, mouse, paste) = (
+            self.enable_kitty_protocol,
+            self.enable_mouse_capture,
+            self.enable_bracketed_paste,
+        );
 
         app.add_systems(
             PreStartup,
@@ -136,7 +115,12 @@ impl Plugin for ContextPlugin {
                 if kitty {
                     let _ = context.enable_kitty_protocol();
                 }
-                #[cfg(all(not(feature = "windowed"), feature = "mouse"))]
+                #[cfg(not(feature = "windowed"))]
+                if paste {
+                    // Legacy non-VT Windows consoles return `Unsupported`; keep startup working.
+                    let _ = context.enable_bracketed_paste();
+                }
+                #[cfg(not(feature = "windowed"))]
                 if mouse {
                     context.enable_mouse_capture()?;
                 }

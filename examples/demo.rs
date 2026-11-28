@@ -16,11 +16,7 @@ use std::time::Duration;
 use bevy::{app::AppExit, diagnostic::FrameCount, prelude::*};
 #[cfg(not(feature = "windowed"))]
 use bevy::{app::ScheduleRunnerPlugin, state::app::StatesPlugin};
-#[cfg(not(feature = "windowed"))]
-use bevy_ratatui::event::KeyMessage;
 use bevy_ratatui::{RatatuiContext, RatatuiPlugins};
-#[cfg(not(feature = "windowed"))]
-use ratatui::crossterm::event::KeyEventKind;
 use ratatui::widgets::{FrameExt, Widget};
 use ratatui::{
     buffer::Buffer,
@@ -41,19 +37,11 @@ fn main() -> Result<()> {
             1. / 60.,
         ))),
         StatesPlugin,
-        RatatuiPlugins::default(),
-    ))
-    .add_systems(PreUpdate, keyboard_input_system);
+        RatatuiPlugins,
+    ));
 
     #[cfg(feature = "windowed")]
-    app.add_plugins((
-        DefaultPlugins,
-        RatatuiPlugins {
-            enable_input_forwarding: true,
-            ..default()
-        },
-    ))
-    .add_systems(PreUpdate, keyboard_input_system_windowed);
+    app.add_plugins((DefaultPlugins, RatatuiPlugins));
 
     app.init_resource::<BackgroundColor>()
         .init_resource::<Counter>()
@@ -61,7 +49,13 @@ fn main() -> Result<()> {
         .add_message::<CounterMessage>()
         .add_systems(
             Update,
-            (ui_system, update_counter_system, background_color_system),
+            (
+                keyboard_input_system,
+                update_counter_system,
+                background_color_system,
+                ui_system,
+            )
+                .chain(),
         )
         .add_systems(OnEnter(AppState::Negative), start_background_color_timer)
         .add_systems(OnEnter(AppState::Positive), start_background_color_timer)
@@ -89,43 +83,12 @@ fn ui_system(
     Ok(())
 }
 
-#[cfg(not(feature = "windowed"))]
 fn keyboard_input_system(
-    mut key_messages: MessageReader<KeyMessage>,
-    mut app_exit: MessageWriter<AppExit>,
-    mut counter_messages: MessageWriter<CounterMessage>,
-) {
-    use ratatui::crossterm::event::KeyCode;
-    for message in key_messages.read() {
-        if let KeyEventKind::Release = message.kind {
-            continue;
-        }
-
-        match message.code {
-            KeyCode::Char('q') | KeyCode::Esc => {
-                app_exit.write_default();
-            }
-            KeyCode::Char('p') => {
-                panic!("Panic!");
-            }
-            KeyCode::Left => {
-                counter_messages.write(CounterMessage::Decrement);
-            }
-            KeyCode::Right => {
-                counter_messages.write(CounterMessage::Increment);
-            }
-            _ => {}
-        }
-    }
-}
-
-#[cfg(feature = "windowed")]
-fn keyboard_input_system_windowed(
     keys: Res<ButtonInput<KeyCode>>,
     mut app_exit: MessageWriter<AppExit>,
     mut counter_messages: MessageWriter<CounterMessage>,
 ) {
-    if keys.just_pressed(KeyCode::KeyQ) {
+    if keys.any_just_pressed([KeyCode::KeyQ, KeyCode::Escape]) {
         app_exit.write_default();
     }
     if keys.just_pressed(KeyCode::KeyP) {

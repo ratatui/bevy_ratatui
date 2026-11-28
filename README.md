@@ -11,7 +11,7 @@ input events, draw to the buffer, etcetera.
 
 ## getting started
 
-`cargo add bevy_ratatui ratatui crossterm`
+`cargo add bevy_ratatui ratatui`
 
 ```rust
 use bevy::prelude::*;
@@ -24,7 +24,7 @@ fn main() {
     App::new()
         .add_plugins((
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(frame_time)),
-            RatatuiPlugins::default(),
+            RatatuiPlugins,
         ))
         .add_systems(Update, draw_system)
         .run();
@@ -40,25 +40,22 @@ fn draw_system(mut context: ResMut<RatatuiContext>) -> Result {
 }
 ```
 
-To read user input, you can listen for the crossterm input messages forwarded by
-this crate:
+Both backends feed standard Bevy input (`ButtonInput`, `KeyboardInput`,
+`MouseWheel`) and `MouseCell`:
 
 ```rust
 use bevy::app::AppExit;
-use bevy_ratatui::event::KeyMessage;
-use crossterm::event::KeyCode;
+use bevy::prelude::*;
 
-fn input_system(mut messages: MessageReader<KeyMessage>, mut exit: MessageWriter<AppExit>) {
-    for message in messages.read() {
-        if let KeyCode::Char('q') = message.code {
-            exit.write_default();
-        }
+fn input_system(keys: Res<ButtonInput<KeyCode>>, mut exit: MessageWriter<AppExit>) {
+    if keys.any_just_pressed([KeyCode::KeyQ, KeyCode::Escape]) {
+        exit.write_default();
     }
 }
 ```
 
-...or use the `enable_input_forwarding` option in `RatatuiPlugins` which will
-map crossterm input events to normal bevy input messages.
+Raw crossterm events (`KeyMessage`, `MouseMessage`, `PasteMessage`) also remain
+available in `bevy_ratatui::event` for terminal-only apps.
 
 ## demo
 
@@ -76,10 +73,9 @@ systems drawing one frame, see the [multi_draw example](examples/multi_draw.rs).
 
 - `windowed`: Render your ratatui application in a window instead of the
   terminal buffer. Reference the `demo` example for how to set up a Bevy
-  project to handle either mode, [windowed_fonts](examples/windowed_fonts.rs)
-  for custom font assets and sizing on `TerminalRenderConfig`,
-  [windowed_mouse](examples/windowed_mouse.rs) for the cell under the mouse
-  (`WindowedCursor`), or
+  project to handle either mode, [mouse](examples/mouse.rs) for dual-mode
+  mouse input (`MouseCell`), [windowed_fonts](examples/windowed_fonts.rs) for
+  custom font assets and sizing on `TerminalRenderConfig`, or
   [windowed_system_fonts](examples/windowed_system_fonts.rs) with
   `bevy/system_font_discovery` for OS font discovery. Rendered on the GPU via
   [bevy_terminal](https://github.com/gold-silver-copper/bevy_terminal); enables
@@ -100,8 +96,8 @@ systems drawing one frame, see the [multi_draw example](examples/multi_draw.rs).
   Because Cargo features are additive and unified across the dependency graph,
   enabling `bevy_ratatui/windowed` anywhere in a build switches
   `RatatuiContext` and `RatatuiPlugins` to the windowed backend for the entire
-  build, and `RatatuiPlugins` then ignores its three crossterm flags
-  (`enable_kitty_protocol`, `enable_mouse_capture`, `enable_input_forwarding`).
+  build, and `ContextPlugin` then ignores its terminal session flags
+  (`enable_kitty_protocol`, `enable_mouse_capture`, `enable_bracketed_paste`).
   Libraries should leave enabling `windowed` to the application.
 - `scrolling-regions`: Enable Ratatui's scrolling regions for every backend.
   Use this rather than `ratatui/scrolling-regions`, which leaves the windowed

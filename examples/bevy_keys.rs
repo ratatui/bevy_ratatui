@@ -19,10 +19,7 @@ fn main() -> Result<()> {
 
     let wait_duration = std::time::Duration::from_secs_f64(1. / 60.); // 60 FPS
     App::new()
-        .add_plugins(RatatuiPlugins {
-            enable_input_forwarding: true,
-            ..default()
-        })
+        .add_plugins(RatatuiPlugins)
         .add_plugins(ScheduleRunnerPlugin::run_loop(wait_duration))
         .add_systems(Update, draw_scene_system)
         .add_systems(Update, hotkeys)

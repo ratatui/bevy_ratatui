@@ -1,8 +1,10 @@
-//! Forward terminal keyboard input with [`RatatuiPlugins::enable_input_forwarding`](crate::RatatuiPlugins::enable_input_forwarding).
+//! Forward terminal keyboard and mouse input into Bevy's input types and [`MouseCell`](crate::MouseCell).
+//! Enabled by default in [`RatatuiPlugins`](crate::RatatuiPlugins); disable with
+//! `RatatuiPlugins.disable::<TranslationPlugin>()` if unwanted.
 //! In 0.14, both physical and logical [`ButtonInput`](bevy::input::ButtonInput) are ready in
 //! [`InputSet::Post`] and `Update` on the frame the terminal reports a press. Read
 //! [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) for individual transitions and repeats.
-//! Raw [`KeyMessage`](crate::event::KeyMessage)s remain available.
+//! Raw [`KeyMessage`](crate::event::KeyMessage) and [`MouseMessage`](crate::event::MouseMessage) remain available.
 //!
 //! A terminal tap received in one poll normally spans two updates so state-based consumers
 //! see the key down. Focus loss flushes deferred taps, then releases all held keys, including
@@ -25,10 +27,12 @@
 
 mod keyboard_translation;
 mod mapping;
+mod mouse_translation;
 
 use crate::{
+    MouseCell,
     context::CrosstermContext,
-    event::{FocusMessage, InputSet, KeyMessage},
+    event::{FocusMessage, InputSet, KeyMessage, MouseMessage},
 };
 use bevy::{
     input::{InputPlugin, InputSystems},
@@ -54,7 +58,9 @@ impl Plugin for TranslationPlugin {
         let window = app.world_mut().spawn_empty().id();
         app.insert_resource(TerminalWindow(window))
             .add_message::<KeyMessage>()
+            .add_message::<MouseMessage>()
             .add_message::<FocusMessage>()
+            .init_resource::<MouseCell>()
             .init_resource::<ReleaseKey>()
             .init_resource::<Detected>()
             .init_resource::<EmulationPolicy>()
@@ -68,7 +74,11 @@ impl Plugin for TranslationPlugin {
             )
             .add_systems(
                 PreUpdate,
-                keyboard_translation::forward_keys.in_set(InputSet::EmitBevy),
+                (
+                    keyboard_translation::forward_keys,
+                    mouse_translation::forward_mouse,
+                )
+                    .in_set(InputSet::EmitBevy),
             );
     }
 }

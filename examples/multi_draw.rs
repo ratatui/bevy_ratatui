@@ -42,8 +42,6 @@ use std::time::Duration;
 #[cfg(not(feature = "windowed"))]
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::{app::AppExit, prelude::*};
-#[cfg(not(feature = "windowed"))]
-use bevy_ratatui::event::KeyMessage;
 use bevy_ratatui::{RatatuiContext, RatatuiPlugins};
 use ratatui::{
     Terminal,
@@ -65,11 +63,11 @@ fn main() -> Result {
         MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f32(
             1. / 60.,
         ))),
-        RatatuiPlugins::default(),
+        RatatuiPlugins,
     ));
 
     #[cfg(feature = "windowed")]
-    app.add_plugins((DefaultPlugins, RatatuiPlugins::default()));
+    app.add_plugins((DefaultPlugins, RatatuiPlugins));
 
     app.add_plugins(multi_draw).run();
 
@@ -92,14 +90,9 @@ fn multi_draw(app: &mut App) {
                     .chain()
                     .in_set(DrawSystems),
                 present_frame.after(DrawSystems),
+                input.before(DrawSystems),
             ),
         );
-
-    #[cfg(not(feature = "windowed"))]
-    app.add_systems(Update, terminal_input.before(DrawSystems));
-
-    #[cfg(feature = "windowed")]
-    app.add_systems(Update, window_input.before(DrawSystems));
 }
 
 /// The systems that contribute to the frame. A plugin adds its own draw system to this set,
@@ -350,41 +343,7 @@ impl Ui {
     }
 }
 
-#[cfg(not(feature = "windowed"))]
-fn terminal_input(
-    mut keys: MessageReader<KeyMessage>,
-    mut ui: ResMut<Ui>,
-    mut exit: MessageWriter<AppExit>,
-) {
-    use ratatui::crossterm::event::{KeyCode, KeyEventKind};
-    for key in keys.read() {
-        // Terminals with the Kitty keyboard protocol also report key releases.
-        if key.kind == KeyEventKind::Release {
-            continue;
-        }
-        let action = match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => {
-                exit.write_default();
-                continue;
-            }
-            KeyCode::Up => Action::Previous,
-            KeyCode::Down => Action::Next,
-            KeyCode::Left => Action::Left,
-            KeyCode::Right => Action::Right,
-            KeyCode::Char('c') => Action::ToggleCursor,
-            KeyCode::Char('p') => Action::ToggleRedraw,
-            _ => continue,
-        };
-        ui.apply(action);
-    }
-}
-
-#[cfg(feature = "windowed")]
-fn window_input(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut ui: ResMut<Ui>,
-    mut exit: MessageWriter<AppExit>,
-) {
+fn input(keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<Ui>, mut exit: MessageWriter<AppExit>) {
     if keys.any_just_pressed([KeyCode::KeyQ, KeyCode::Escape]) {
         exit.write_default();
     }

@@ -17,7 +17,10 @@ exclude = ["assets/"]
 features = ["windowed", "scrolling-regions"]
 
 [dependencies]
-bevy = { version = "0.20.0", default-features = false }
+bevy = { version = "0.20.0", default-features = false, features = [
+  "keyboard",
+  "mouse",
+] }
 bitflags = { version = "2.8", optional = true }
 ratatui = { version = "0.30.1", default-features = false }
 bevy_terminal_ratatui = { version = "0.12.0", default-features = false, optional = true }
@@ -37,7 +40,7 @@ ratatui = { version = "0.30.1", default-features = false, features = [
 [[example]]
 name = "bevy_keys"
 path = "examples/bevy_keys.rs"
-required-features = ["crossterm", "keyboard"]
+required-features = ["crossterm"]
 
 [[example]]
 name = "demo"
@@ -67,7 +70,6 @@ required-features = ["crossterm"]
 [[example]]
 name = "mouse"
 path = "examples/mouse.rs"
-required-features = ["crossterm", "mouse"]
 
 [[example]]
 name = "multi_draw"
@@ -83,11 +85,6 @@ required-features = ["crossterm"]
 [[example]]
 name = "windowed_fonts"
 path = "examples/windowed_fonts.rs"
-required-features = ["windowed"]
-
-[[example]]
-name = "windowed_mouse"
-path = "examples/windowed_mouse.rs"
 required-features = ["windowed"]
 
 [[example]]
@@ -114,10 +111,10 @@ opt-level = 3
 debug-assertions = false
 
 [features]
-default = ["async_executor", "crossterm", "keyboard", "mouse"]
+default = ["async_executor", "crossterm"]
 # One backend (`crossterm` or `windowed`) is required. Both enable `bevy/std` so
 # Bevy uses its standard-library clock rather than the non-std tick fallback.
-crossterm = ["ratatui/crossterm", "bevy/std"]
+crossterm = ["ratatui/crossterm", "bevy/std", "dep:bitflags"]
 # The windowed backend renders the Ratatui buffer into a texture on the GPU
 # with `bevy_terminal` and displays it in a window, using Bevy's built-in
 # default monospace font (ASCII coverage, paired with procedural box-drawing,
@@ -151,8 +148,6 @@ windowed = [
   "bevy/bevy_ui",
   "bevy/bevy_ui_render",
 ]
-keyboard = ["bevy/keyboard", "dep:bitflags"]
-mouse = ["bevy/mouse"]
 # Ratatui's extended backend trait, whose scroll methods every backend in the
 # build must then implement: enabling `ratatui/scrolling-regions` directly would
 # leave the windowed backend without them.
