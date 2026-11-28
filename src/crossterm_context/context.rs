@@ -14,13 +14,15 @@ use ratatui::{
     crossterm::{
         ExecutableCommand, cursor,
         event::{
-            DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
-            EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags,
-            PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+            DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
+            KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
         },
         terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
     },
 };
+
+#[cfg(not(windows))]
+use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 
 static ACTIVE: Mutex<Option<Session>> = Mutex::new(None);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -69,6 +71,7 @@ impl Session {
         if self.kitty {
             record(out.execute(PopKeyboardEnhancementFlags).map(drop));
         }
+        #[cfg(not(windows))]
         if self.paste {
             record(out.execute(DisableBracketedPaste).map(drop));
         }
@@ -197,16 +200,31 @@ impl CrosstermContext {
     }
 
     /// Enable bracketed paste for this session.
+    ///
+    /// Returns [`io::ErrorKind::Unsupported`] on Windows because `crossterm` does not parse
+    /// bracketed paste sequences from Windows console input events, so emitting `\x1b[?2004h`
+    /// there would deliver raw escape-prefixed key events on paste.
     pub fn enable_bracketed_paste(&self) -> io::Result<()> {
         let mut guard = active();
         let Some(session) = guard.as_mut().filter(|s| s.id == self.id) else {
             return Err(io::Error::other("crossterm session is not active"));
         };
-        if !session.paste {
-            stdout().execute(EnableBracketedPaste)?;
-            session.paste = true;
+        #[cfg(windows)]
+        {
+            let _ = session;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "crossterm does not parse bracketed paste on Windows",
+            ))
         }
-        Ok(())
+        #[cfg(not(windows))]
+        {
+            if !session.paste {
+                stdout().execute(EnableBracketedPaste)?;
+                session.paste = true;
+            }
+            Ok(())
+        }
     }
 
     /// Whether this session has bracketed paste enabled.

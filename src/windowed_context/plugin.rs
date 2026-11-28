@@ -24,9 +24,10 @@ use crate::{MouseCell, RatatuiContext};
 /// supply embedded or dynamically loaded font assets on `TerminalRenderConfig` in `Startup` (or
 /// any time after), and swap them in any `Update` system while running.
 ///
-/// The plugin owns two things an application would otherwise set: the grid's size, which follows
-/// the window, and `TerminalRenderConfig::raster.scale`, which follows the window's scale factor
-/// and [`UiScale`] and is overwritten every frame.
+/// The plugin owns three things an application would otherwise set: the grid's size, which follows
+/// the window, `TerminalRenderConfig::raster.scale`, which follows the window's scale factor and
+/// [`UiScale`] and is overwritten every frame, and `MouseScrollPixelsPerLine`, which tracks one
+/// rendered terminal row in window physical pixels.
 ///
 /// Add the plugin before the [`RatatuiContext`] resource is inserted, as
 /// [`RatatuiPlugins`](crate::RatatuiPlugins) does: a context that exists first is never drawn.
@@ -183,7 +184,7 @@ fn fit_to_window(
     ui_scale: Option<Res<UiScale>>,
     texture: Single<&TerminalTexture, With<RatatuiContext>>,
     mut context: ResMut<RatatuiContext>,
-    mut scroll_px: Option<ResMut<MouseScrollPixelsPerLine>>,
+    scroll_px: Option<ResMut<MouseScrollPixelsPerLine>>,
 ) {
     let window_size = window.resolution.physical_size().as_vec2();
     // A minimized window has no size; keep the grid, and what is drawn in it, until it returns.
@@ -198,7 +199,8 @@ fn fit_to_window(
     // sizes in UI pixels do not at fractional scales.
     let raster_per_window = cell.raster_scale() / ui_scale_factor(&window, ui_scale.as_deref());
     // Calibrate Bevy's pixel-to-line scroll ratio to one terminal row in window physical pixels.
-    if let Some(scroll_px) = scroll_px.as_deref_mut() {
+    // Compared via `Deref` before writing so steady-state frames never trigger change detection.
+    if let Some(mut scroll_px) = scroll_px {
         let px_per_line = cell.physical_size().y / raster_per_window;
         if px_per_line.is_finite() && px_per_line > 0.0 && **scroll_px != px_per_line {
             **scroll_px = px_per_line;

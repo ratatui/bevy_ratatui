@@ -1401,4 +1401,36 @@ fn scroll_pixels_per_line_tracks_physical_cell_height() {
         .y;
     assert!(px_2x > px_1x);
     assert_eq!(**app.world().resource::<MouseScrollPixelsPerLine>(), px_2x);
+
+    // Steady-state frames must not trigger change detection on `MouseScrollPixelsPerLine`.
+    let last_changed = app
+        .world()
+        .resource_ref::<MouseScrollPixelsPerLine>()
+        .last_changed();
+    frames(&mut app, 2);
+    assert_eq!(
+        app.world()
+            .resource_ref::<MouseScrollPixelsPerLine>()
+            .last_changed(),
+        last_changed,
+        "unchanged MouseScrollPixelsPerLine should not trigger change detection"
+    );
+
+    // Non-1.0 `UiScale` scales rendered row height in window physical pixels too.
+    app.world_mut().insert_resource(UiScale(1.5));
+    frames(&mut app, 4);
+    let px_scaled = app
+        .world_mut()
+        .query_filtered::<&TerminalTexture, With<RatatuiContext>>()
+        .single(app.world())
+        .expect("texture")
+        .cell()
+        .expect("measured cell")
+        .physical_size()
+        .y;
+    assert!(px_scaled > px_2x);
+    assert_eq!(
+        **app.world().resource::<MouseScrollPixelsPerLine>(),
+        px_scaled
+    );
 }

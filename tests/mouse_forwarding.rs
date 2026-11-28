@@ -2,7 +2,10 @@
 
 use bevy::{
     ecs::schedule::{LogLevel, ScheduleBuildSettings},
-    input::mouse::{AccumulatedMouseScroll, MouseButton, MouseScrollUnit},
+    input::{
+        ButtonState,
+        mouse::{AccumulatedMouseScroll, MouseButton, MouseButtonInput, MouseScrollUnit},
+    },
     prelude::*,
 };
 use bevy_ratatui::{
@@ -165,4 +168,124 @@ fn translation_schedules_without_ambiguities_at_error_level() {
         s.set_build_settings(settings.clone());
     });
     app.update();
+}
+
+#[test]
+fn rapid_repress_flushes_prior_release_and_never_rewinds_cell() {
+    #[derive(Resource, Default)]
+    struct Seen(Vec<ButtonState>);
+
+    let mut app = app();
+    app.init_resource::<Seen>().add_systems(
+        Update,
+        |mut reader: MessageReader<MouseButtonInput>, mut seen: ResMut<Seen>| {
+            for ev in reader.read() {
+                seen.0.push(ev.state);
+            }
+        },
+    );
+
+    // Same-batch tap + trailing Moved + fresh Down must emit Pressed->Released->Pressed and keep
+    // MouseCell at (12, 5) on the next idle frame instead of rewinding to (9, 7).
+    app.world_mut()
+        .write_message(mouse_event(MouseEventKind::Down(CtBtn::Left), 4, 2));
+    app.world_mut()
+        .write_message(mouse_event(MouseEventKind::Up(CtBtn::Left), 4, 2));
+    app.world_mut()
+        .write_message(mouse_event(MouseEventKind::Moved, 9, 7));
+    app.world_mut()
+        .write_message(mouse_event(MouseEventKind::Down(CtBtn::Left), 12, 5));
+    app.update();
+
+    assert_eq!(
+        app.world().resource::<Seen>().0,
+        [
+            ButtonState::Pressed,
+            ButtonState::Released,
+            ButtonState::Pressed
+        ]
+    );
+    assert!(
+        app.world()
+            .resource::<ButtonInput<MouseButton>>()
+            .pressed(MouseButton::Left)
+    );
+    assert_eq!(
+        app.world().resource::<MouseCell>().0,
+        Some(Position::new(12, 5))
+    );
+
+    app.update();
+    assert!(
+        app.world()
+            .resource::<ButtonInput<MouseButton>>()
+            .pressed(MouseButton::Left)
+    );
+    assert_eq!(
+        app.world().resource::<MouseCell>().0,
+        Some(Position::new(12, 5))
+    );
+}
+
+#[test]
+fn moved_stages_same_frame_press_and_releases_older_stray_hold() {
+    let mut app = app();
+    // Frame 1: Right held, never released.
+    app.world_mut()
+        .write_message(mouse_event(MouseEventKind::Down(CtBtn::Right), 1, 1));
+    app.update();
+    assert!(
+        app.world()
+            .resource::<ButtonInput<MouseButton>>()
+            .pressed(MouseButton::Right)
+    );
+
+    // Frame 2: Left pressed and followed by plain `Moved` (no Up for either button).
+    // Older Right must release immediately; same-frame Left stays pressed at (2, 2) for 1 frame
+    // and releases at (5, 5) on Frame 3.
+    app.world_mut()
+        .write_message(mouse_event(MouseEventKind::Down(CtBtn::Left), 2, 2));
+    app.world_mut()
+        .write_message(mouse_event(MouseEventKind::Moved, 5, 5));
+    app.update();
+    let buttons = app.world().resource::<ButtonInput<MouseButton>>();
+    assert!(!buttons.pressed(MouseButton::Right));
+    assert!(buttons.just_released(MouseButton::Right));
+    assert!(buttons.pressed(MouseButton::Left));
+    assert_eq!(
+        app.world().resource::<MouseCell>().0,
+        Some(Position::new(2, 2))
+    );
+
+    app.update();
+    let buttons = app.world().resource::<ButtonInput<MouseButton>>();
+    assert!(!buttons.pressed(MouseButton::Left));
+    assert!(buttons.just_released(MouseButton::Left));
+    assert_eq!(
+        app.world().resource::<MouseCell>().0,
+        Some(Position::new(5, 5))
+    );
+}
+
+#[test]
+fn multiple_focus_lost_messages_drain_in_one_frame() {
+    let mut app = app();
+    app.world_mut().write_message(FocusMessage::Lost);
+    app.world_mut().write_message(FocusMessage::Gained);
+    app.world_mut().write_message(FocusMessage::Lost);
+    app.update();
+
+    // Next frame's mouse click must not be wiped out by an undrained second `FocusMessage::Lost`.
+    app.world_mut()
+        .write_message(mouse_event(MouseEventKind::Down(CtBtn::Left), 3, 3));
+    app.update();
+    assert!(
+        app.world()
+            .resource::<ButtonInput<MouseButton>>()
+            .pressed(MouseButton::Left)
+    );
+    assert_eq!(
+        app.world().resource::<MouseCell>().0,
+        Some(Position::new(3, 3))
+    );
 }

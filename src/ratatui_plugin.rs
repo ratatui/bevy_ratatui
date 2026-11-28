@@ -27,7 +27,9 @@ use crate::RatatuiContext;
 /// When the `windowed` feature is enabled anywhere in the build, this plugin group adds
 /// `WindowedPlugin` and [`ContextPlugin`]. Otherwise it adds `EventPlugin`, `TranslationPlugin`
 /// (forwarding terminal keyboard and mouse input into Bevy input and [`MouseCell`](crate::MouseCell)
-/// by default; disable with `.disable::<TranslationPlugin>()` if unwanted), and [`ContextPlugin`].
+/// by default; in terminal-only builds, disable with `.disable::<TranslationPlugin>()` if
+/// unwanted), and [`ContextPlugin`]. Add `RatatuiPlugins` after `MinimalPlugins` or
+/// `DefaultPlugins` so `TranslationPlugin` reuses their `TimePlugin` / `InputPlugin`.
 #[derive(Default)]
 pub struct RatatuiPlugins;
 
@@ -116,9 +118,11 @@ impl Plugin for ContextPlugin {
                     let _ = context.enable_kitty_protocol();
                 }
                 #[cfg(not(feature = "windowed"))]
-                if paste {
-                    // Legacy non-VT Windows consoles return `Unsupported`; keep startup working.
-                    let _ = context.enable_bracketed_paste();
+                if paste
+                    && let Err(err) = context.enable_bracketed_paste()
+                    && err.kind() != std::io::ErrorKind::Unsupported
+                {
+                    return Err(err.into());
                 }
                 #[cfg(not(feature = "windowed"))]
                 if mouse {

@@ -52,6 +52,16 @@ fn release_mask(
     }
 }
 
+fn write_wheel(wheel: &mut MessageWriter<MouseWheel>, window: Entity, x: f32, y: f32) {
+    wheel.write(MouseWheel {
+        unit: MouseScrollUnit::Line,
+        x,
+        y,
+        window,
+        phase: TouchPhase::Moved,
+    });
+}
+
 #[derive(Default)]
 pub(super) struct MouseState {
     held: u8,
@@ -83,18 +93,16 @@ pub(super) fn forward_mouse(
     let mut pressed_this_frame = 0u8;
     for ev in mouse_events.read() {
         let pos = Position::new(ev.column, ev.row);
-        if state.deferred_up != 0 && matches!(ev.kind, MouseEventKind::Moved) {
-            state.deferred_cell = Some(pos);
-        } else {
-            next_cell = Some(Some(pos));
-        }
-
         match ev.kind {
             MouseEventKind::Down(b) => {
                 let (bit, button) = button_bit(b);
+                if (state.deferred_up & bit) != 0 {
+                    // Flush the prior tap's release before emitting a fresh press edge.
+                    release_mask(bit, &mut state.held, win, &mut buttons);
+                    state.deferred_up &= !bit;
+                }
                 pressed_this_frame |= bit;
                 state.held |= bit;
-                state.deferred_up &= !bit;
                 buttons.write(MouseButtonInput {
                     button,
                     state: ButtonState::Pressed,
@@ -119,6 +127,7 @@ pub(super) fn forward_mouse(
             }
             MouseEventKind::Drag(b) => {
                 let (bit, button) = button_bit(b);
+                state.deferred_up &= !bit;
                 if (state.held & bit) == 0 {
                     pressed_this_frame |= bit;
                     state.held |= bit;
@@ -130,33 +139,37 @@ pub(super) fn forward_mouse(
                 }
             }
             MouseEventKind::Moved => {
-                if state.held != 0 && pressed_this_frame == 0 && state.deferred_up == 0 {
-                    release_mask(state.held, &mut state.held, win, &mut buttons);
-                }
+                // Plain motion implies no button is currently held; stage-release buttons pressed
+                // this frame and immediately release any older stray holds.
+                let mask = state.held;
+                state.deferred_up |= mask & pressed_this_frame;
+                release_mask(
+                    mask & !pressed_this_frame,
+                    &mut state.held,
+                    win,
+                    &mut buttons,
+                );
             }
-            MouseEventKind::ScrollUp
-            | MouseEventKind::ScrollDown
-            | MouseEventKind::ScrollLeft
-            | MouseEventKind::ScrollRight => {
-                let (x, y) = match ev.kind {
-                    MouseEventKind::ScrollUp => (0.0, 1.0),
-                    MouseEventKind::ScrollDown => (0.0, -1.0),
-                    MouseEventKind::ScrollLeft => (1.0, 0.0),
-                    MouseEventKind::ScrollRight => (-1.0, 0.0),
-                    _ => unreachable!(),
-                };
-                wheel.write(MouseWheel {
-                    unit: MouseScrollUnit::Line,
-                    x,
-                    y,
-                    window: win,
-                    phase: TouchPhase::Moved,
-                });
-            }
+            MouseEventKind::ScrollUp => write_wheel(&mut wheel, win, 0.0, 1.0),
+            MouseEventKind::ScrollDown => write_wheel(&mut wheel, win, 0.0, -1.0),
+            MouseEventKind::ScrollLeft => write_wheel(&mut wheel, win, 1.0, 0.0),
+            MouseEventKind::ScrollRight => write_wheel(&mut wheel, win, -1.0, 0.0),
+        }
+
+        if state.deferred_up != 0 && matches!(ev.kind, MouseEventKind::Moved) {
+            state.deferred_cell = Some(pos);
+        } else {
+            state.deferred_cell = None;
+            next_cell = Some(Some(pos));
         }
     }
 
-    if focus_events.read().any(|f| matches!(f, FocusMessage::Lost)) {
+    // Drain every focus message so a second `FocusMessage::Lost` cannot leak into the next frame.
+    let mut lost = false;
+    for focus in focus_events.read() {
+        lost |= matches!(focus, FocusMessage::Lost);
+    }
+    if lost {
         release_mask(state.held, &mut state.held, win, &mut buttons);
         state.deferred_up = 0;
         state.deferred_cell = None;

@@ -176,7 +176,10 @@ stale = out.find(b"<STALE-DROPPED>")
 check("resume", rc == 0 and second < stale, "stale marker missing")
 check(
     "resume",
-    LEAVE not in out[second:stale] and POP not in out[second:stale] and MOUSE_OFF not in out[second:stale],
+    LEAVE not in out[second:stale]
+        and POP not in out[second:stale]
+        and PASTE_OFF not in out[second:stale]
+        and MOUSE_OFF not in out[second:stale],
     "stale drop tore down new session",
 )
 

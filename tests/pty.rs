@@ -283,7 +283,7 @@ mod scenario {
     }
 
     fn kitty_paste() {
-        use bevy::input::keyboard::Key;
+        use bevy::input::keyboard::{Key, KeyboardInput};
         use bevy_ratatui::{
             crossterm::event,
             event::PasteMessage,
@@ -292,17 +292,23 @@ mod scenario {
         use std::time::{Duration, Instant};
 
         #[derive(Resource, Default)]
-        struct Pasted(Vec<String>);
+        struct Pasted {
+            texts: Vec<String>,
+            key_events: usize,
+        }
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, plugins(true, false)))
             .init_resource::<Pasted>()
             .add_systems(
                 Update,
-                |mut reader: MessageReader<PasteMessage>, mut pasted: ResMut<Pasted>| {
+                |mut reader: MessageReader<PasteMessage>,
+                 mut keys: MessageReader<KeyboardInput>,
+                 mut pasted: ResMut<Pasted>| {
                     for msg in reader.read() {
-                        pasted.0.push(msg.0.clone());
+                        pasted.texts.push(msg.0.clone());
                     }
+                    pasted.key_events += keys.read().count();
                 },
             );
         app.update();
@@ -318,12 +324,17 @@ mod scenario {
 
         eprint!("<SEND-PASTE>");
         let deadline = Instant::now() + Duration::from_secs(5);
-        while app.world().resource::<Pasted>().0.is_empty() {
+        while app.world().resource::<Pasted>().texts.is_empty() {
             assert!(Instant::now() < deadline, "timed out waiting for paste");
             event::poll(Duration::from_millis(10)).expect("driver input");
             app.update();
         }
-        assert_eq!(app.world().resource::<Pasted>().0, ["hello world"]);
+        assert_eq!(app.world().resource::<Pasted>().texts, ["hello world"]);
+        assert_eq!(
+            app.world().resource::<Pasted>().key_events,
+            0,
+            "bracketed paste leaked KeyboardInput messages"
+        );
         assert_eq!(
             app.world()
                 .resource::<ButtonInput<KeyCode>>()
