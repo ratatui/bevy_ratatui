@@ -82,6 +82,21 @@ fn x10_up_left_releases_held_right_or_middle_button() {
 }
 
 #[test]
+fn drag_cancels_a_same_batch_release() {
+    use MouseEventKind::{Down, Drag, Up};
+
+    let mut app = app();
+    for kind in [Down(CtBtn::Left), Up(CtBtn::Left), Drag(CtBtn::Left)] {
+        app.world_mut().write_message(mouse_event(kind, 2, 2));
+    }
+    app.update();
+    app.update(); // A deferred release would fire on this idle frame.
+    let buttons = app.world().resource::<ButtonInput<MouseButton>>();
+    assert!(buttons.pressed(MouseButton::Left));
+    assert!(!buttons.just_released(MouseButton::Left));
+}
+
+#[test]
 fn drag_recovers_pressed_state_and_plain_move_clears_stray_hold() {
     let mut app = app();
     app.world_mut()

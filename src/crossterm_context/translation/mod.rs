@@ -1,6 +1,6 @@
 //! Forward terminal keyboard and mouse input into Bevy's input types and [`MouseCell`](crate::MouseCell).
 //! Enabled by default in [`RatatuiPlugins`](crate::RatatuiPlugins); in terminal-only builds,
-//! disable with `RatatuiPlugins.disable::<TranslationPlugin>()` if unwanted.
+//! disable with `RatatuiPlugins.build().disable::<TranslationPlugin>()` if unwanted.
 //! In 0.14, both physical and logical [`ButtonInput`](bevy::input::ButtonInput) are ready in
 //! [`InputSet::Post`] and `Update` on the frame the terminal reports a press. Read
 //! [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) for individual transitions and repeats.
