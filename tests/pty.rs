@@ -126,7 +126,6 @@ mod scenario {
                              -> Result {
                                 assert!(context.kitty_enabled());
                                 assert!(context.mouse_enabled());
-                                assert!(context.bracketed_paste_enabled());
                                 draw(context)?;
                                 exit.write_default();
                                 Ok(())
@@ -153,7 +152,6 @@ mod scenario {
                 assert!(context.focus_reporting_enabled());
             }
             "forwarding" | "forwarding_panic" => forwarding(scenario == "forwarding_panic"),
-            "kitty_paste" => kitty_paste(),
             "focus_unavailable" => {
                 let context = RatatuiContext::init().expect("a context");
                 RatatuiContext::restore().expect("restored");
@@ -180,19 +178,15 @@ mod scenario {
                 assert!(old.kitty_enabled());
                 old.enable_mouse_capture().expect("mouse");
                 assert!(old.mouse_enabled());
-                old.enable_bracketed_paste().expect("paste");
-                assert!(old.bracketed_paste_enabled());
                 old.draw(|frame| frame.render_widget("first", frame.area()))
                     .expect("drawn");
                 RatatuiContext::restore().expect("restored");
                 RatatuiContext::restore().expect("second restore is no-op");
                 assert!(!old.kitty_enabled());
                 assert!(!old.mouse_enabled());
-                assert!(!old.bracketed_paste_enabled());
                 let new = RatatuiContext::init().expect("resumed context");
                 assert!(new.enable_kitty_protocol().expect("kitty resumed"));
                 new.enable_mouse_capture().expect("mouse resumed");
-                new.enable_bracketed_paste().expect("paste resumed");
                 drop(old);
                 eprint!("<STALE-DROPPED>");
                 drop(new);
@@ -282,82 +276,10 @@ mod scenario {
         }
     }
 
-    fn kitty_paste() {
-        use bevy::input::keyboard::{Key, KeyboardInput};
-        use bevy_ratatui::{
-            crossterm::event,
-            event::PasteMessage,
-            translation::{Capability, Detected},
-        };
-        use std::time::{Duration, Instant};
-
-        #[derive(Resource, Default)]
-        struct Pasted {
-            texts: Vec<String>,
-            key_events: usize,
-        }
-
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, plugins(true, false)))
-            .init_resource::<Pasted>()
-            .add_systems(
-                Update,
-                |mut reader: MessageReader<PasteMessage>,
-                 mut keys: MessageReader<KeyboardInput>,
-                 mut pasted: ResMut<Pasted>| {
-                    for msg in reader.read() {
-                        pasted.texts.push(msg.0.clone());
-                    }
-                    pasted.key_events += keys.read().count();
-                },
-            );
-        app.update();
-        assert_eq!(
-            app.world().resource::<Detected>().0,
-            Capability::KEY_RELEASE
-        );
-        assert!(
-            app.world()
-                .resource::<RatatuiContext>()
-                .bracketed_paste_enabled()
-        );
-
-        eprint!("<SEND-PASTE>");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while app.world().resource::<Pasted>().texts.is_empty() {
-            assert!(Instant::now() < deadline, "timed out waiting for paste");
-            event::poll(Duration::from_millis(10)).expect("driver input");
-            app.update();
-        }
-        assert_eq!(app.world().resource::<Pasted>().texts, ["hello world"]);
-        assert_eq!(
-            app.world().resource::<Pasted>().key_events,
-            0,
-            "bracketed paste leaked KeyboardInput messages"
-        );
-        assert_eq!(
-            app.world()
-                .resource::<ButtonInput<KeyCode>>()
-                .get_pressed()
-                .count(),
-            0,
-            "bracketed paste leaked held physical keys"
-        );
-        assert_eq!(
-            app.world()
-                .resource::<ButtonInput<Key>>()
-                .get_pressed()
-                .count(),
-            0,
-            "bracketed paste leaked held logical keys"
-        );
-    }
-
     fn plugins(kitty: bool, mouse: bool) -> PluginGroupBuilder {
         RatatuiPlugins.set(ContextPlugin {
             enable_kitty_protocol: kitty,
             enable_mouse_capture: mouse,
-            ..default()
         })
     }
 

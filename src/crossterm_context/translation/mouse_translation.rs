@@ -52,6 +52,20 @@ fn release_mask(
     }
 }
 
+fn press(
+    (bit, button): (u8, MouseButton),
+    held: &mut u8,
+    window: Entity,
+    buttons: &mut MessageWriter<MouseButtonInput>,
+) {
+    *held |= bit;
+    buttons.write(MouseButtonInput {
+        button,
+        state: ButtonState::Pressed,
+        window,
+    });
+}
+
 fn write_wheel(wheel: &mut MessageWriter<MouseWheel>, window: Entity, x: f32, y: f32) {
     wheel.write(MouseWheel {
         unit: MouseScrollUnit::Line,
@@ -62,117 +76,68 @@ fn write_wheel(wheel: &mut MessageWriter<MouseWheel>, window: Entity, x: f32, y:
     });
 }
 
-#[derive(Default)]
-pub(super) struct MouseState {
-    held: u8,
-    /// Buttons pressed and released in one poll batch; released next frame so `pressed()` sees it.
-    deferred_up: u8,
-    /// Trailing `Moved` cell received after a same-batch tap, applied on the release frame.
-    deferred_cell: Option<Position>,
-}
-
 /// Translates terminal [`MouseMessage`]s and [`FocusMessage::Lost`] into Bevy mouse input
 /// (`MouseButtonInput`, `MouseWheel`) and [`MouseCell`].
+///
+/// Every transition is written, in report order, in the update that reads it; nothing is held
+/// back for a later update. [`MouseCell`] becomes the last reported cell. `held` is the set of
+/// buttons believed down, kept only to release them on focus loss and for best-effort recovery
+/// when the terminal does not say which button changed.
 pub(super) fn forward_mouse(
     window: Res<TerminalWindow>,
     mut mouse_events: MessageReader<MouseMessage>,
     mut focus_events: MessageReader<FocusMessage>,
-    mut state: Local<MouseState>,
+    mut held: Local<u8>,
     mut buttons: MessageWriter<MouseButtonInput>,
     mut wheel: MessageWriter<MouseWheel>,
     mut cell: ResMut<MouseCell>,
 ) {
     let win = window.0;
-    let mut next_cell: Option<Option<Position>> = state.deferred_cell.take().map(Some);
+    let mut next_cell: Option<Option<Position>> = None;
 
-    if state.deferred_up != 0 {
-        release_mask(state.deferred_up, &mut state.held, win, &mut buttons);
-        state.deferred_up = 0;
-    }
-
-    let mut pressed_this_frame = 0u8;
     for ev in mouse_events.read() {
-        let pos = Position::new(ev.column, ev.row);
         match ev.kind {
-            MouseEventKind::Down(b) => {
-                let (bit, button) = button_bit(b);
-                if (state.deferred_up & bit) != 0 {
-                    // Flush the prior tap's release before emitting a fresh press edge.
-                    release_mask(bit, &mut state.held, win, &mut buttons);
-                    state.deferred_up &= !bit;
-                }
-                pressed_this_frame |= bit;
-                state.held |= bit;
-                buttons.write(MouseButtonInput {
-                    button,
-                    state: ButtonState::Pressed,
-                    window: win,
-                });
-            }
+            MouseEventKind::Down(b) => press(button_bit(b), &mut held, win, &mut buttons),
             MouseEventKind::Up(b) => {
                 let (bit, _) = button_bit(b);
-                // Legacy X10/RXVT terminals send `cb = 3` (parsed as `Up(Left)`) for any release.
-                let mask = if b == CtMouseButton::Left && (state.held & LEFT) == 0 {
-                    state.held
+                // A release of a held button is taken at its word, so an SGR chord keeps its
+                // other buttons. Legacy X10/RXVT terminals report every release as `Up(Left)`:
+                // with Left not held, that releases the one held button, and is ignored when
+                // several are held, which then stay down until plain motion or focus loss.
+                let mask = if (*held & bit) != 0 {
+                    bit
+                } else if b == CtMouseButton::Left && held.count_ones() == 1 {
+                    *held
                 } else {
-                    state.held & bit
+                    0
                 };
-                state.deferred_up |= mask & pressed_this_frame;
-                release_mask(
-                    mask & !pressed_this_frame,
-                    &mut state.held,
-                    win,
-                    &mut buttons,
-                );
+                release_mask(mask, &mut held, win, &mut buttons);
             }
+            // A drag of a button not believed down recovers a press that was never reported.
             MouseEventKind::Drag(b) => {
-                let (bit, button) = button_bit(b);
-                state.deferred_up &= !bit;
-                if (state.held & bit) == 0 {
-                    pressed_this_frame |= bit;
-                    state.held |= bit;
-                    buttons.write(MouseButtonInput {
-                        button,
-                        state: ButtonState::Pressed,
-                        window: win,
-                    });
+                let button = button_bit(b);
+                if (*held & button.0) == 0 {
+                    press(button, &mut held, win, &mut buttons);
                 }
             }
-            MouseEventKind::Moved => {
-                // Plain motion implies no button is currently held; stage-release buttons pressed
-                // this frame and immediately release any older stray holds.
-                let mask = state.held;
-                state.deferred_up |= mask & pressed_this_frame;
-                release_mask(
-                    mask & !pressed_this_frame,
-                    &mut state.held,
-                    win,
-                    &mut buttons,
-                );
-            }
+            // Plain motion is only reported with no button down, so any hold left is stale.
+            MouseEventKind::Moved => release_mask(*held, &mut held, win, &mut buttons),
             MouseEventKind::ScrollUp => write_wheel(&mut wheel, win, 0.0, 1.0),
             MouseEventKind::ScrollDown => write_wheel(&mut wheel, win, 0.0, -1.0),
             MouseEventKind::ScrollLeft => write_wheel(&mut wheel, win, 1.0, 0.0),
             MouseEventKind::ScrollRight => write_wheel(&mut wheel, win, -1.0, 0.0),
         }
-
-        if state.deferred_up != 0 && matches!(ev.kind, MouseEventKind::Moved) {
-            state.deferred_cell = Some(pos);
-        } else {
-            state.deferred_cell = None;
-            next_cell = Some(Some(pos));
-        }
+        next_cell = Some(Some(Position::new(ev.column, ev.row)));
     }
 
-    // Drain every focus message so a second `FocusMessage::Lost` cannot leak into the next frame.
+    // The event system ends a poll at every focus change, so a loss follows this update's mouse
+    // reports. Drain every focus message so a second `Lost` cannot leak into the next update.
     let mut lost = false;
     for focus in focus_events.read() {
         lost |= matches!(focus, FocusMessage::Lost);
     }
     if lost {
-        release_mask(state.held, &mut state.held, win, &mut buttons);
-        state.deferred_up = 0;
-        state.deferred_cell = None;
+        release_mask(*held, &mut held, win, &mut buttons);
         next_cell = Some(None);
     }
 

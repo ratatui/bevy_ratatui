@@ -11,7 +11,6 @@ PUSH, POP = b"\x1b[>15u", b"\x1b[<1u"
 MOUSE_ON = b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h"
 MOUSE_OFF = b"\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l"
 FOCUS_ON, FOCUS_OFF = b"\x1b[?1004h", b"\x1b[?1004l"
-PASTE_ON, PASTE_OFF = b"\x1b[?2004h", b"\x1b[?2004l"
 QUERY, PANIC = b"\x1b[?u\x1b[c", b"panicked at"
 ABORTED = -signal.SIGABRT
 failures = []
@@ -39,7 +38,6 @@ def run(scenario, kitty=False, stdout=None, env=None):
     )
     out, snaps, queries, deadline = b"", [], 0, time.monotonic() + 45
     sent_keys = False
-    sent_paste = False
     while time.monotonic() < deadline:
         if select.select([master], [], [], 0.05)[0]:
             try:
@@ -62,9 +60,6 @@ def run(scenario, kitty=False, stdout=None, env=None):
         if not sent_keys and b"<SEND-KEYS>" in out:
             os.write(master, b"a\x1b[Ob\x1b[Ic")
             sent_keys = True
-        if not sent_paste and b"<SEND-PASTE>" in out:
-            os.write(master, b"\x1b[200~hello world\x1b[201~")
-            sent_paste = True
         for _ in range(out.count(QUERY) - queries):
             os.write(master, (b"\x1b[?0u" if kitty else b"") + b"\x1b[?62c")
             queries += 1
@@ -85,24 +80,16 @@ def check(scenario, condition, what):
         failures.append(f"{scenario}: {what}")
 
 
-def session(scenario, out, before, after, kitty, mouse, paste, focus, sessions):
+def session(scenario, out, before, after, kitty, mouse, focus, sessions):
     check(scenario, out.count(FOCUS_ON) == out.count(FOCUS_OFF) == (sessions if focus else 0), "focus mismatch")
-    check(scenario, out.count(PASTE_ON) == out.count(PASTE_OFF) == (sessions if paste else 0), "paste mismatch")
-    teardown = (
-        (FOCUS_OFF if focus else b"")
-        + (POP if kitty else b"")
-        + (PASTE_OFF if paste else b"")
-        + (MOUSE_OFF if mouse else b"")
-        + LEAVE
-        + SHOW
-    )
+    teardown = (FOCUS_OFF if focus else b"") + (POP if kitty else b"") + (MOUSE_OFF if mouse else b"") + LEAVE + SHOW
     check(scenario, after == before, "termios not restored to exact baseline")
     check(scenario, out.count(ENTER) == out.count(LEAVE) == sessions, "not one leave per enter")
     check(scenario, out.count(teardown) == sessions, f"teardown not {teardown!r} x{sessions}")
     check(scenario, out.count(PUSH) == out.count(POP) == (sessions if kitty else 0), "kitty mismatch")
     check(scenario, out.count(MOUSE_ON) == out.count(MOUSE_OFF) == (sessions if mouse else 0), "mouse mismatch")
     if sessions == 1:
-        for setup in [PUSH] * kitty + [PASTE_ON] * paste + [MOUSE_ON] * mouse + [FOCUS_ON] * focus:
+        for setup in [PUSH] * kitty + [MOUSE_ON] * mouse + [FOCUS_ON] * focus:
             check(scenario, out.find(ENTER) < out.find(setup), f"{setup!r} before enter")
         if PANIC in out:
             panic = out.index(PANIC)
@@ -115,12 +102,12 @@ def session(scenario, out, before, after, kitty, mouse, paste, focus, sessions):
             )
 
 
-def scenario(name, kitty=False, mouse=False, paste=True, focus=True, sessions=1, **run_args):
+def scenario(name, kitty=False, mouse=False, focus=True, sessions=1, **run_args):
     out, rc, before, snaps, after = run(name, kitty, **run_args)
     if os.environ.get("PTY_VERBOSE"):
         print(f"--- {name} (exit {rc})\n{out!r}")
     sessions = 1 if rc == ABORTED else sessions
-    session(name, out, before, after, kitty, mouse, paste, focus, sessions)
+    session(name, out, before, after, kitty, mouse, focus, sessions)
     return out, rc, before, snaps
 
 
@@ -146,19 +133,17 @@ check("abort", rc == ABORTED and out.find(LEAVE) < out.find(b"<USER-HOOK>"), "ho
 out, rc, *_ = scenario("hook_after")
 check("hook_after", b"<LATE-HOOK>" in out and PANIC in out, "late hook not preserved")
 
-out, rc, *_ = scenario("focus_unavailable", paste=False, focus=False)
+out, rc, *_ = scenario("focus_unavailable", focus=False)
 check("focus_unavailable", rc == 0, f"startup failed: {out!r}")
 out, rc, *_ = scenario("forwarding", kitty=True)
 check("forwarding", rc == 0, f"unexpected exit {rc}: {out!r}")
 out, rc, *_ = scenario("forwarding_panic", kitty=True)
 check("forwarding_panic", rc in (101, ABORTED) and b"panic with focus reporting enabled" in out, "panic path")
-out, rc, *_ = scenario("kitty_paste", kitty=True)
-check("kitty_paste", rc == 0, f"unexpected exit {rc}: {out!r}")
 
-# A context that exists before `ContextSystems` is kept: no Kitty, paste, or mouse modes,
+# A context that exists before `ContextSystems` is kept: no Kitty or mouse modes,
 # while `TranslationPlugin` still enables focus reporting in `PostStartup`.
 for name in ("preexisting_insert", "preexisting_pre_startup"):
-    out, rc, *_ = scenario(name, kitty=False, mouse=False, paste=False, focus=True)
+    out, rc, *_ = scenario(name, kitty=False, mouse=False, focus=True)
     check(name, rc == 0 and QUERY not in out, f"unexpected exit {rc} or Kitty query: {out!r}")
 
 out, rc, *_ = scenario("startup_context", kitty=True, mouse=True)
@@ -167,19 +152,16 @@ check("startup_context", rc == 0, f"unexpected exit {rc}: {out!r}")
 out, rc, *_ = scenario("startup_kitty", kitty=True)
 check("startup_kitty", rc == 0, f"unexpected exit {rc}: {out!r}")
 
-out, rc, *_ = scenario("direct", paste=False, focus=False)
+out, rc, *_ = scenario("direct", focus=False)
 check("direct", rc == 0 and out.find(ENTER) < out.find(b"<REFUSED>") < out.find(LEAVE), "refusal")
 
-out, rc, *_ = scenario("resume", kitty=True, mouse=True, paste=True, focus=False, sessions=2)
+out, rc, *_ = scenario("resume", kitty=True, mouse=True, focus=False, sessions=2)
 second = out.rfind(ENTER)
 stale = out.find(b"<STALE-DROPPED>")
 check("resume", rc == 0 and second < stale, "stale marker missing")
 check(
     "resume",
-    LEAVE not in out[second:stale]
-        and POP not in out[second:stale]
-        and PASTE_OFF not in out[second:stale]
-        and MOUSE_OFF not in out[second:stale],
+    LEAVE not in out[second:stale] and POP not in out[second:stale] and MOUSE_OFF not in out[second:stale],
     "stale drop tore down new session",
 )
 
@@ -195,7 +177,7 @@ check("rollback", rc == 0 and snaps == [before, before], "raw mode not rolled ba
 check("rollback", after == before, "termios not restored")
 check("rollback", b"\x1b" not in out, "wrote escapes to terminal")
 
-out, rc, *_ = scenario("race", paste=False, focus=False, sessions=20)
+out, rc, *_ = scenario("race", focus=False, sessions=20)
 tokens = {ENTER: "h", LEAVE: "l", PANIC: "P"}
 found = sorted((m.start(), c) for t, c in tokens.items() for m in re.finditer(re.escape(t), out))
 events = "".join(c for _, c in found)

@@ -3,6 +3,11 @@
 //! Read `MouseCell` together with Bevy's `ButtonInput<MouseButton>` and `AccumulatedMouseScroll`
 //! so the same input system runs in a terminal and in a window with zero `#[cfg]` branches.
 //!
+//! `MouseCell` is where the pointer was last seen, not where a button went down. The brush
+//! below therefore samples it once per frame while a button is held: a click that is over
+//! within one frame may paint nothing, and a fast drag skips cells. For the cell of each click,
+//! a terminal app reads `MouseMessage`, which carries the position of every report.
+//!
 //! Run in a terminal:
 //! ```sh
 //! cargo run --example mouse
@@ -13,7 +18,7 @@
 //! ```
 //!
 //! - Move the mouse: the cell under it is highlighted and named in the title
-//! - Left button (hold to drag): paint cells; right button: erase them
+//! - Hold the left button and move: paint cells; hold the right button: erase them
 //! - Mouse wheel / trackpad: adjust the scroll counter
 //! - `C`: clear, `Q` / `Esc`: quit
 
@@ -113,7 +118,7 @@ fn draw(
     };
     context.draw(|frame| {
         // ASCII only: the default font has nothing else.
-        let help = " left: paint | right: erase | wheel: scroll | C: clear | Q: quit ";
+        let help = " hold left: paint | hold right: erase | wheel: scroll | C: clear | Q: quit ";
         let block = Block::bordered().title(title).title_bottom(help);
         frame.render_widget(block, frame.area());
         let buffer = frame.buffer_mut();

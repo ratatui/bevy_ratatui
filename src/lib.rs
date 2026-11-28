@@ -3,7 +3,7 @@
 //!
 //! # Example
 //!
-//! This example uses the default `crossterm` backend.
+//! This example uses the default `crossterm` backend, where `MinimalPlugins` is all Bevy needs.
 #![cfg_attr(
     feature = "windowed",
     doc = "For the windowed backend, see the [`windowed`] module."
@@ -161,9 +161,38 @@
 //! # Input
 //!
 //! Both backends feed Bevy's own input types (`ButtonInput<KeyCode>`, `ButtonInput<Key>`,
-//! `KeyboardInput`, `ButtonInput<MouseButton>`, `MouseWheel`, `AccumulatedMouseScroll`) and the
-//! [`MouseCell`] resource, so an application's input systems compile and run identically in
-//! terminal and windowed builds.
+//! `KeyboardInput`, `ButtonInput<MouseButton>`, `MouseButtonInput`, `MouseWheel`,
+//! `AccumulatedMouseScroll`) and the [`MouseCell`] resource, so the same input systems compile
+//! for terminal and windowed builds. They share a vocabulary, not an input history:
+//!
+//! - **Messages are transitions.** `KeyboardInput` and `MouseButtonInput` carry each press and
+//!   release in order, so read them for anything counted or ordered. Order holds within one
+//!   message type, not between types.
+//! - **Resources are snapshots.** `ButtonInput` is the state after this update's transitions and
+//!   [`MouseCell`] the pointer's last known cell. A click that starts and ends in one update
+//!   sets `just_pressed` and `just_released` but never `pressed`, and two such clicks set
+//!   `just_pressed` once.
+//! - **No message carries a cell.** Pairing a button message with [`MouseCell`] gives where the
+//!   pointer is now, not where the button went down. Terminal apps that need that read
+//!   `MouseMessage`.
+//! - **Read input in `Update`.** Earlier, a `PreUpdate` system must be ordered after the
+//!   backend's own set: `InputSet::Post` in a terminal, `WindowedSystems` in a window.
+//!
+//! Add the Bevy plugins first: `MinimalPlugins` (terminal) or `DefaultPlugins` (windowed), then
+//! [`RatatuiPlugins`]. Terminal forwarding adds `InputPlugin` and `TimePlugin` only if they are
+//! absent when it is built, so adding them afterwards is a duplicate plugin.
+//!
+//! ## Migrating to 0.14
+//!
+//! - `RatatuiPlugins` is a unit struct; its fields moved to `ContextPlugin`:
+//!   `RatatuiPlugins.set(ContextPlugin { enable_mouse_capture: true, ..default() })`.
+//! - Terminal input forwarding is on by default. `enable_input_forwarding: false` becomes
+//!   `RatatuiPlugins.build().disable::<TranslationPlugin>()` in a terminal build. That removes
+//!   [`MouseCell`] and focus reporting too, but not polling, raw messages or Ctrl+C handling.
+//! - The `keyboard` and `mouse` Cargo features are gone; remove them from your manifest.
+//! - `windowed::WindowedCursor` is now [`MouseCell`], at the crate root.
+//! - With both `crossterm` and `windowed` enabled the windowed backend feeds input; terminal
+//!   translation is not a second source there.
 #![cfg_attr(
     feature = "crossterm",
     doc = "See the [`translation`] module documentation for terminal forwarding details."
@@ -205,25 +234,19 @@ pub use context::DefaultContext as RatatuiContext;
 #[cfg_attr(docsrs, doc(auto_cfg = false))]
 pub use ratatui_plugin::{ContextSystems, RatatuiPlugins};
 
-/// The terminal cell currently under the mouse pointer, if known.
+/// The terminal cell the mouse pointer was last known to be over.
 ///
-/// Updated in `PreUpdate` on both backends:
-#[cfg_attr(
-    feature = "windowed",
-    doc = "- In `windowed` builds, [`WindowedPlugin`](windowed::WindowedPlugin) computes it against the laid-out terminal view in [`WindowedSystems`](windowed::WindowedSystems) and sets `None` outside the visible terminal."
-)]
-#[cfg_attr(
-    not(feature = "windowed"),
-    doc = "- In `windowed` builds, `WindowedPlugin` computes it against the laid-out terminal view in `WindowedSystems` and sets `None` outside the visible terminal."
-)]
-#[cfg_attr(
-    feature = "crossterm",
-    doc = "- In `crossterm` builds, [`TranslationPlugin`](translation::TranslationPlugin) updates it from terminal mouse reports (requires mouse capture enabled on [`ContextPlugin`](context::ContextPlugin)) and clears it to `None` on focus loss."
-)]
-#[cfg_attr(
-    not(feature = "crossterm"),
-    doc = "- In `crossterm` builds, `TranslationPlugin` updates it from terminal mouse reports (requires mouse capture enabled on `ContextPlugin`) and clears it to `None` on focus loss."
-)]
+/// A snapshot updated in `PreUpdate`, not the position of any button or wheel message.
+///
+/// In a window it is sampled in `WindowedSystems`, from the pointer's current position against
+/// the last completed UI layout. It is `None` before layout has run, without a unique primary
+/// window, while the terminal view is hidden, transparent, not drawn or showing another image,
+/// when its camera is missing, inactive or not targeting the primary window, and outside the
+/// visible terminal. Occlusion by other UI nodes is not checked.
+///
+/// In a terminal it is the cell of the last mouse report, which needs
+/// `ContextPlugin::enable_mouse_capture`, and `None` after a reported focus loss. A terminal
+/// does not report the pointer leaving, so the cell can be stale.
 #[cfg(any(feature = "crossterm", feature = "windowed"))]
 #[cfg_attr(docsrs, doc(auto_cfg = false))]
 #[derive(

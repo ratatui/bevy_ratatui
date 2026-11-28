@@ -5,7 +5,7 @@
 //! - Using Events to read input and communicate between systems.
 //!
 //! Keys:
-//! - Left & Right: modify the counter
+//! - Left & Right: modify the counter, once per press or key repeat
 //! - Q or Esc: quit
 //! - P: panic (tests the color_eyre panic hooks)
 
@@ -13,7 +13,7 @@ use core::panic;
 #[cfg(not(feature = "windowed"))]
 use std::time::Duration;
 
-use bevy::{app::AppExit, diagnostic::FrameCount, prelude::*};
+use bevy::{app::AppExit, diagnostic::FrameCount, input::keyboard::KeyboardInput, prelude::*};
 #[cfg(not(feature = "windowed"))]
 use bevy::{app::ScheduleRunnerPlugin, state::app::StatesPlugin};
 use bevy_ratatui::{RatatuiContext, RatatuiPlugins};
@@ -83,8 +83,11 @@ fn ui_system(
     Ok(())
 }
 
+/// Shortcuts read the key state. The counter reads the key messages instead, so every press
+/// counts, in order, however many arrive in one update; releases do not, and key repeats do.
 fn keyboard_input_system(
     keys: Res<ButtonInput<KeyCode>>,
+    mut key_messages: MessageReader<KeyboardInput>,
     mut app_exit: MessageWriter<AppExit>,
     mut counter_messages: MessageWriter<CounterMessage>,
 ) {
@@ -94,11 +97,12 @@ fn keyboard_input_system(
     if keys.just_pressed(KeyCode::KeyP) {
         panic!("Panic!");
     }
-    if keys.pressed(KeyCode::ArrowLeft) {
-        counter_messages.write(CounterMessage::Decrement);
-    }
-    if keys.pressed(KeyCode::ArrowRight) {
-        counter_messages.write(CounterMessage::Increment);
+    for key in key_messages.read().filter(|key| key.state.is_pressed()) {
+        match key.key_code {
+            KeyCode::ArrowLeft => counter_messages.write(CounterMessage::Decrement),
+            KeyCode::ArrowRight => counter_messages.write(CounterMessage::Increment),
+            _ => continue,
+        };
     }
 }
 

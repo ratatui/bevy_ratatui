@@ -41,7 +41,7 @@ use std::time::Duration;
 
 #[cfg(not(feature = "windowed"))]
 use bevy::app::ScheduleRunnerPlugin;
-use bevy::{app::AppExit, prelude::*};
+use bevy::{app::AppExit, input::keyboard::KeyboardInput, prelude::*};
 use bevy_ratatui::{RatatuiContext, RatatuiPlugins};
 use ratatui::{
     Terminal,
@@ -343,21 +343,28 @@ impl Ui {
     }
 }
 
-fn input(keys: Res<ButtonInput<KeyCode>>, mut ui: ResMut<Ui>, mut exit: MessageWriter<AppExit>) {
+/// Quitting reads the key state. Actions read the key messages instead, so each press applies
+/// once, in the order the keys arrived; releases do nothing, and only navigation repeats.
+fn input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut key_messages: MessageReader<KeyboardInput>,
+    mut ui: ResMut<Ui>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if keys.any_just_pressed([KeyCode::KeyQ, KeyCode::Escape]) {
         exit.write_default();
     }
-    for (key, action) in [
-        (KeyCode::ArrowUp, Action::Previous),
-        (KeyCode::ArrowDown, Action::Next),
-        (KeyCode::ArrowLeft, Action::Left),
-        (KeyCode::ArrowRight, Action::Right),
-        (KeyCode::KeyC, Action::ToggleCursor),
-        (KeyCode::KeyP, Action::ToggleRedraw),
-    ] {
-        if keys.just_pressed(key) {
-            ui.apply(action);
-        }
+    for key in key_messages.read().filter(|key| key.state.is_pressed()) {
+        let action = match key.key_code {
+            KeyCode::ArrowUp => Action::Previous,
+            KeyCode::ArrowDown => Action::Next,
+            KeyCode::ArrowLeft => Action::Left,
+            KeyCode::ArrowRight => Action::Right,
+            KeyCode::KeyC if !key.repeat => Action::ToggleCursor,
+            KeyCode::KeyP if !key.repeat => Action::ToggleRedraw,
+            _ => continue,
+        };
+        ui.apply(action);
     }
 }
 
@@ -508,6 +515,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(RatatuiContext::init()?)
             .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<KeyboardInput>()
             .add_plugins(multi_draw);
         app.update();
         let size = grid(&app).size();
@@ -569,6 +577,43 @@ mod tests {
             assert!(redrawn.contains(text), "{text:?} is missing after a resize");
         }
         Ok(())
+    }
+
+    #[test]
+    fn input_applies_every_press_in_order_and_no_release() {
+        use bevy::input::{ButtonState, keyboard::Key};
+
+        let mut app = App::new();
+        app.add_message::<KeyboardInput>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Ui>()
+            .add_systems(Update, input);
+        // Left at column 0 does nothing, so the order of Left and Right shows.
+        for (key_code, state) in [
+            (KeyCode::ArrowLeft, ButtonState::Pressed),
+            (KeyCode::ArrowRight, ButtonState::Pressed),
+            (KeyCode::ArrowRight, ButtonState::Pressed),
+            (KeyCode::KeyC, ButtonState::Pressed),
+            (KeyCode::KeyC, ButtonState::Released),
+            (KeyCode::KeyP, ButtonState::Pressed),
+            (KeyCode::KeyP, ButtonState::Released),
+            (KeyCode::KeyP, ButtonState::Pressed),
+        ] {
+            app.world_mut().write_message(KeyboardInput {
+                key_code,
+                logical_key: Key::Dead(None),
+                state,
+                text: None,
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+        }
+        app.update();
+
+        let (ui, initial) = (app.world().resource::<Ui>(), Ui::default());
+        assert_eq!(ui.column, 2);
+        assert_eq!(ui.cursor, !initial.cursor);
+        assert_eq!(ui.redraw_on_change, initial.redraw_on_change);
     }
 
     #[test]

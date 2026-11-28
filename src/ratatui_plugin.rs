@@ -28,8 +28,12 @@ use crate::RatatuiContext;
 /// `WindowedPlugin` and [`ContextPlugin`]. Otherwise it adds `EventPlugin`, `TranslationPlugin`
 /// (forwarding terminal keyboard and mouse input into Bevy input and [`MouseCell`](crate::MouseCell)
 /// by default; in terminal-only builds, disable with `.disable::<TranslationPlugin>()` if
-/// unwanted), and [`ContextPlugin`]. Add `RatatuiPlugins` after `MinimalPlugins` or
-/// `DefaultPlugins` so `TranslationPlugin` reuses their `TimePlugin` / `InputPlugin`.
+/// unwanted), and [`ContextPlugin`].
+///
+/// Add `RatatuiPlugins` after `MinimalPlugins` or `DefaultPlugins`: `TranslationPlugin` adds
+/// `TimePlugin` and `InputPlugin` only if they are absent when it is built, so adding either
+/// afterwards is a duplicate plugin. Disabling `TranslationPlugin` leaves `EventPlugin` polling the
+/// terminal, writing raw messages and handling Ctrl+C.
 #[derive(Default)]
 pub struct RatatuiPlugins;
 
@@ -82,9 +86,6 @@ pub struct ContextPlugin {
     pub enable_kitty_protocol: bool,
     /// Enable terminal mouse capture (off by default to preserve terminal text selection).
     pub enable_mouse_capture: bool,
-    /// Enable terminal bracketed paste so pasted text arrives as `PasteMessage` instead of stray
-    /// keystrokes (on by default).
-    pub enable_bracketed_paste: bool,
 }
 
 impl Default for ContextPlugin {
@@ -92,7 +93,6 @@ impl Default for ContextPlugin {
         Self {
             enable_kitty_protocol: true,
             enable_mouse_capture: false,
-            enable_bracketed_paste: true,
         }
     }
 }
@@ -100,11 +100,7 @@ impl Default for ContextPlugin {
 impl Plugin for ContextPlugin {
     fn build(&self, app: &mut App) {
         #[cfg(not(feature = "windowed"))]
-        let (kitty, mouse, paste) = (
-            self.enable_kitty_protocol,
-            self.enable_mouse_capture,
-            self.enable_bracketed_paste,
-        );
+        let (kitty, mouse) = (self.enable_kitty_protocol, self.enable_mouse_capture);
 
         app.add_systems(
             PreStartup,
@@ -116,13 +112,6 @@ impl Plugin for ContextPlugin {
                 #[cfg(not(feature = "windowed"))]
                 if kitty {
                     let _ = context.enable_kitty_protocol();
-                }
-                #[cfg(not(feature = "windowed"))]
-                if paste
-                    && let Err(err) = context.enable_bracketed_paste()
-                    && err.kind() != std::io::ErrorKind::Unsupported
-                {
-                    return Err(err.into());
                 }
                 #[cfg(not(feature = "windowed"))]
                 if mouse {

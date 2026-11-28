@@ -54,8 +54,26 @@ fn input_system(keys: Res<ButtonInput<KeyCode>>, mut exit: MessageWriter<AppExit
 }
 ```
 
+Messages (`KeyboardInput`, `MouseButtonInput`) carry every press and release in
+order; `ButtonInput` and `MouseCell` are snapshots of the state after them.
+`MouseCell` is the pointer's last known cell, not the cell of a click: a fast
+click can be over before a system samples `pressed()`. Add `MinimalPlugins` or
+`DefaultPlugins` before `RatatuiPlugins`.
+
 Raw crossterm events (`KeyMessage`, `MouseMessage`, `PasteMessage`) also remain
-available in `bevy_ratatui::event` for terminal-only apps.
+available in `bevy_ratatui::event` for terminal-only apps, with the position of
+every mouse report.
+
+### migrating to 0.14
+
+- `RatatuiPlugins` is a unit struct. Its flags moved to `ContextPlugin`:
+  `RatatuiPlugins.set(ContextPlugin { enable_mouse_capture: true, ..default() })`.
+- Terminal input forwarding is on by default. Replace
+  `enable_input_forwarding: false` with
+  `RatatuiPlugins.build().disable::<TranslationPlugin>()`; raw messages and
+  Ctrl+C handling stay.
+- Remove the `keyboard` and `mouse` Cargo features, which no longer exist.
+- `windowed::WindowedCursor` is now `bevy_ratatui::MouseCell`.
 
 ## demo
 
@@ -97,7 +115,7 @@ systems drawing one frame, see the [multi_draw example](examples/multi_draw.rs).
   enabling `bevy_ratatui/windowed` anywhere in a build switches
   `RatatuiContext` and `RatatuiPlugins` to the windowed backend for the entire
   build, and `ContextPlugin` then ignores its terminal session flags
-  (`enable_kitty_protocol`, `enable_mouse_capture`, `enable_bracketed_paste`).
+  (`enable_kitty_protocol`, `enable_mouse_capture`).
   Libraries should leave enabling `windowed` to the application.
 - `scrolling-regions`: Enable Ratatui's scrolling regions for every backend.
   Use this rather than `ratatui/scrolling-regions`, which leaves the windowed

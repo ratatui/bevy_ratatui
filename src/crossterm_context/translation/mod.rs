@@ -12,6 +12,19 @@
 //! learn from input. The session's capabilities are seeded, and focus reporting requested, in
 //! `PostStartup`, so Kitty enabled on the context during `Startup` is seen.
 //!
+//! # Mouse
+//!
+//! Mouse reports are forwarded as they arrive: every press, release and wheel step is written in
+//! the update that reads it, in report order, and [`MouseCell`](crate::MouseCell) becomes the
+//! last reported cell. Unlike keys, a click is never stretched over two updates, so a click
+//! received in one poll sets `just_pressed` but not `pressed`; count clicks from
+//! `MouseButtonInput`. Focus loss releases held buttons and clears the cell.
+//!
+//! Where the terminal leaves the button unknown, recovery is best effort: a drag of a button not
+//! known to be down presses it, plain motion releases every button, and a legacy release (which
+//! names no button and parses as `Up(Left)`) releases the single held button, or none when
+//! several are held. Wheel steps are one `MouseScrollUnit::Line` each.
+//!
 //! Under [`ReleaseKey::Immediate`], legacy terminals report a held key only as OS autorepeat
 //! presses, so it toggles up and down between repeat ticks. Use a [`ReleaseKey::Duration`]
 //! longer than the repeat delay for a sustained hold. Crossterm key events carry no scan codes,
