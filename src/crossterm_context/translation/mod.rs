@@ -50,7 +50,6 @@ impl Plugin for TranslationPlugin {
             .add_message::<FocusMessage>()
             .init_resource::<ReleaseKey>()
             .init_resource::<Detected>()
-            .init_resource::<EmulationPolicy>()
             .add_systems(PostStartup, configure_session)
             .configure_sets(
                 PreUpdate,
@@ -69,61 +68,19 @@ impl Plugin for TranslationPlugin {
 fn configure_session(context: Option<Res<CrosstermContext>>, mut detected: ResMut<Detected>) {
     if let Some(context) = context {
         if context.kitty_enabled() {
-            detected.0.insert(Capability::KEY_RELEASE);
+            detected.key_release = true;
         }
         // Focus reporting is optional; terminals without it simply never lose focus.
         let _ = context.enable_focus_reporting();
     }
 }
 
-bitflags::bitflags! {
-    /// Keyboard capabilities the terminal can report or the plugin can emulate.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    pub struct Capability: u8 {
-        /// Explicit release and repeat events.
-        const KEY_RELEASE = 1;
-        /// Standalone modifier key events.
-        const MODIFIER = 2;
-        const ALL = Self::KEY_RELEASE.bits() | Self::MODIFIER.bits();
-    }
-}
-
-/// Capabilities observed in this terminal session.
-#[derive(Debug, Resource, Default, Deref, Clone, Copy, PartialEq, Eq)]
-pub struct Detected(pub Capability);
-
-/// Selects the keyboard capabilities to emulate.
-#[derive(Debug, Default, Resource, Clone, Copy, PartialEq, Eq)]
-pub enum EmulationPolicy {
-    /// Emulate any capability not yet detected. Flag-only modifier chords are synthesized even
-    /// once [`Detected`] is [`Capability::ALL`].
-    #[default]
-    Automatic,
-    /// Emulate the selected capabilities.
-    Manual(Capability),
-}
-
-impl EmulationPolicy {
-    /// Capabilities emulated for the given [`Detected`] set.
-    pub fn emulate_capabilities(&self, detected: &Detected) -> Capability {
-        match self {
-            Self::Automatic => !detected.0,
-            Self::Manual(caps) => *caps,
-        }
-    }
-
-    pub(super) fn emulates_release(self, detected: Detected) -> bool {
-        self.emulate_capabilities(&detected)
-            .contains(Capability::KEY_RELEASE)
-    }
-
-    /// Whether chord modifier flags may synthesize missing left-hand modifiers.
-    pub(super) fn emulate_modifiers(self) -> bool {
-        match self {
-            Self::Automatic => true,
-            Self::Manual(caps) => caps.contains(Capability::MODIFIER),
-        }
-    }
+/// Keyboard capabilities observed in this terminal session. Key releases are emulated with
+/// [`ReleaseKey`] until the terminal reports one.
+#[derive(Debug, Resource, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Detected {
+    /// The terminal reports key releases and repeats.
+    pub key_release: bool,
 }
 
 /// When to release a key on terminals without native releases. A different

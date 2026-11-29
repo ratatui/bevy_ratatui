@@ -9,7 +9,7 @@ use bevy::{
 use bevy_ratatui::{RatatuiContext, RatatuiPlugins};
 use bevy_ratatui::{
     event::KeyMessage,
-    translation::{Capability, Detected, EmulationPolicy, ReleaseKey},
+    translation::{Detected, ReleaseKey},
 };
 use ratatui::crossterm::event::KeyEventKind;
 use ratatui::text::Text;
@@ -44,7 +44,6 @@ fn draw_scene_system(
     logical: Res<ButtonInput<Key>>,
     detected: Res<Detected>,
     release_key: Res<ReleaseKey>,
-    policy: Res<EmulationPolicy>,
 ) -> Result {
     if let Some(key) = keys.read().last() {
         *last_keypress = Some(*key);
@@ -60,21 +59,10 @@ fn draw_scene_system(
             "Kitty protocol not supported in this terminal."
         });
 
-        text.push_line(match detected.0 {
-            Capability::ALL => "Detected modifiers and key release.",
-            Capability::KEY_RELEASE => "Detected key release but not modifiers.",
-            Capability::MODIFIER => "Detected modifiers but not key release.",
-            _ => "Did not detect modifiers or key release.",
-        });
-        text.push_line(match policy.emulate_capabilities(&detected) {
-            Capability::ALL => "Emulate modifiers and key release.",
-            Capability::KEY_RELEASE if *policy == EmulationPolicy::Automatic => {
-                "Emulate key release and synthesize missing chord modifiers."
-            }
-            Capability::KEY_RELEASE => "Emulate key release.",
-            Capability::MODIFIER => "Emulate modifiers.",
-            _ if *policy == EmulationPolicy::Automatic => "Synthesize missing chord modifiers.",
-            _ => "Do not emulate modifiers or key release.",
+        text.push_line(if detected.key_release {
+            "Detected key release."
+        } else {
+            "Key release not detected yet, so it is emulated."
         });
         text.push_line(format!(
             "Press 'r' to cycle release key policy, currently {:?}",
