@@ -139,12 +139,13 @@ fn ui_scale_factor(window: &Window, ui_scale: Option<&UiScale>) -> f32 {
 fn follow_window_scale(
     window: Single<&Window, With<PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
-    mut config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>,
+    config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>,
 ) {
     let scale = ui_scale_factor(&window, ui_scale.as_deref());
-    if config.raster.scale != scale {
-        config.raster.scale = scale;
-    }
+    config
+        .into_inner()
+        .map_unchanged(|c| &mut c.raster.scale)
+        .set_if_neq(scale);
 }
 
 /// Resizes the grid to fill the window. The backend keeps what is drawn until the next draw.
@@ -279,11 +280,7 @@ fn track_cursor(
         (cell.cmpge(DVec2::ZERO).all() && cell.cmplt(dimensions).all())
             .then(|| Position::new(cell.x as u16, cell.y as u16))
     };
-    let cell = WindowedCursor(cell());
-    // Compared first, so that an unchanged cursor is not marked changed.
-    if *cursor != cell {
-        *cursor = cell;
-    }
+    cursor.set_if_neq(WindowedCursor(cell()));
 }
 
 /// Shows the rendered texture at its measured size, and nothing once the context is removed.
@@ -303,15 +300,10 @@ fn present(
         },
         None => (Val::Auto, Val::Auto, ImageNode::default().image),
     };
-    let (mut node, mut image) = view.into_inner();
-    // Compared first, so that an unchanged node is not laid out again.
-    if node.width != width {
-        node.width = width;
-    }
-    if node.height != height {
-        node.height = height;
-    }
-    if image.image != shown {
-        image.image = shown;
-    }
+    let (mut node, image) = view.into_inner();
+    node.reborrow()
+        .map_unchanged(|n| &mut n.width)
+        .set_if_neq(width);
+    node.map_unchanged(|n| &mut n.height).set_if_neq(height);
+    image.map_unchanged(|i| &mut i.image).set_if_neq(shown);
 }
