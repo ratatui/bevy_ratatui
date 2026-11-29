@@ -18,7 +18,6 @@ failures = []
 
 def run(scenario, kitty=False, stdout=None, env=None):
     master, slave = os.openpty()
-    slave_path = os.ttyname(slave)
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     # Mutate VEOF to a non-default value so exact termios restoration is distinguished from reset.
     before = termios.tcgetattr(slave)
@@ -70,13 +69,7 @@ def run(scenario, kitty=False, stdout=None, env=None):
     else:
         child.kill()
         failures.append(f"{scenario}: timed out")
-    try:
-        after = termios.tcgetattr(slave)
-    except termios.error:
-        # macOS revokes the slave fd when its session leader exits; read through a fresh one.
-        fd = os.open(slave_path, os.O_RDWR | os.O_NOCTTY)
-        after = termios.tcgetattr(fd)
-        os.close(fd)
+    after = termios.tcgetattr(slave)
     os.close(master)
     os.close(slave)
     return out, child.wait(), before, snaps, after
