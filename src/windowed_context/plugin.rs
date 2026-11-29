@@ -1,7 +1,7 @@
 use bevy::{
     camera::RenderTarget,
     ecs::query::QueryData,
-    input::InputSystems,
+    input::{InputSystems, mouse::MouseScrollPixelsPerLine},
     math::DVec2,
     prelude::*,
     ui::{DefaultUiCamera, UiSystems},
@@ -15,6 +15,8 @@ use crate::RatatuiContext;
 /// Renders the [`RatatuiContext`] to a texture with `bevy_terminal` and shows it in the primary
 /// window. The grid follows the window's size and `TerminalRenderConfig::raster.scale` its scale
 /// factor and [`UiScale`]; both are overwritten every frame.
+/// If present, Bevy's app-wide [`MouseScrollPixelsPerLine`] tracks one terminal row in window
+/// pixels.
 ///
 /// Add it before the context is inserted, as [`RatatuiPlugins`](crate::RatatuiPlugins) does: a
 /// context that exists first is never drawn. Draw in `Update`, or in `PostUpdate` before
@@ -154,6 +156,7 @@ fn fit_to_window(
     ui_scale: Option<Res<UiScale>>,
     texture: Single<&TerminalTexture, With<RatatuiContext>>,
     mut context: ResMut<RatatuiContext>,
+    scroll: Option<ResMut<MouseScrollPixelsPerLine>>,
 ) {
     let window_size = window.resolution.physical_size().as_vec2();
     // A minimized window has no size; keep the grid, and what is drawn in it, until it returns.
@@ -166,6 +169,12 @@ fn fit_to_window(
     // Convert to raster pixels, which differ from physical ones when `bevy_terminal` clamped the
     // scale. Whole pixels divide into whole cells exactly; UI pixels at fractional scales do not.
     let raster_per_window = cell.raster_scale() / ui_scale_factor(&window, ui_scale.as_deref());
+    if let Some(mut scroll) = scroll {
+        let row_height = cell.physical_size().y / raster_per_window;
+        if row_height.is_finite() && row_height > 0.0 && **scroll != row_height {
+            **scroll = row_height;
+        }
+    }
     let grid = cell.grid_for(window_size * raster_per_window);
     // Compared first, so that an unchanged context is not marked changed.
     if grid != context.backend().grid().size() {

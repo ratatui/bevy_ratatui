@@ -6,7 +6,12 @@ use bevy::{
         CameraUpdateSystems, RenderTarget, RenderTargetInfo, Viewport, visibility::VisibilityPlugin,
     },
     ecs::schedule::{LogLevel, ScheduleBuildSettings},
-    input::{ButtonState, InputPlugin, mouse::MouseButtonInput},
+    input::{
+        ButtonState, InputPlugin,
+        mouse::{
+            AccumulatedMouseScroll, MouseButtonInput, MouseScrollPixelsPerLine, MouseScrollUnit,
+        },
+    },
     mesh::MeshPlugin,
     prelude::*,
     text::{DEFAULT_FONT_DATA, TextPlugin},
@@ -600,6 +605,36 @@ fn view_rect(app: &mut App) -> Rect {
     Rect {
         min: transform.transform_point2(content.min),
         max: transform.transform_point2(content.max),
+    }
+}
+
+#[test]
+fn one_rendered_row_of_pixel_scroll_is_one_line() {
+    let mut app = ui_app();
+    for (dpi, ui_scale) in [(1.0, 1.0), (2.0, 1.0), (2.0, 1.5)] {
+        window(&mut app, |window| {
+            window.resolution.set_scale_factor_override(Some(dpi));
+        });
+        app.world_mut().resource_mut::<UiScale>().0 = ui_scale;
+        frames(&mut app, 4);
+        let rows = ready(&mut app).grid().height;
+        let row_height = view_rect(&mut app).height() / f32::from(rows);
+        let scroll = AccumulatedMouseScroll {
+            unit: MouseScrollUnit::Pixel,
+            delta: Vec2::new(0.0, row_height),
+        };
+        let ratio = app.world().resource_ref::<MouseScrollPixelsPerLine>();
+        assert_eq!(**ratio, row_height, "dpi={dpi}, UiScale={ui_scale}");
+        assert_eq!(scroll.to_lines(&ratio).delta, Vec2::Y);
+        let tick = ratio.last_changed();
+        frames(&mut app, 2);
+        assert_eq!(
+            app.world()
+                .resource_ref::<MouseScrollPixelsPerLine>()
+                .last_changed(),
+            tick,
+            "steady frames must not mark the conversion ratio changed"
+        );
     }
 }
 
