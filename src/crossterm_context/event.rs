@@ -5,8 +5,10 @@ use bevy::{app::AppExit, prelude::*};
 use ratatui::crossterm::event::{self, Event::Key, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::Size;
 
-/// Reads terminal events in `PreUpdate` and sends each as a [`CrosstermMessage`] and as the
-/// message for its kind.
+use crate::context::CrosstermContext;
+
+/// Reads terminal events in `PreUpdate`, only while a [`CrosstermContext`] owns the terminal, and
+/// sends each as a [`CrosstermMessage`] and as the message for its kind.
 pub struct EventPlugin {
     /// Exit the app when Ctrl+C is read.
     pub control_c_interrupt: bool,
@@ -32,7 +34,9 @@ impl Plugin for EventPlugin {
         configure_input_sets(app);
         app.add_systems(
             PreUpdate,
-            crossterm_event_system.in_set(InputSet::EmitCrossterm),
+            crossterm_event_system
+                .run_if(|ctx: Option<Res<CrosstermContext>>| ctx.is_some_and(|c| c.is_active()))
+                .in_set(InputSet::EmitCrossterm),
         );
 
         if self.control_c_interrupt {
@@ -81,8 +85,7 @@ pub struct KeyMessage(pub event::KeyEvent);
 pub struct MouseMessage(pub event::MouseEvent);
 
 /// The terminal gained or lost focus. Requires focus reporting, which `TranslationPlugin` and
-/// [`CrosstermContext::enable_focus_reporting`](crate::context::CrosstermContext::enable_focus_reporting)
-/// enable.
+/// [`CrosstermContext::enable_focus_reporting`] enable.
 #[derive(Message, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum FocusMessage {
     Gained,
