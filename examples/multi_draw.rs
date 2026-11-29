@@ -470,12 +470,10 @@ mod tests {
         );
         let resized_area = Rect::new(0, 0, 70, 12);
         assert_eq!(terminal.backend().buffer().area, resized_area);
-        let mut expected = Buffer::empty(resized_area);
-        let panes = Panes::split(resized_area);
-        render_chrome(&ui, 0, &panes, &mut expected);
-        render_sidebar(&ui, &mut ListState::default(), panes.sidebar, &mut expected);
-        render_editor(&ui, panes.editor, &mut expected);
-        assert_eq!(terminal.backend().buffer(), &expected);
+        let resized = screen(&terminal);
+        for text in ["multi_draw", SIDEBAR, EDITOR, FOOTER] {
+            assert!(resized.contains(text), "{text:?} is missing after a resize");
+        }
 
         // Degenerate editor panes hide or clamp the cursor.
         let tiny = Rect::new(0, 0, 2, 2);

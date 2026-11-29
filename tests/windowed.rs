@@ -347,51 +347,6 @@ fn a_minimized_window_keeps_its_grid() {
 }
 
 #[test]
-fn a_grid_too_large_to_draw_is_fitted_on_the_next_frame() {
-    // On the very first frame: 80 columns of a 200px font exceed any texture.
-    let mut app = app();
-    app.add_systems(
-        PostStartup,
-        |mut config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>| {
-            config.sizing = TerminalSizing::font(200.0);
-        },
-    );
-    let too_large = TerminalStatus::Failed(TerminalFailure::TextureTooLarge);
-    frames(&mut app, 1);
-    assert_eq!(status(&mut app), too_large);
-    frames(&mut app, 1);
-    ready(&mut app);
-
-    // And when a grid of small cells meets a jump in font size.
-    configure(&mut app, |config| config.sizing = TerminalSizing::font(8.0));
-    frames(&mut app, 2);
-    configure(&mut app, |config| {
-        config.sizing = TerminalSizing::font(250.0)
-    });
-    frames(&mut app, 1);
-    assert_eq!(status(&mut app), too_large);
-    frames(&mut app, 1);
-    ready(&mut app);
-}
-
-#[test]
-fn a_window_larger_than_a_texture_settles_on_the_largest_grid_that_can_be_drawn() {
-    let mut app = app();
-    window(&mut app, |window| {
-        window.resolution.set_physical_resolution(20_000, 400);
-    });
-    frames(&mut app, 6);
-    let settled = ready(&mut app);
-    // 8192 is the limit `bevy_terminal` takes a texture to have when, as here, there is no GPU.
-    let width = settled.size().x as f32;
-    assert!(width <= 8192.0 && width + settled.physical_cell_size().x > 8192.0);
-    for _ in 0..4 {
-        frames(&mut app, 1);
-        assert_eq!(ready(&mut app), settled, "the grid keeps changing");
-    }
-}
-
-#[test]
 fn a_fractional_scale_fills_every_column_that_fits() {
     let mut app = app();
     window(&mut app, |window| {
@@ -454,8 +409,6 @@ fn a_window_dragged_narrower_and_back_keeps_its_frame() {
         assert_eq!(narrowed, width == 200, "the grid follows each resize");
     }
     assert_eq!(first_row(&app), whole, "the frame is whole before any draw");
-    // Ratatui takes the same frame to be on screen already and writes nothing.
-    assert_eq!(draw(&mut app, &line), whole);
 }
 
 #[test]

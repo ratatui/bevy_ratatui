@@ -11,12 +11,14 @@ fn main() -> Result<()> {
 
     let wait_duration = std::time::Duration::from_secs_f64(1. / 60.); // 60 FPS
     App::new()
-        .add_plugins(RatatuiPlugins {
-            enable_mouse_capture: true,
-            ..default()
-        })
-        .add_plugins(ScheduleRunnerPlugin::run_loop(wait_duration))
-        .add_systems(PreUpdate, keyboard_input_system)
+        .add_plugins((
+            MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(wait_duration)),
+            RatatuiPlugins {
+                enable_mouse_capture: true,
+                ..default()
+            },
+        ))
+        .add_systems(Update, keyboard_input_system)
         .add_systems(Update, mouse_input_system)
         .add_systems(Update, (move_balls, bounce_balls.chain()))
         .add_systems(PostUpdate, draw_balls)

@@ -52,8 +52,7 @@ schedules.
 
 - [demo](examples/demo.rs): a counter with input and states, in a terminal or a
   window.
-- [layout](examples/layout.rs) and [layout_test](examples/layout_test.rs):
-  Ratatui layouts, constraints, flex modes and widgets.
+- [layout](examples/layout.rs): Ratatui layouts in Bevy systems.
 - [multi_draw](examples/multi_draw.rs): several systems drawing one frame.
 - [mouse](examples/mouse.rs) and [kitty](examples/kitty.rs): terminal mouse
   capture and the Kitty keyboard protocol.

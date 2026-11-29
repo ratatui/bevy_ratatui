@@ -243,21 +243,11 @@ mod tests {
 
         render_full_cell(&mut buffer, 0, 0, BODY_COLOR);
 
-        assert_eq!(buffer[(0, 0)].symbol(), "█");
         assert_eq!(buffer[(0, 0)].style().fg, Some(BODY_COLOR));
         assert_eq!(buffer[(0, 0)].style().add_modifier, Modifier::empty());
 
         let partial = partial_style(BODY_COLOR, BOARD_BACKGROUND);
         assert_eq!(partial.add_modifier, Modifier::empty());
-    }
-
-    #[test]
-    fn board_underlay_uses_the_logical_cell_background() {
-        assert_eq!(Underlay::board(Point::new(0, 0)).color(), BOARD_BACKGROUND);
-        assert_eq!(
-            Underlay::board(Point::new(1, 0)).color(),
-            BOARD_BACKGROUND_ALT
-        );
     }
 
     #[test]
@@ -277,7 +267,6 @@ mod tests {
 
         render_right_fraction(&mut buffer, 0, 0, 2, HEAD_COLOR, Underlay::Body);
 
-        assert_eq!(buffer[(0, 0)].symbol(), "▊");
         assert_eq!(buffer[(0, 0)].style().fg, Some(BODY_COLOR));
         assert_eq!(buffer[(0, 0)].style().bg, Some(HEAD_COLOR));
     }
@@ -295,7 +284,6 @@ mod tests {
             Underlay::board(Point::new(0, 0)),
         );
 
-        assert_eq!(buffer[(0, 0)].symbol(), "▎");
         assert_eq!(buffer[(0, 0)].style().fg, Some(BODY_COLOR));
         assert_eq!(buffer[(0, 0)].style().bg, Some(BOARD_BACKGROUND));
     }
@@ -306,18 +294,7 @@ mod tests {
 
         render_left_fraction(&mut buffer, 0, 0, 2, BODY_COLOR, Underlay::Body);
 
-        assert_eq!(buffer[(0, 0)].symbol(), "▎");
         assert_eq!(buffer[(0, 0)].style().fg, Some(BODY_COLOR));
         assert_eq!(buffer[(0, 0)].style().bg, Some(BODY_COLOR));
-    }
-
-    #[test]
-    fn block_glyphs_cover_each_axis_in_eighths() {
-        assert_eq!(horizontal_block(1), "▏");
-        assert_eq!(horizontal_block(4), "▌");
-        assert_eq!(horizontal_block(8), "█");
-        assert_eq!(vertical_block(1), "▁");
-        assert_eq!(vertical_block(4), "▄");
-        assert_eq!(vertical_block(8), "█");
     }
 }

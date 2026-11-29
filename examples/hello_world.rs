@@ -14,8 +14,7 @@ fn main() -> Result<()> {
             )),
             RatatuiPlugins::default(),
         ))
-        .add_systems(PreUpdate, input_system)
-        .add_systems(Update, draw_system)
+        .add_systems(Update, (input_system, draw_system).chain())
         .run();
 
     Ok(())
