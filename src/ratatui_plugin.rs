@@ -14,8 +14,18 @@ pub(crate) trait Backend: Sized {
 
 /// This crate's plugins: [`ContextPlugin`] and the backend's event or window plugins. Configure
 /// them as any Bevy group, e.g. `RatatuiPlugins.set(ContextPlugin { enable_mouse_capture: true,
-/// ..default() })`; every member of any build can be named, and in windowed builds the terminal
-/// ones are disabled.
+/// ..default() })`. Every member compiled into a build is in the group, so naming one never
+/// panics:
+///
+/// | Features | Context | Enabled | Disabled |
+/// |---|---|---|---|
+/// | `crossterm` | `CrosstermContext` | `EventPlugin`, `ContextPlugin` | `TranslationPlugin` |
+/// | `windowed` | `WindowedContext` | `WindowedPlugin`, `ContextPlugin` | |
+/// | both | `WindowedContext` | `WindowedPlugin`, `ContextPlugin` | `EventPlugin`, `TranslationPlugin` |
+///
+/// `.set` replaces a member's settings but keeps it disabled; only `.enable` turns it on. An
+/// enabled terminal member never touches the terminal without a `CrosstermContext`, but still
+/// handles messages the app writes.
 ///
 /// ```rust
 /// use bevy::prelude::*;
@@ -52,8 +62,8 @@ pub struct ContextSystems;
 /// Creates the [`RatatuiContext`] in [`ContextSystems`] unless one exists, and in terminal builds
 /// removes it, ending the session, in [`bevy::app::OnAppExitSystems`]: following Bevy's
 /// convention, write [`AppExit`] before that set. The flags apply only to a context it creates, in
-/// terminal builds.
-#[derive(Clone, Copy, Debug)]
+/// terminal builds; windowed builds log a warning if they differ from the defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextPlugin {
     /// Enable the Kitty keyboard protocol if the terminal supports it.
     pub enable_kitty_protocol: bool,

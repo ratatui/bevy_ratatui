@@ -31,6 +31,12 @@ fn app() -> App {
 fn forwarding_is_in_the_group_but_off_by_default() {
     let group = bevy_ratatui::RatatuiPlugins.build();
     assert!(group.contains::<TranslationPlugin>() && !group.enabled::<TranslationPlugin>());
+    let polls = group.enabled::<bevy_ratatui::event::EventPlugin>();
+    assert_eq!(
+        polls,
+        !cfg!(feature = "windowed"),
+        "only terminal builds poll"
+    );
 }
 
 fn kitty() -> App {

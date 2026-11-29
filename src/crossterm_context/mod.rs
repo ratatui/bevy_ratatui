@@ -13,12 +13,19 @@ use crate::{
     translation::TranslationPlugin,
 };
 
+/// Adds every terminal member of [`RatatuiPlugins`](crate::RatatuiPlugins), disabled: each
+/// backend enables the ones it runs, so a new member is off wherever nobody enables it.
+pub(crate) fn add_disabled(group: PluginGroupBuilder) -> PluginGroupBuilder {
+    group
+        .add(EventPlugin::default())
+        .disable::<EventPlugin>()
+        .add(TranslationPlugin)
+        .disable::<TranslationPlugin>()
+}
+
 impl Backend for CrosstermContext {
     fn add_plugins(group: PluginGroupBuilder) -> PluginGroupBuilder {
-        group
-            .add(EventPlugin::default())
-            .add(TranslationPlugin)
-            .disable::<TranslationPlugin>()
+        add_disabled(group).enable::<EventPlugin>()
     }
 
     fn create(plugin: &ContextPlugin) -> Result<Self> {

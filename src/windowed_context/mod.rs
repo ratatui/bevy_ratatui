@@ -11,12 +11,14 @@ impl Backend for WindowedContext {
     /// group can be configured the same way in every build.
     fn add_plugins(group: PluginGroupBuilder) -> PluginGroupBuilder {
         #[cfg(feature = "crossterm")]
-        let group = crate::context::CrosstermContext::add_plugins(group)
-            .disable::<crate::event::EventPlugin>();
+        let group = crate::crossterm_context::add_disabled(group);
         group.add(plugin::WindowedPlugin)
     }
 
-    fn create(_: &ContextPlugin) -> Result<Self> {
+    fn create(plugin: &ContextPlugin) -> Result<Self> {
+        if *plugin != ContextPlugin::default() {
+            warn!("ContextPlugin's terminal options have no effect with the windowed backend");
+        }
         Self::init()
     }
 }
