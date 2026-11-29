@@ -11,7 +11,7 @@
 //! 2. Present only a started pass. Presenting an untouched buffer writes a blank frame.
 //! 3. On a frame that presents, every contributor must render; what is left unpainted is blank.
 //! 4. Pass the cursor through the resource: `get_frame().set_cursor_position(..)` is dropped,
-//!    as only `draw` reads it. Presenting with `None` hides the cursor.
+//!    as only `draw` and `try_draw` read it. Presenting with `None` hides the cursor.
 //!
 //! Keys:
 //! - Up & Down: select a note
@@ -126,6 +126,7 @@ fn present_frame(mut context: ResMut<RatatuiContext>, mut pass: ResMut<FramePass
 }
 
 /// Rule 3: the condition covers the whole set, so every contributor renders or none does.
+/// A real app redrawing on change would also redraw on resize.
 fn needs_redraw(ui: Res<Ui>) -> bool {
     !ui.redraw_on_change || ui.is_changed()
 }

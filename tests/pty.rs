@@ -211,8 +211,8 @@ mod scenario {
                 drop(new);
             }
             "rollback" => {
-                // Stdout is a closed pipe: init fails writing `EnterAlternateScreen`, twice, so
-                // `ACTIVE` did not latch.
+                // Stdout is a closed pipe: init fails writing `EnterAlternateScreen`; failing the
+                // same way a second time proves `ACTIVE` did not latch.
                 for _ in 0..2 {
                     let err = RatatuiContext::init().expect_err("broken stdout must fail");
                     let kind = err

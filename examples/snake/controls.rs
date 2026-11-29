@@ -25,7 +25,7 @@ pub fn translate_keyboard_input(
     }
 }
 
-/// Only turns repeat: pause and restart ignore key-repeat events.
+/// Only turns repeat: pause, restart and quit ignore key-repeat events.
 fn command_for_key(code: KeyCode, kind: KeyEventKind) -> Option<GameCommand> {
     if kind == KeyEventKind::Release {
         return None;

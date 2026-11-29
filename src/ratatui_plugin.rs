@@ -57,11 +57,18 @@ impl PluginGroup for RatatuiPlugins {
 
 /// The `PreStartup` set in which [`ContextPlugin`] creates the [`RatatuiContext`].
 ///
-/// The context is inserted with `Commands`, so it is available from `Startup` on. One already in
-/// the world when this set runs is kept: insert it with `App::insert_resource` after adding the
-/// plugins, or from a system `.before(ContextSystems)`, followed by an [`ApplyDeferred`] if
-/// `auto_insert_apply_deferred` is off. Initial `OnEnter` systems run before `PreStartup`, so
-/// they need a context inserted before `App::run`.
+/// The context is inserted with `Commands`, so after successful setup and `PreStartup`'s final
+/// deferred flush it is available from `Startup` on. With `auto_insert_apply_deferred` off, a
+/// `PreStartup` reader `.after(ContextSystems)` needs an [`ApplyDeferred`] after setup.
+///
+/// One already in the world when this set runs is kept: insert it with `App::insert_resource`
+/// after adding the plugins, or from a system `.before(ContextSystems)` (with `Commands`, followed
+/// by an [`ApplyDeferred`] if `auto_insert_apply_deferred` is off). Initial `OnEnter` systems run
+/// before `PreStartup`, so they need a context inserted before `App::run`.
+///
+/// In windowed builds, `TerminalRenderConfig` exists only if `WindowedPlugin` was added before the
+/// context was inserted, and `TerminalTexture` only if `Assets<Image>` also existed then (as with
+/// `DefaultPlugins`, or `AssetPlugin` plus `init_asset::<Image>()`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContextSystems;
 
