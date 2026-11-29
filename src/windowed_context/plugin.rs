@@ -18,7 +18,7 @@ use crate::RatatuiContext;
 ///
 /// Add it before the context is inserted, as [`RatatuiPlugins`](crate::RatatuiPlugins) does: a
 /// context that exists first is never drawn. Draw in `Update`, or in `PostUpdate` before
-/// [`TerminalSystems::Sync`], where the grid is read; a draw in `Last` shows one frame late.
+/// [`TerminalSystems::Sync`], which reads the grid; a draw in `Last` shows one frame late.
 ///
 /// The default font is Bevy's built-in monospace font, which has one face: bold and italic look
 /// regular until `TerminalRenderConfig` names faces for them (see the `windowed_fonts` example).
@@ -30,9 +30,8 @@ pub struct WindowedPlugin;
 
 /// [`WindowedPlugin`]'s per-frame `PreUpdate` systems, after Bevy's
 /// [`InputSystems`](bevy::input::InputSystems) and before
-/// [`UiSystems::Focus`](bevy::ui::UiSystems::Focus). A system `.after(WindowedSystems)` sees this
-/// frame's input, [`WindowedCursor`] and resized [`RatatuiContext`]: order `PreUpdate` consumers
-/// `.after(WindowedSystems)`.
+/// [`UiSystems::Focus`](bevy::ui::UiSystems::Focus). A `PreUpdate` system `.after(WindowedSystems)`
+/// sees this frame's input, [`WindowedCursor`] and resized [`RatatuiContext`].
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WindowedSystems;
 

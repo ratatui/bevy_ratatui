@@ -37,8 +37,8 @@ cargo test --example snake
   eighth-block glyphs; the middle of the body stays on whole cells.
 - A resize that changes the board restarts the round and keeps the high score. A terminal that is
   too small suspends the round without changing the pause state.
-- Up to two turns are queued, so `Up, Left` pressed within one tick are both applied, on consecutive ticks. Direction
-  keys accept key repeat; pause and restart do not.
+- Up to two turns are queued, so `Up, Left` pressed within one tick are both applied, on
+  consecutive ticks. Direction keys accept key repeat; pause and restart do not.
 - A collision starts a short wall-clock grace window in which a late turn can still save the
   round, after [Nokia's 1997 Snake][history-of-snake].
 - After a stall, at most four movement steps are processed in one frame.
