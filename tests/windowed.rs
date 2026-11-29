@@ -124,13 +124,13 @@ fn image(app: &mut App) -> Handle<Image> {
 fn terminal_plugins_are_disabled_members_of_the_windowed_group() {
     use bevy_ratatui::{event::EventPlugin, translation::TranslationPlugin};
 
-    let group = RatatuiPlugins
-        .build()
-        .disable::<TranslationPlugin>()
-        .set(EventPlugin::default());
+    let group = RatatuiPlugins.build();
     assert!(group.enabled::<WindowedPlugin>());
     assert!(group.contains::<EventPlugin>() && !group.enabled::<EventPlugin>());
     assert!(group.contains::<TranslationPlugin>() && !group.enabled::<TranslationPlugin>());
+    let _ = group
+        .disable::<TranslationPlugin>()
+        .set(EventPlugin::default());
 }
 
 #[test]

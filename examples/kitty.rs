@@ -7,6 +7,10 @@ use ratatui::crossterm::event::KeyEventKind;
 use ratatui::text::Text;
 
 fn main() -> Result<()> {
+    if cfg!(feature = "windowed") {
+        println!("kitty is terminal-only; run it without the windowed feature");
+        return Ok(());
+    }
     color_eyre::install()?;
 
     let wait_duration = std::time::Duration::from_secs_f64(1. / 60.); // 60 FPS
