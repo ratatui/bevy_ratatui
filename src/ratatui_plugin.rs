@@ -73,7 +73,7 @@ impl PluginGroup for RatatuiPlugins {
 pub struct ContextSystems;
 
 /// Creates the [`RatatuiContext`] in [`ContextSystems`] unless one exists, and in terminal builds
-/// removes it, ending the session, in [`bevy::app::OnAppExitSystems`]: as Bevy requires, write
+/// removes it, ending the session, in [`bevy::app::OnAppExitSystems`]: following Bevy's convention, write
 /// [`AppExit`] before that set. The flags apply only to a context it creates, in terminal builds.
 pub struct ContextPlugin {
     /// Enable the Kitty keyboard protocol if the terminal supports it.

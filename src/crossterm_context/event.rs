@@ -7,8 +7,8 @@ use ratatui::layout::Size;
 
 use crate::context::CrosstermContext;
 
-/// Reads terminal events in `PreUpdate`, only while a [`CrosstermContext`] exists, and sends each
-/// as a [`CrosstermMessage`] and as the message for its kind.
+/// Reads terminal events in `PreUpdate`, only while a [`CrosstermContext`] owns the terminal, and
+/// sends each as a [`CrosstermMessage`] and as the message for its kind.
 pub struct EventPlugin {
     /// Exit the app when Ctrl+C is read.
     pub control_c_interrupt: bool,
@@ -35,7 +35,7 @@ impl Plugin for EventPlugin {
         app.add_systems(
             PreUpdate,
             crossterm_event_system
-                .run_if(resource_exists::<CrosstermContext>)
+                .run_if(|ctx: Option<Res<CrosstermContext>>| ctx.is_some_and(|c| c.is_active()))
                 .in_set(InputSet::EmitCrossterm),
         );
 

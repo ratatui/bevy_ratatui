@@ -38,6 +38,7 @@ def run(scenario, kitty=False, stdout=None, env=None):
     )
     out, snaps, queries, deadline = b"", [], 0, time.monotonic() + 45
     sent_keys = False
+    pending = 0
     while time.monotonic() < deadline:
         if select.select([master], [], [], 0.05)[0]:
             try:
@@ -57,10 +58,12 @@ def run(scenario, kitty=False, stdout=None, env=None):
                     break
                 out += chunk
             break
-        for token, keys in ((b"<SEND-KEYS>", b"a\x1b[Ob\x1b[Ic"), (b"<PENDING>", b"!x\n")):
-            if not sent_keys and token in out:
-                os.write(master, keys)
-                sent_keys = True
+        if not sent_keys and b"<SEND-KEYS>" in out:
+            os.write(master, b"a\x1b[Ob\x1b[Ic")
+            sent_keys = True
+        for _ in range(out.count(b"<PENDING>") - pending):
+            os.write(master, b"!x\n")
+            pending += 1
         for _ in range(out.count(QUERY) - queries):
             os.write(master, (b"\x1b[?0u" if kitty else b"") + b"\x1b[?62c")
             queries += 1

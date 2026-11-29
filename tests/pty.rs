@@ -187,6 +187,17 @@ mod scenario {
                 let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
                 let x = keys.drain().filter(|key| key.code == KeyCode::Char('x'));
                 assert_eq!(x.count(), 1, "a resumed context is polled");
+                // A caught panic ends the session while its context is still installed.
+                #[cfg(panic = "unwind")]
+                {
+                    let _ = thread::spawn(|| panic!("caught panic")).join();
+                    eprint!("<PENDING>");
+                    let mut tty = std::fs::File::open("/dev/tty").expect("the terminal");
+                    tty.read_exact(&mut [0]).expect("driver line");
+                    app.update();
+                    let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
+                    assert_eq!(keys.drain().count(), 0, "polled an ended session");
+                }
             }
             "stale" => {
                 let mut old = RatatuiContext::init().expect("first context");

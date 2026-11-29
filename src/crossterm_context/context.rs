@@ -85,10 +85,11 @@ impl Session {
 }
 
 /// The context of the crossterm backend: a Ratatui [`Terminal`] that is the terminal session.
-/// Dropping it, or removing the resource, restores the terminal. To suspend (to run `$EDITOR`,
-/// say), remove the `CrosstermContext`, then insert a fresh [`init`](Self::init) once the removal
-/// has been applied: `commands.remove_resource` is deferred, so `init` in the same system is
-/// refused. See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
+/// Dropping it (removing the resource drops it) restores the terminal. To suspend (to run
+/// `$EDITOR`, say), remove the `CrosstermContext`, then insert a fresh [`init`](Self::init) once
+/// the removal has been applied: `commands.remove_resource` is deferred, so `init` in the same
+/// system is refused. The new session starts with no Kitty, mouse or focus modes; enable them
+/// again. See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
 #[derive(Resource, Deref, DerefMut, Debug)]
 pub struct CrosstermContext {
     #[deref]
@@ -131,6 +132,11 @@ impl CrosstermContext {
             mouse: false,
         });
         Ok(Self { terminal, id })
+    }
+
+    /// Whether this context still owns the active session; a caught panic can end it early.
+    pub(crate) fn is_active(&self) -> bool {
+        self.session(|_| Ok(())).is_ok()
     }
 
     fn session<R>(&self, f: impl FnOnce(&mut Session) -> io::Result<R>) -> io::Result<R> {
