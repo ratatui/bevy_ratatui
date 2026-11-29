@@ -161,40 +161,22 @@ mod tests {
 
     #[test]
     fn input_sets_run_in_order_during_pre_update() {
+        let order = [
+            InputSet::Pre,
+            InputSet::EmitCrossterm,
+            InputSet::EmitBevy,
+            InputSet::Post,
+        ];
         let mut app = App::new();
         configure_input_sets(&mut app);
-        app.init_resource::<InputOrder>()
-            .add_systems(PreUpdate, record_pre.in_set(InputSet::Pre))
-            .add_systems(PreUpdate, record_crossterm.in_set(InputSet::EmitCrossterm))
-            .add_systems(PreUpdate, record_bevy.in_set(InputSet::EmitBevy))
-            .add_systems(PreUpdate, record_post.in_set(InputSet::Post));
-
+        app.init_resource::<InputOrder>();
+        // Added last set first, so the order comes from the sets and not from insertion.
+        for set in order.iter().rev().cloned() {
+            let ran = set.clone();
+            let record = move |mut order: ResMut<InputOrder>| order.0.push(ran.clone());
+            app.add_systems(PreUpdate, record.in_set(set));
+        }
         app.update();
-
-        assert_eq!(
-            app.world().resource::<InputOrder>().0,
-            [
-                InputSet::Pre,
-                InputSet::EmitCrossterm,
-                InputSet::EmitBevy,
-                InputSet::Post,
-            ]
-        );
-    }
-
-    fn record_pre(mut order: ResMut<InputOrder>) {
-        order.0.push(InputSet::Pre);
-    }
-
-    fn record_crossterm(mut order: ResMut<InputOrder>) {
-        order.0.push(InputSet::EmitCrossterm);
-    }
-
-    fn record_bevy(mut order: ResMut<InputOrder>) {
-        order.0.push(InputSet::EmitBevy);
-    }
-
-    fn record_post(mut order: ResMut<InputOrder>) {
-        order.0.push(InputSet::Post);
+        assert_eq!(app.world().resource::<InputOrder>().0, order);
     }
 }

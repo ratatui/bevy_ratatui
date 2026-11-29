@@ -61,11 +61,6 @@ path = "examples/layout.rs"
 required-features = ["crossterm"]
 
 [[example]]
-name = "layout_test"
-path = "examples/layout_test.rs"
-required-features = ["crossterm"]
-
-[[example]]
 name = "mouse"
 path = "examples/mouse.rs"
 required-features = ["crossterm", "mouse"]

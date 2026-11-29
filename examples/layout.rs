@@ -40,8 +40,7 @@ fn main() -> Result<()> {
         .init_resource::<Areas>()
         .init_resource::<Selection>()
         .add_systems(Startup, setup_system)
-        .add_systems(PreUpdate, input_system)
-        .add_systems(Update, draw_system)
+        .add_systems(Update, (input_system, draw_system).chain())
         .run();
 
     Ok(())
