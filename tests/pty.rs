@@ -187,7 +187,8 @@ mod scenario {
                 let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
                 let x = keys.drain().filter(|key| key.code == KeyCode::Char('x'));
                 assert_eq!(x.count(), 1, "a resumed context is polled");
-                // A caught panic ends the session while its context is still installed.
+                // A caught panic ends the session while its context is still installed; the hook
+                // restores cooked mode, so reading `!` leaves `x\n` queued.
                 #[cfg(panic = "unwind")]
                 {
                     let _ = thread::spawn(|| panic!("caught panic")).join();

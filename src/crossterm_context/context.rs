@@ -85,7 +85,7 @@ impl Session {
 }
 
 /// The context of the crossterm backend: a Ratatui [`Terminal`] that is the terminal session.
-/// Dropping it (removing the resource drops it) restores the terminal. To suspend (to run
+/// Dropping it restores the terminal (`commands.remove_resource` drops it). To suspend (to run
 /// `$EDITOR`, say), remove the `CrosstermContext`, then insert a fresh [`init`](Self::init) once
 /// the removal has been applied: `commands.remove_resource` is deferred, so `init` in the same
 /// system is refused. The new session starts with no Kitty, mouse or focus modes; enable them
