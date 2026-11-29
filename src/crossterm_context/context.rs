@@ -14,7 +14,7 @@ use ratatui::{
     crossterm::{
         ExecutableCommand, cursor,
         event::{
-            DisableFocusChange, EnableFocusChange, KeyboardEnhancementFlags,
+            self, DisableFocusChange, EnableFocusChange, KeyboardEnhancementFlags,
             PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
         },
         terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
@@ -134,9 +134,16 @@ impl CrosstermContext {
         Ok(Self { terminal, id })
     }
 
-    /// Whether this context still owns the active session; a caught panic can end it early.
-    pub(crate) fn is_active(&self) -> bool {
-        self.session(|_| Ok(())).is_ok()
+    /// Read one event if this session is current. `ACTIVE` is held only across that poll and read.
+    pub(crate) fn poll_event(&self) -> io::Result<Option<event::Event>> {
+        let guard = active();
+        if guard.as_ref().map(|s| s.id) != Some(self.id) {
+            return Ok(None);
+        }
+        if !event::poll(std::time::Duration::ZERO)? {
+            return Ok(None);
+        }
+        event::read().map(Some)
     }
 
     fn session<R>(&self, f: impl FnOnce(&mut Session) -> io::Result<R>) -> io::Result<R> {

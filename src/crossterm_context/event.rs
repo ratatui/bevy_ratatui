@@ -1,6 +1,4 @@
 //! Terminal events, read from crossterm and sent as Bevy messages.
-use std::time::Duration;
-
 use bevy::{app::AppExit, prelude::*};
 use ratatui::crossterm::event::{self, Event::Key, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::Size;
@@ -34,9 +32,7 @@ impl Plugin for EventPlugin {
         configure_input_sets(app);
         app.add_systems(
             PreUpdate,
-            crossterm_event_system
-                .run_if(|ctx: Option<Res<CrosstermContext>>| ctx.is_some_and(|c| c.is_active()))
-                .in_set(InputSet::EmitCrossterm),
+            crossterm_event_system.in_set(InputSet::EmitCrossterm),
         );
 
         if self.control_c_interrupt {
@@ -103,6 +99,7 @@ pub struct PasteMessage(pub String);
 /// Reads pending crossterm events and sends them as Bevy messages. A batch ends after a focus
 /// change, so input on either side of it is handled on separate frames.
 pub fn crossterm_event_system(
+    context: If<Res<CrosstermContext>>,
     mut messages: MessageWriter<CrosstermMessage>,
     mut keys: MessageWriter<KeyMessage>,
     mut mouse: MessageWriter<MouseMessage>,
@@ -110,8 +107,7 @@ pub fn crossterm_event_system(
     mut paste: MessageWriter<PasteMessage>,
     mut resize: MessageWriter<ResizeMessage>,
 ) -> Result {
-    while event::poll(Duration::ZERO)? {
-        let event = event::read()?;
+    while let Some(event) = context.poll_event()? {
         match event {
             Key(event) => {
                 keys.write(KeyMessage(event));
