@@ -135,8 +135,13 @@ impl CrosstermContext {
     }
 
     /// Restore the active terminal session; repeated calls are no-ops.
+    /// Stop drawing with the old context: it still exposes the terminal, but no longer owns it.
     pub fn restore() -> Result {
         Ok(Session::finish_if(|_| true, None)?)
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        active().as_ref().is_some_and(|s| s.id == self.id)
     }
 
     fn session<R>(&self, f: impl FnOnce(&mut Session) -> io::Result<R>) -> io::Result<R> {

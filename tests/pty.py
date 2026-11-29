@@ -123,6 +123,12 @@ alive = out.find(b"<APP-ALIVE>")
 check("retained_exit", rc == 0 and snaps == [before], "termios not restored while App alive")
 check("retained_exit", alive > out.rfind(LEAVE) and b"\x1b" not in out[alive:], "escapes after AppExit")
 
+out, rc, before, snaps = scenario("last_exit")
+check("last_exit", rc == 0 and snaps == [before], f"exit {rc}, not restored while App alive: {out!r}")
+
+out, rc, *_ = scenario("restored_poll", sessions=2)
+check("restored_poll", rc == 0, f"unexpected exit {rc}: {out!r}")
+
 out, rc, *_ = scenario("panic", kitty=True, mouse=True)
 check("panic", rc in (101, ABORTED), f"unexpected exit {rc}")
 

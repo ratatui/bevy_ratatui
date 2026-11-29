@@ -1,6 +1,13 @@
 use bevy::{app::PluginGroupBuilder, prelude::*};
 
+#[cfg(not(feature = "windowed"))]
+use bevy::{app::MainScheduleOrder, ecs::schedule::ScheduleLabel};
+
 use crate::RatatuiContext;
+
+#[cfg(not(feature = "windowed"))]
+#[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+struct TerminalCleanup;
 
 /// This crate's plugins: [`ContextPlugin`] and the selected backend's event or window plugins.
 ///
@@ -72,9 +79,9 @@ impl PluginGroup for RatatuiPlugins {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContextSystems;
 
-/// Creates the [`RatatuiContext`] in [`ContextSystems`] unless one exists, and in terminal builds
-/// removes it on [`AppExit`]. The flags apply only to a context it creates, and only in terminal
-/// (non-`windowed`) builds.
+/// Creates the [`RatatuiContext`] in [`ContextSystems`] unless one exists. In terminal builds,
+/// it removes the context on [`AppExit`] after `Last` (or in `Last` without a main schedule
+/// order). The flags apply only to terminal contexts this plugin creates.
 pub struct ContextPlugin {
     /// Enable the Kitty keyboard protocol if the terminal supports it.
     pub enable_kitty_protocol: bool,
@@ -118,8 +125,18 @@ impl Plugin for ContextPlugin {
         );
 
         #[cfg(not(feature = "windowed"))]
+        let cleanup = if let Some(mut order) =
+            app.world_mut().get_resource_mut::<MainScheduleOrder>()
+            && order.labels.contains(&Last.intern())
+        {
+            order.insert_after(Last, TerminalCleanup);
+            TerminalCleanup.intern()
+        } else {
+            Last.intern()
+        };
+        #[cfg(not(feature = "windowed"))]
         app.add_systems(
-            Last,
+            cleanup,
             (|mut commands: Commands| commands.remove_resource::<RatatuiContext>())
                 .run_if(on_message::<AppExit>),
         );

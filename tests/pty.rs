@@ -61,6 +61,40 @@ mod scenario {
                 snapshot();
                 drop(app);
             }
+            "last_exit" => {
+                let mut app = App::new();
+                app.add_systems(Last, |mut exit: MessageWriter<AppExit>| {
+                    exit.write_default();
+                })
+                .add_plugins((MinimalPlugins, plugins(false, false)));
+                app.update();
+                assert_eq!(app.should_exit(), Some(AppExit::Success));
+                assert!(
+                    !app.world().contains_resource::<RatatuiContext>(),
+                    "context still installed after Last requested exit"
+                );
+                snapshot();
+            }
+            "restored_poll" => {
+                use bevy_ratatui::{crossterm::event, event::KeyMessage};
+                use std::time::Duration;
+
+                let old = RatatuiContext::init().expect("first context");
+                RatatuiContext::restore().expect("restored");
+                let new = RatatuiContext::init().expect("resumed context");
+                let mut app = App::new();
+                app.insert_resource(old)
+                    .add_plugins((MinimalPlugins, plugins(false, false)));
+                eprint!("<SEND-KEYS>");
+                assert!(event::poll(Duration::from_secs(5)).expect("driver input"));
+                app.update();
+                assert!(
+                    app.world().resource::<Messages<KeyMessage>>().is_empty(),
+                    "poller emitted input for a restored context"
+                );
+                assert!(event::poll(Duration::ZERO).expect("pending input"));
+                drop(new);
+            }
             "panic" => app(true, true, || panic!("main thread panic")),
             "worker_panic" => app(true, true, |mut exit: MessageWriter<AppExit>| {
                 let _ = thread::spawn(|| panic!("worker thread panic")).join();

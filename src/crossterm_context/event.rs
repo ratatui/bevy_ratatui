@@ -5,6 +5,8 @@ use bevy::{app::AppExit, prelude::*};
 use ratatui::crossterm::event::{self, Event::Key, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::Size;
 
+use super::context::CrosstermContext;
+
 /// Reads terminal events in `PreUpdate` and sends each as a [`CrosstermMessage`] and as the
 /// message for its kind.
 pub struct EventPlugin {
@@ -106,7 +108,13 @@ pub fn crossterm_event_system(
     mut focus: MessageWriter<FocusMessage>,
     mut paste: MessageWriter<PasteMessage>,
     mut resize: MessageWriter<ResizeMessage>,
+    (context, mut had_context): (Option<Res<CrosstermContext>>, Local<bool>),
 ) -> Result {
+    // Standalone EventPlugin can poll an externally managed terminal.
+    *had_context |= context.is_some();
+    if *had_context && !context.is_some_and(|context| context.is_active()) {
+        return Ok(());
+    }
     while event::poll(Duration::ZERO)? {
         let event = event::read()?;
         match event {
