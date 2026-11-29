@@ -1,6 +1,6 @@
 use std::{
     io::{self, Stdout, Write, stderr, stdout},
-    panic,
+    mem, panic,
     sync::{
         Mutex, MutexGuard, Once,
         atomic::{AtomicU64, Ordering},
@@ -9,7 +9,7 @@ use std::{
 
 use bevy::prelude::*;
 use ratatui::{
-    Terminal,
+    Terminal, TerminalOptions, Viewport,
     backend::CrosstermBackend,
     crossterm::{
         ExecutableCommand, cursor,
@@ -51,6 +51,16 @@ impl Session {
     ) -> io::Result<()> {
         let mut guard = active();
         let Some(session) = guard.take_if(|s| id.is_none_or(|id| id == s.id)) else {
+            // A panic hook ended this session, so Ratatui's `Drop` would write `Show` into whichever
+            // session is live now. Only a `Show` clears that flag: leak the terminal instead.
+            let options = TerminalOptions {
+                viewport: Viewport::Fixed(default()),
+            };
+            if let Some(terminal) = terminal
+                && let Ok(blank) = Terminal::with_options(CrosstermBackend::new(stdout()), options)
+            {
+                mem::forget(mem::replace(terminal, blank));
+            }
             return Ok(());
         };
         let mut out = stdout();
