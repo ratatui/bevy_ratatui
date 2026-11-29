@@ -7,6 +7,8 @@ import fcntl, os, re, select, signal, struct, subprocess, sys, termios, time
 
 def attrs(fd):
     *flags_and_speeds, cc = termios.tcgetattr(fd)
+    # PENDIN is kernel state (macOS sets it on a mode switch with pending input), not a setting.
+    flags_and_speeds[3] &= ~getattr(termios, "PENDIN", 0)
     return b":".join(str(n).encode() for n in flags_and_speeds) + b":" + bytes(v if isinstance(v, int) else ord(v) for v in cc).hex().encode()
 
 
