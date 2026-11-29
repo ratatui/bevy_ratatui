@@ -91,13 +91,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # macOS resets a PTY's termios when its session leader exits, so the PTY suite's exact
-          # restore check cannot run there.
-          - os: macos-latest
-            targets: --lib --examples --test keyboard_forwarding --test windowed
-          - os: windows-latest
-            targets: --all-targets
+        os: [macos-latest, windows-latest]
     steps:
       - name: checkout
         uses: actions/checkout@v4
@@ -112,7 +106,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: cargo test (default)
-        run: cargo test --locked ${{ matrix.targets }}
+        run: cargo test --locked --all-targets
 
       - name: cargo test (all-features)
         run: cargo test --locked --all-features --all-targets

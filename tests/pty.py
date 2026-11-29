@@ -5,7 +5,17 @@ Usage: python3 tests/pty.py <test binary>. Works for both unwind and `-C panic=a
 
 import fcntl, os, re, select, signal, struct, subprocess, sys, termios, time
 
+def attrs(fd):
+    *flags_and_speeds, cc = termios.tcgetattr(fd)
+    # PENDIN is kernel state (macOS sets it on a mode switch with pending input), not a setting.
+    flags_and_speeds[3] &= ~getattr(termios, "PENDIN", 0)
+    return b":".join(str(n).encode() for n in flags_and_speeds) + b":" + bytes(v if isinstance(v, int) else ord(v) for v in cc).hex().encode()
+
+
 EXE = sys.argv[1]
+if EXE in ("returned", "panicking", "unwound"):
+    os.write(2, b"<" + EXE.encode() + b":" + attrs(0) + b">")
+    sys.exit(0)
 ENTER, LEAVE, SHOW = b"\x1b[?1049h", b"\x1b[?1049l", b"\x1b[?25h"
 PUSH, POP = b"\x1b[>15u", b"\x1b[<1u"
 MOUSE_ON = b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h"
@@ -23,11 +33,11 @@ def run(scenario, kitty=False, stdout=None, env=None):
     before = termios.tcgetattr(slave)
     before[6][termios.VEOF] = b"\x05"
     termios.tcsetattr(slave, termios.TCSANOW, before)
-    before = termios.tcgetattr(slave)
+    before = attrs(slave)
 
     child = subprocess.Popen(
         [EXE],
-        env={**(os.environ if env is None else env), "PTY_SCENARIO": scenario},
+        env={**(os.environ if env is None else env), "PTY_SCENARIO": scenario, "PTY_PYTHON": sys.executable},
         stdin=slave,
         stdout=slave if stdout is None else stdout,
         stderr=slave,
@@ -68,15 +78,22 @@ def run(scenario, kitty=False, stdout=None, env=None):
             os.write(master, (b"\x1b[?0u" if kitty else b"") + b"\x1b[?62c")
             queries += 1
         for _ in range(out.count(b"<SNAP>") - len(snaps)):
-            snaps.append(termios.tcgetattr(slave))
+            snaps.append(attrs(slave))
             os.write(master, b"\n")
     else:
         child.kill()
         failures.append(f"{scenario}: timed out")
-    after = termios.tcgetattr(slave)
     os.close(master)
     os.close(slave)
-    return out, child.wait(), before, snaps, after
+    rc = child.wait()
+    reports = re.findall(rb"<(returned|panicking|unwound):([^>]*)>", out)
+    expected = {0: b"returned", 101: b"unwound", ABORTED: b"panicking"}.get(rc)
+    if rc == 101:
+        check(scenario, any(tag == b"panicking" for tag, _ in reports), "missing panic hook report")
+    check(scenario, reports and reports[-1][0] == expected, "missing final termios report")
+    bad = [value for _, value in reports if value != before]
+    check(scenario, not bad, f"termios differs from {before!r}: {bad[:2]!r}")
+    return out, rc, before, snaps, all(value == before for _, value in reports)
 
 
 def check(scenario, condition, what):
@@ -88,7 +105,7 @@ def session(scenario, out, before, after, kitty, mouse, sessions):
     focus = scenario in ("forwarding", "forwarding_panic", "startup_kitty")
     check(scenario, out.count(FOCUS_ON) == out.count(FOCUS_OFF) == int(focus), "focus mismatch")
     teardown = (FOCUS_OFF if focus else b"") + (POP if kitty else b"") + (MOUSE_OFF if mouse else b"") + LEAVE + SHOW
-    check(scenario, after == before, "termios not restored to exact baseline")
+    check(scenario, after, "termios not restored to exact baseline")
     check(scenario, out.count(ENTER) == out.count(LEAVE) == sessions, "not one leave per enter")
     check(scenario, out.count(teardown) == sessions, f"teardown not {teardown!r} x{sessions}")
     check(scenario, out.count(PUSH) == out.count(POP) == (sessions if kitty else 0), "kitty mismatch")
@@ -181,7 +198,7 @@ os.close(write_fd)
 if os.environ.get("PTY_VERBOSE"):
     print(f"--- rollback (exit {rc})\n{out!r}")
 check("rollback", rc == 0 and snaps == [before, before], "raw mode not rolled back")
-check("rollback", after == before, "termios not restored")
+check("rollback", after, "termios not restored")
 check("rollback", b"\x1b" not in out, "wrote escapes to terminal")
 
 out, rc, *_ = scenario("race", sessions=20)

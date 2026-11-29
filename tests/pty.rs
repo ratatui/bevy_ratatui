@@ -37,7 +37,30 @@ mod scenario {
     };
     use bevy_ratatui::{ContextSystems, RatatuiContext, RatatuiPlugins};
 
+    fn report(phase: &str) {
+        // Inherit stdin (the live slave), even when stdout is the rollback test's broken pipe.
+        let status = process::Command::new(std::env::var_os("PTY_PYTHON").expect("driver python"))
+            .args([concat!(env!("CARGO_MANIFEST_DIR"), "/tests/pty.py"), phase])
+            .status();
+        if !status.is_ok_and(|s| s.success()) {
+            process::exit(1);
+        }
+    }
+
     pub fn run(scenario: &str) {
+        let previous = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            report("panicking");
+            previous(info);
+        }));
+        if let Err(payload) = panic::catch_unwind(|| execute(scenario)) {
+            report("unwound");
+            panic::resume_unwind(payload);
+        }
+        report("returned");
+    }
+
+    fn execute(scenario: &str) {
         match scenario {
             "exit" => {
                 app(true, true, |mut exit: MessageWriter<AppExit>| {
