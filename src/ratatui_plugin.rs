@@ -100,10 +100,7 @@ impl Plugin for ContextPlugin {
 
         app.add_systems(
             PreStartup,
-            (move |mut commands: Commands, existing: Option<Res<RatatuiContext>>| -> Result {
-                if existing.is_some() {
-                    return Ok(());
-                }
+            (move |mut commands: Commands| -> Result {
                 let context = RatatuiContext::init()?;
                 #[cfg(not(feature = "windowed"))]
                 if kitty {
@@ -116,6 +113,7 @@ impl Plugin for ContextPlugin {
                 commands.insert_resource(context);
                 Ok(())
             })
+            .run_if(not(resource_exists::<RatatuiContext>))
             .in_set(ContextSystems),
         );
 

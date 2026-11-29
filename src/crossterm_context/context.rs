@@ -139,79 +139,69 @@ impl CrosstermContext {
         Ok(Session::finish_if(|_| true, None)?)
     }
 
+    fn session<R>(&self, f: impl FnOnce(&mut Session) -> io::Result<R>) -> io::Result<R> {
+        active()
+            .as_mut()
+            .filter(|s| s.id == self.id)
+            .ok_or_else(|| io::Error::other("crossterm session is not active"))
+            .and_then(f)
+    }
+
     /// Enable the Kitty keyboard protocol if supported; returns whether it is enabled.
     pub fn enable_kitty_protocol(&self) -> io::Result<bool> {
-        {
-            let guard = active();
-            let Some(session) = guard.as_ref().filter(|s| s.id == self.id) else {
-                return Err(io::Error::other("crossterm session is not active"));
-            };
-            if session.kitty {
-                return Ok(true);
-            }
+        if self.session(|s| Ok(s.kitty))? {
+            return Ok(true);
         }
         // Probe without holding `ACTIVE` so a blocking terminal query cannot stall a panic hook.
         if !terminal::supports_keyboard_enhancement()? {
             return Ok(false);
         }
-        let mut guard = active();
-        let Some(session) = guard.as_mut().filter(|s| s.id == self.id) else {
-            return Err(io::Error::other("crossterm session is not active"));
-        };
-        if !session.kitty {
-            stdout().execute(PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::all()))?;
-            session.kitty = true;
-        }
-        Ok(true)
+        self.session(|session| {
+            if !session.kitty {
+                stdout().execute(PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::all()))?;
+                session.kitty = true;
+            }
+            Ok(true)
+        })
     }
 
     /// Whether this session has the Kitty keyboard protocol enabled.
     pub fn kitty_enabled(&self) -> bool {
-        active()
-            .as_ref()
-            .is_some_and(|s| s.id == self.id && s.kitty)
+        self.session(|s| Ok(s.kitty)).unwrap_or(false)
     }
 
     /// Enable focus reporting for this session.
     pub fn enable_focus_reporting(&self) -> io::Result<()> {
-        let mut guard = active();
-        let Some(session) = guard.as_mut().filter(|s| s.id == self.id) else {
-            return Err(io::Error::other("crossterm session is not active"));
-        };
-        if !session.focus {
-            stdout().execute(EnableFocusChange)?;
-            session.focus = true;
-        }
-        Ok(())
+        self.session(|session| {
+            if !session.focus {
+                stdout().execute(EnableFocusChange)?;
+                session.focus = true;
+            }
+            Ok(())
+        })
     }
 
     /// Whether this session reports focus changes.
     pub fn focus_reporting_enabled(&self) -> bool {
-        active()
-            .as_ref()
-            .is_some_and(|s| s.id == self.id && s.focus)
+        self.session(|s| Ok(s.focus)).unwrap_or(false)
     }
 
     /// Enable mouse capture for this session.
     #[cfg(feature = "mouse")]
     pub fn enable_mouse_capture(&self) -> io::Result<()> {
-        let mut guard = active();
-        let Some(session) = guard.as_mut().filter(|s| s.id == self.id) else {
-            return Err(io::Error::other("crossterm session is not active"));
-        };
-        if !session.mouse {
-            stdout().execute(EnableMouseCapture)?;
-            session.mouse = true;
-        }
-        Ok(())
+        self.session(|session| {
+            if !session.mouse {
+                stdout().execute(EnableMouseCapture)?;
+                session.mouse = true;
+            }
+            Ok(())
+        })
     }
 
     /// Whether this session captures mouse input.
     #[cfg(feature = "mouse")]
     pub fn mouse_enabled(&self) -> bool {
-        active()
-            .as_ref()
-            .is_some_and(|s| s.id == self.id && s.mouse)
+        self.session(|s| Ok(s.mouse)).unwrap_or(false)
     }
 }
 
