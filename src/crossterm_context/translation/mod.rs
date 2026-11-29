@@ -5,9 +5,10 @@
 //! [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) carries each transition and repeat.
 //!
 //! A tap received in one poll normally spans two updates, so state-based readers see the key down;
-//! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases every held key. In
-//! `PostStartup` the plugin requests focus reporting, including on a context the app inserted,
-//! and seeds capabilities, so Kitty enabled on the context during `Startup` is seen.
+//! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
+//! every held key. In `PostStartup` the plugin requests focus reporting, including on a context
+//! the app inserted, and seeds capabilities, so Kitty enabled on the context during `Startup` is
+//! seen.
 //!
 //! Terminals without key releases report a held key only as autorepeat presses: under
 //! [`ReleaseKey::Immediate`] it toggles between repeats, so use a [`ReleaseKey::Duration`] longer
