@@ -118,9 +118,14 @@ impl Held {
     /// Releases the selected holds and strips the flags of released native modifiers.
     fn release(&mut self, select: impl Fn(&mut Down) -> bool, out: &mut Vec<KeyboardInput>) {
         let mut stripped = Mods::empty();
+        // A synthetic modifier is only dropped while the real one owning its key is pressed.
+        let mut real = Vec::new();
         for d in self.0.extract_if(.., select) {
             if let Role::Native(bit, _) = d.role {
                 stripped |= bit;
+            }
+            if !matches!(d.role, Role::Synthetic(_)) {
+                real.push(d.press.clone());
             }
             out.push(KeyboardInput {
                 state: ButtonState::Released,
@@ -128,6 +133,19 @@ impl Held {
                 repeat: false,
                 ..d.press
             });
+        }
+        // Bevy releases the key code and logical key outright, so re-press any hold sharing one.
+        for d in &self.0 {
+            if real
+                .iter()
+                .any(|up| up.key_code == d.press.key_code || up.logical_key == d.press.logical_key)
+            {
+                out.push(KeyboardInput {
+                    text: None,
+                    repeat: true,
+                    ..d.press.clone()
+                });
+            }
         }
         self.strip_modifiers(stripped);
     }
@@ -201,28 +219,10 @@ impl Held {
     ) {
         let (mut press, flags) = mapping::map(event, frame.window);
         if event.kind == KeyEventKind::Release {
-            let mut released = Vec::new();
             self.release(
                 |d| !matches!(d.role, Role::Synthetic(_)) && same_hold(d, event.code, &press),
-                &mut released,
+                out,
             );
-            // Bevy releases the key code and logical key outright, so re-press any hold sharing one.
-            let shared: Vec<_> = self
-                .0
-                .iter()
-                .filter(|d| {
-                    released.iter().any(|up| {
-                        up.key_code == d.press.key_code || up.logical_key == d.press.logical_key
-                    })
-                })
-                .map(|d| KeyboardInput {
-                    text: None,
-                    repeat: true,
-                    ..d.press.clone()
-                })
-                .collect();
-            out.append(&mut released);
-            out.extend(shared);
             if let TermKey::Modifier(m) = event.code {
                 self.strip_modifiers(mapping::modifier(m).2);
             }
@@ -255,8 +255,8 @@ impl Held {
             press.repeat = true;
             press.logical_key = d.press.logical_key.clone();
         } else {
-            if emulate_release && event.kind == KeyEventKind::Press && matches!(role, Role::Key(..))
-            {
+            // Older timed holds may never get a release report, whatever this hold gets.
+            if event.kind == KeyEventKind::Press && matches!(role, Role::Key(..)) {
                 self.release(
                     |d| match d.role {
                         Role::Key(_, Release::Timer) => true,

@@ -383,27 +383,17 @@ fn changing_a_running_timer_uses_real_time_when_virtual_time_is_paused() {
 }
 
 #[test]
-fn a_release_learned_between_presses_ends_supersession() {
-    // Across frames or within one.
-    for frames in [
-        &[
-            &[key('a', Press)][..],
-            &[key('x', Release)],
-            &[key('b', Press)],
-        ][..],
-        &[&[key('a', Press), key('x', Release), key('b', Press)]],
-    ] {
+fn a_press_after_learning_releases_still_supersedes_older_timed_holds() {
+    for learn in [key('b', Repeat), key('x', Release)] {
         let mut app = app();
         app.insert_resource(ReleaseKey::OnNextKey);
-        for events in frames {
-            step(&mut app, events);
-        }
+        step(&mut app, &[key('a', Press)]);
+        step(&mut app, &[learn]);
+        step(&mut app, &[key('c', Press)]);
         step(&mut app, &[]);
-        assert!(physical(&app).all_pressed([KeyCode::KeyA, KeyCode::KeyB]));
-        step(&mut app, &[key('a', Release)]);
-        assert!(physical(&app).pressed(KeyCode::KeyB));
-        step(&mut app, &[key('b', Release)]);
-        assert_empty(&app);
+        assert!(!physical(&app).pressed(KeyCode::KeyA), "{learn:?}");
+        assert!(physical(&app).pressed(KeyCode::KeyC), "{learn:?}");
+        assert_eq!(physical(&app).pressed(KeyCode::KeyB), learn.kind == Repeat);
     }
 }
 
@@ -527,6 +517,39 @@ fn releasing_one_side_of_a_modifier_keeps_the_other_side_owning_it() {
         assert!(!logical_keys(&app).pressed(logical_key));
         step(&mut app, &[key('a', Release)]);
         assert_empty(&app);
+    }
+    // A timed release must not drop a key that another hold still owns.
+    let pad = KeyEvent {
+        state: KeyEventState::KEYPAD,
+        ..event(C::Left, M::empty(), Press)
+    };
+    let shift = |side, kind| event(C::Modifier(side), M::SHIFT, kind);
+    for (timer, first, second, gone, code, logical_key) in [
+        (
+            ReleaseKey::Immediate,
+            shift(LeftShift, Press),
+            shift(RightShift, Repeat),
+            KeyCode::ShiftLeft,
+            KeyCode::ShiftRight,
+            Key::Shift,
+        ),
+        (
+            ReleaseKey::FrameCount(3),
+            pad,
+            event(C::Left, M::empty(), Repeat),
+            KeyCode::Numpad4,
+            KeyCode::ArrowLeft,
+            Key::ArrowLeft,
+        ),
+    ] {
+        let mut app = app();
+        app.insert_resource(timer);
+        for events in [&[first][..], &[second], &[], &[], &[]] {
+            step(&mut app, events);
+        }
+        assert!(!physical(&app).pressed(gone), "{timer:?}");
+        assert!(physical(&app).pressed(code), "{timer:?}");
+        assert!(logical_keys(&app).pressed(logical_key), "{timer:?}");
     }
 }
 
