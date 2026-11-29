@@ -14,7 +14,8 @@ use crate::{
 };
 
 /// Adds every terminal member of [`RatatuiPlugins`](crate::RatatuiPlugins), disabled: each
-/// backend enables the ones it runs, so a new member is off wherever nobody enables it.
+/// backend enables the ones it runs, so a new member is off wherever nobody enables it. Add new
+/// terminal members here, not in `add_plugins`.
 pub(crate) fn add_disabled(group: PluginGroupBuilder) -> PluginGroupBuilder {
     group
         .add(EventPlugin::default())

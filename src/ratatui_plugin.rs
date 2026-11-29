@@ -23,9 +23,9 @@ pub(crate) trait Backend: Sized {
 /// | `windowed` | `WindowedContext` | `WindowedPlugin`, `ContextPlugin` | |
 /// | both | `WindowedContext` | `WindowedPlugin`, `ContextPlugin` | `EventPlugin`, `TranslationPlugin` |
 ///
-/// `.set` replaces a member's settings but keeps it disabled; only `.enable` turns it on. An
-/// enabled terminal member never touches the terminal without a `CrosstermContext`, but still
-/// handles messages the app writes.
+/// `.set` replaces a member's settings and keeps it enabled or disabled; only `.enable` turns a
+/// disabled member on. An enabled terminal member never touches the terminal without a
+/// `CrosstermContext`, but still handles messages the app writes.
 ///
 /// ```rust
 /// use bevy::prelude::*;
@@ -62,7 +62,8 @@ pub struct ContextSystems;
 /// Creates the [`RatatuiContext`] in [`ContextSystems`] unless one exists, and in terminal builds
 /// removes it, ending the session, in [`bevy::app::OnAppExitSystems`]: following Bevy's
 /// convention, write [`AppExit`] before that set. The flags apply only to a context it creates, in
-/// terminal builds; windowed builds log a warning if they differ from the defaults.
+/// terminal builds; in windowed builds it logs a warning when it creates the context with flags
+/// that differ from the defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextPlugin {
     /// Enable the Kitty keyboard protocol if the terminal supports it.
