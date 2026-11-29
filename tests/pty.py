@@ -13,7 +13,7 @@ def attrs(fd):
 
 
 EXE = sys.argv[1]
-if EXE in ("returned", "panicking"):
+if EXE in ("returned", "panicking", "unwound"):
     os.write(2, b"<" + EXE.encode() + b":" + attrs(0) + b">")
     sys.exit(0)
 ENTER, LEAVE, SHOW = b"\x1b[?1049h", b"\x1b[?1049l", b"\x1b[?25h"
@@ -86,8 +86,10 @@ def run(scenario, kitty=False, stdout=None, env=None):
     os.close(master)
     os.close(slave)
     rc = child.wait()
-    reports = re.findall(rb"<(returned|panicking):([^>]*)>", out)
-    expected = b"returned" if rc == 0 else b"panicking"
+    reports = re.findall(rb"<(returned|panicking|unwound):([^>]*)>", out)
+    expected = {0: b"returned", 101: b"unwound", ABORTED: b"panicking"}.get(rc)
+    if rc == 101:
+        check(scenario, any(tag == b"panicking" for tag, _ in reports), "missing panic hook report")
     check(scenario, reports and reports[-1][0] == expected, "missing final termios report")
     bad = [value for _, value in reports if value != before]
     check(scenario, not bad, f"termios differs from {before!r}: {bad[:2]!r}")

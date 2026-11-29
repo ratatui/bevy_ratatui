@@ -53,6 +53,14 @@ mod scenario {
             report("panicking");
             previous(info);
         }));
+        if let Err(payload) = panic::catch_unwind(|| execute(scenario)) {
+            report("unwound");
+            panic::resume_unwind(payload);
+        }
+        report("returned");
+    }
+
+    fn execute(scenario: &str) {
         match scenario {
             "exit" => {
                 app(true, true, |mut exit: MessageWriter<AppExit>| {
@@ -285,7 +293,6 @@ mod scenario {
             }
             _ => panic!("unknown scenario {scenario}"),
         }
-        report("returned");
     }
 
     #[cfg(feature = "keyboard")]
