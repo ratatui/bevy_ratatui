@@ -27,11 +27,6 @@ impl WindowedContext {
         Ok(Self(Terminal::new(RatatuiBackend::new(80, 24))?))
     }
 
-    /// No-op: the windowed renderer acquires no terminal modes.
-    pub fn restore() -> Result {
-        Ok(())
-    }
-
     /// Always `Ok(false)`: the windowed renderer uses Bevy keyboard input.
     pub fn enable_kitty_protocol(&self) -> io::Result<bool> {
         Ok(false)

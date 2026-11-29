@@ -43,20 +43,16 @@ struct Session {
 }
 
 impl Session {
-    /// Hold `ACTIVE` across teardown so a racing panic hook, `Drop`, or `init`
-    /// cannot overtake an in-progress restore.
-    fn finish_if(
-        matches: impl FnOnce(&Session) -> bool,
+    /// End the active session with this `id`, or for the panic hook (`None`) any. Holds `ACTIVE`
+    /// throughout so a racing hook, `Drop`, or `init` cannot overtake it; returns the first error.
+    fn end(
+        id: Option<u64>,
         terminal: Option<&mut Terminal<CrosstermBackend<Stdout>>>,
     ) -> io::Result<()> {
         let mut guard = active();
-        let Some(session) = guard.take_if(|s| matches(s)) else {
+        let Some(session) = guard.take_if(|s| id.is_none_or(|id| id == s.id)) else {
             return Ok(());
         };
-        session.teardown(terminal)
-    }
-
-    fn teardown(self, terminal: Option<&mut Terminal<CrosstermBackend<Stdout>>>) -> io::Result<()> {
         let mut out = stdout();
         let mut first_err = None;
         let mut record = |res: io::Result<()>| {
@@ -65,14 +61,14 @@ impl Session {
             }
         };
 
-        if self.focus {
+        if session.focus {
             record(out.execute(DisableFocusChange).map(drop));
         }
-        if self.kitty {
+        if session.kitty {
             record(out.execute(PopKeyboardEnhancementFlags).map(drop));
         }
         #[cfg(feature = "mouse")]
-        if self.mouse {
+        if session.mouse {
             record(out.execute(DisableMouseCapture).map(drop));
         }
         record(out.execute(LeaveAlternateScreen).map(drop));
@@ -81,15 +77,18 @@ impl Session {
             Some(terminal) => terminal.show_cursor(),
             None => out.execute(cursor::Show).map(drop),
         });
-        if self.raw {
+        if session.raw {
             record(terminal::disable_raw_mode());
         }
         first_err.map_or(Ok(()), Err)
     }
 }
 
-/// The context of the crossterm backend: a Ratatui [`Terminal`] that restores the terminal at
-/// most once. See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
+/// The context of the crossterm backend: a Ratatui [`Terminal`] that is the terminal session.
+/// Dropping it, or removing the resource, restores the terminal. To suspend (to run `$EDITOR`,
+/// say), remove the `CrosstermContext`, then insert a fresh [`init`](Self::init) once the removal
+/// has been applied: `commands.remove_resource` is deferred, so `init` in the same system is
+/// refused. See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
 #[derive(Resource, Deref, DerefMut, Debug)]
 pub struct CrosstermContext {
     #[deref]
@@ -132,11 +131,6 @@ impl CrosstermContext {
             mouse: false,
         });
         Ok(Self { terminal, id })
-    }
-
-    /// Restore the active terminal session; repeated calls are no-ops.
-    pub fn restore() -> Result {
-        Ok(Session::finish_if(|_| true, None)?)
     }
 
     fn session<R>(&self, f: impl FnOnce(&mut Session) -> io::Result<R>) -> io::Result<R> {
@@ -207,7 +201,7 @@ impl CrosstermContext {
 
 impl Drop for CrosstermContext {
     fn drop(&mut self) {
-        if let Err(err) = Session::finish_if(|s| s.id == self.id, Some(&mut self.terminal)) {
+        if let Err(err) = Session::end(Some(self.id), Some(&mut self.terminal)) {
             let _ = writeln!(stderr(), "Failed to restore terminal: {err}");
         }
     }
@@ -218,7 +212,7 @@ fn install_hook() {
     HOOK.call_once(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            let _ = Session::finish_if(|_| true, None);
+            let _ = Session::end(None, None);
             previous(info);
         }));
     });

@@ -162,29 +162,37 @@ mod scenario {
             }
             #[cfg(feature = "keyboard")]
             "forwarding" | "forwarding_panic" => forwarding(scenario == "forwarding_panic"),
-            #[cfg(feature = "keyboard")]
-            "focus_unavailable" => {
-                let context = RatatuiContext::init().expect("a context");
-                RatatuiContext::restore().expect("restored");
-                assert!(context.enable_focus_reporting().is_err());
-                App::new()
-                    .insert_resource(context)
-                    .add_plugins(bevy_ratatui::translation::TranslationPlugin)
-                    .update();
+            "suspend" => {
+                use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
+                use std::io::Read;
+
+                let mut app = App::new();
+                app.add_plugins((MinimalPlugins, plugins(false, false)))
+                    .add_systems(Startup, |mut commands: Commands| {
+                        commands.remove_resource::<RatatuiContext>();
+                    })
+                    .add_systems(PostStartup, || {
+                        snapshot();
+                        // The driver answers with the one canonical line `!x\n`: once `!` is read
+                        // here, `x\n` is queued on the terminal before this frame could poll it.
+                        eprint!("<PENDING>");
+                        let mut tty = std::fs::File::open("/dev/tty").expect("the terminal");
+                        tty.read_exact(&mut [0]).expect("driver line");
+                    });
+                app.update();
+                let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
+                assert_eq!(keys.drain().count(), 0, "polled without a context");
+                app.insert_resource(RatatuiContext::init().expect("resumed context"));
+                app.update();
+                let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
+                let x = keys.drain().filter(|key| key.code == KeyCode::Char('x'));
+                assert_eq!(x.count(), 1, "a resumed context is polled");
             }
-            "direct" => {
-                let mut context = RatatuiContext::init().expect("a context");
+            "stale" => {
+                let mut old = RatatuiContext::init().expect("first context");
                 if RatatuiContext::init().is_err() {
                     eprint!("<REFUSED>");
                 }
-                context
-                    .draw(|frame| frame.render_widget("direct", frame.area()))
-                    .expect("drawn");
-                drop(context);
-                RatatuiContext::restore().expect("nothing left to restore");
-            }
-            "resume" => {
-                let mut old = RatatuiContext::init().expect("first context");
                 assert!(old.enable_kitty_protocol().expect("kitty"));
                 assert!(old.kitty_enabled());
                 #[cfg(feature = "mouse")]
@@ -194,18 +202,27 @@ mod scenario {
                 }
                 old.draw(|frame| frame.render_widget("first", frame.area()))
                     .expect("drawn");
-                RatatuiContext::restore().expect("restored");
-                RatatuiContext::restore().expect("second restore is no-op");
+                // Only a caught panic leaves a context whose session has already ended.
+                let _ = thread::spawn(|| panic!("caught panic")).join();
                 assert!(!old.kitty_enabled());
+                assert!(old.enable_focus_reporting().is_err());
                 #[cfg(feature = "mouse")]
                 assert!(!old.mouse_enabled());
                 let new = RatatuiContext::init().expect("resumed context");
                 assert!(new.enable_kitty_protocol().expect("kitty resumed"));
                 #[cfg(feature = "mouse")]
                 new.enable_mouse_capture().expect("mouse resumed");
+                // `TranslationPlugin` starts on a context that cannot report focus; the app then
+                // drops that stale context.
+                #[cfg(feature = "keyboard")]
+                App::new()
+                    .insert_resource(old)
+                    .add_plugins(bevy_ratatui::translation::TranslationPlugin)
+                    .update();
+                #[cfg(not(feature = "keyboard"))]
                 drop(old);
                 eprint!("<STALE-DROPPED>");
-                drop(new);
+                assert!(new.kitty_enabled());
             }
             "rollback" => {
                 // Stdout is a closed pipe: init fails writing `EnterAlternateScreen`; failing the

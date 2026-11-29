@@ -57,9 +57,10 @@ def run(scenario, kitty=False, stdout=None, env=None):
                     break
                 out += chunk
             break
-        if not sent_keys and b"<SEND-KEYS>" in out:
-            os.write(master, b"a\x1b[Ob\x1b[Ic")
-            sent_keys = True
+        for token, keys in ((b"<SEND-KEYS>", b"a\x1b[Ob\x1b[Ic"), (b"<PENDING>", b"!x\n")):
+            if not sent_keys and token in out:
+                os.write(master, keys)
+                sent_keys = True
         for _ in range(out.count(QUERY) - queries):
             os.write(master, (b"\x1b[?0u" if kitty else b"") + b"\x1b[?62c")
             queries += 1
@@ -136,8 +137,6 @@ out, rc, *_ = scenario("hook_after")
 check("hook_after", b"<LATE-HOOK>" in out and PANIC in out, "late hook not preserved")
 
 if os.environ.get("PTY_KEYBOARD", "1"):
-    out, rc, *_ = scenario("focus_unavailable")
-    check("focus_unavailable", rc == 0, f"startup failed: {out!r}")
     out, rc, *_ = scenario("forwarding", kitty=True)
     check("forwarding", rc == 0, f"unexpected exit {rc}: {out!r}")
     out, rc, *_ = scenario("forwarding_panic", kitty=True)
@@ -155,16 +154,18 @@ if os.environ.get("PTY_KEYBOARD", "1"):
     out, rc, *_ = scenario("startup_kitty", kitty=True)
     check("startup_kitty", rc == 0, f"unexpected exit {rc}: {out!r}")
 
-out, rc, *_ = scenario("direct")
-check("direct", rc == 0 and out.find(ENTER) < out.find(b"<REFUSED>") < out.find(LEAVE), "refusal")
+out, rc, before, snaps = scenario("suspend", sessions=2)
+check("suspend", rc == 0 and snaps == [before], f"terminal not released, or failed: {out!r}")
 
-out, rc, *_ = scenario("resume", kitty=True, mouse=True, sessions=2)
+out, rc, *_ = scenario("stale", kitty=True, mouse=True, sessions=2)
 second = out.rfind(ENTER)
 stale = out.find(b"<STALE-DROPPED>")
-check("resume", rc == 0 and second < stale, "stale marker missing")
+check("stale", out.find(ENTER) < out.find(b"<REFUSED>") < out.find(LEAVE), "second init not refused")
+check("stale", b"caught panic" in out, "the intended panic did not happen")
+check("stale", rc == ABORTED or (rc == 0 and second < stale), f"stale marker missing: {out!r}")
 check(
-    "resume",
-    LEAVE not in out[second:stale] and POP not in out[second:stale] and MOUSE_OFF not in out[second:stale],
+    "stale",
+    rc == ABORTED or not any(off in out[second:stale] for off in (LEAVE, POP, MOUSE_OFF)),
     "stale drop tore down new session",
 )
 
