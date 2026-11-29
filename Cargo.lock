@@ -1413,7 +1413,6 @@ version = "0.13.0"
 dependencies = [
  "bevy",
  "bevy_terminal_ratatui",
- "bitflags 2.13.2",
  "color-eyre",
  "rand 0.9.4",
  "ratatui",

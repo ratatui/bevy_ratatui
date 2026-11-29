@@ -141,7 +141,7 @@ mod scenario {
             }
             #[cfg(feature = "keyboard")]
             "startup_kitty" => {
-                use bevy_ratatui::translation::{Capability, Detected};
+                use bevy_ratatui::translation::Detected;
 
                 let mut app = App::new();
                 app.add_plugins((
@@ -156,10 +156,7 @@ mod scenario {
                     assert!(context.enable_kitty_protocol().expect("kitty"));
                 });
                 app.update();
-                assert_eq!(
-                    app.world().resource::<Detected>().0,
-                    Capability::KEY_RELEASE
-                );
+                assert!(app.world().resource::<Detected>().key_release);
                 let context = app.world().resource::<RatatuiContext>();
                 assert!(context.focus_reporting_enabled());
             }
@@ -249,10 +246,7 @@ mod scenario {
     #[cfg(feature = "keyboard")]
     fn forwarding(panic_after_input: bool) {
         use bevy::input::keyboard::Key;
-        use bevy_ratatui::{
-            crossterm::event,
-            translation::{Capability, Detected},
-        };
+        use bevy_ratatui::{crossterm::event, translation::Detected};
         use std::time::{Duration, Instant};
 
         let mut app = App::new();
@@ -264,10 +258,7 @@ mod scenario {
             },
         ));
         app.update();
-        assert_eq!(
-            app.world().resource::<Detected>().0,
-            Capability::KEY_RELEASE
-        );
+        assert!(app.world().resource::<Detected>().key_release);
         let context = app.world().resource::<RatatuiContext>();
         assert!(context.focus_reporting_enabled());
         context.enable_focus_reporting().expect("already enabled");

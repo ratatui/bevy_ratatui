@@ -11,7 +11,7 @@ use bevy::{
 };
 use ratatui::crossterm::event::{KeyCode as TermKey, KeyEvent, KeyEventKind, KeyModifiers as Mods};
 
-use super::{Capability, Detected, EmulationPolicy, ReleaseKey, TerminalWindow, mapping};
+use super::{Detected, ReleaseKey, TerminalWindow, mapping};
 use crate::event::{FocusMessage, KeyMessage};
 
 // Beyond this many queued events, publish the whole burst in wire order. This
@@ -21,7 +21,7 @@ const MAX_PENDING: usize = 32;
 #[derive(Clone, Copy)]
 struct Stamp(u64, Duration);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Release {
     Terminal,
     Timer,
@@ -41,17 +41,12 @@ impl Role {
             Self::Key(..) => Mods::empty(),
         }
     }
-
-    fn release_mut(&mut self) -> Option<&mut Release> {
-        match self {
-            Self::Key(_, r) | Self::Native(_, r) => Some(r),
-            Self::Synthetic(_) => None,
-        }
-    }
 }
 
 #[derive(Clone)]
 struct Down {
+    /// The terminal key, so distinct keys that map to one Bevy key keep separate holds.
+    code: TermKey,
     press: KeyboardInput,
     role: Role,
     since: u64,
@@ -62,12 +57,12 @@ struct Down {
 struct Frame {
     stamp: Stamp,
     window: Entity,
-    emulate_modifiers: bool,
 }
 
 impl Frame {
-    fn down(self, press: KeyboardInput, role: Role) -> Down {
+    fn down(self, code: TermKey, press: KeyboardInput, role: Role) -> Down {
         Down {
+            code,
             press,
             role,
             since: self.stamp.0,
@@ -106,6 +101,13 @@ fn same_key(a: &KeyboardInput, b: &KeyboardInput) -> bool {
             (a, b) => a == b,
         },
         _ => true,
+    }
+}
+
+fn same_hold(d: &Down, code: TermKey, press: &KeyboardInput) -> bool {
+    match (d.code, code) {
+        (TermKey::Modifier(a), TermKey::Modifier(b)) => a == b,
+        _ => same_key(&d.press, press),
     }
 }
 
@@ -168,11 +170,7 @@ impl Held {
                 Role::Synthetic(bit) => synthetic |= bit,
             }
         }
-        let wanted = if frame.emulate_modifiers {
-            flags - native
-        } else {
-            Mods::empty()
-        };
+        let wanted = flags - native;
         self.release(
             |d| {
                 matches!(d.role, Role::Synthetic(bit) if !wanted.contains(bit))
@@ -186,7 +184,9 @@ impl Held {
             if missing.contains(bit) {
                 let (press, _) =
                     mapping::map(KeyEvent::new(TermKey::Modifier(m), bit), frame.window);
-                self.0.push(frame.down(press.clone(), Role::Synthetic(bit)));
+                let synthetic =
+                    frame.down(TermKey::Modifier(m), press.clone(), Role::Synthetic(bit));
+                self.0.push(synthetic);
                 out.push(press);
             }
         }
@@ -201,10 +201,28 @@ impl Held {
     ) {
         let (mut press, flags) = mapping::map(event, frame.window);
         if event.kind == KeyEventKind::Release {
+            let mut released = Vec::new();
             self.release(
-                |d| !matches!(d.role, Role::Synthetic(_)) && same_key(&d.press, &press),
-                out,
+                |d| !matches!(d.role, Role::Synthetic(_)) && same_hold(d, event.code, &press),
+                &mut released,
             );
+            // Bevy releases the key code and logical key outright, so re-press any hold sharing one.
+            let shared: Vec<_> = self
+                .0
+                .iter()
+                .filter(|d| {
+                    released.iter().any(|up| {
+                        up.key_code == d.press.key_code || up.logical_key == d.press.logical_key
+                    })
+                })
+                .map(|d| KeyboardInput {
+                    text: None,
+                    repeat: true,
+                    ..d.press.clone()
+                })
+                .collect();
+            out.append(&mut released);
+            out.extend(shared);
             if let TermKey::Modifier(m) = event.code {
                 self.strip_modifiers(mapping::modifier(m).2);
             }
@@ -226,7 +244,7 @@ impl Held {
                 d.seen = frame.stamp;
             }
         }
-        if let Some(d) = self.0.iter_mut().find(|d| same_key(&d.press, &press)) {
+        if let Some(d) = self.0.iter_mut().find(|d| same_hold(d, event.code, &press)) {
             // A real left modifier can take ownership of its synthetic press.
             let promoted = matches!(d.role, Role::Synthetic(_));
             d.role = role;
@@ -248,7 +266,7 @@ impl Held {
                     out,
                 );
             }
-            self.0.push(frame.down(press.clone(), role));
+            self.0.push(frame.down(event.code, press.clone(), role));
         }
         self.sync_modifiers(frame, false, out);
         out.push(press);
@@ -260,7 +278,6 @@ pub(super) struct Keyboard {
     held: Held,
     pending: Vec<KeyEvent>,
     frame: u64,
-    policy: EmulationPolicy,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -272,7 +289,6 @@ pub(super) fn forward_keys(
     #[cfg(not(feature = "windowed"))] mut focus_lost: MessageWriter<KeyboardFocusLost>,
     window: Res<TerminalWindow>,
     time: Res<Time<Real>>,
-    policy: Res<EmulationPolicy>,
     timer: Res<ReleaseKey>,
     mut detected: ResMut<Detected>,
 ) {
@@ -287,18 +303,8 @@ pub(super) fn forward_keys(
     let frame = Frame {
         stamp,
         window: window.0,
-        emulate_modifiers: policy.emulate_modifiers(),
     };
     let held = &mut keyboard.held;
-    if std::mem::replace(&mut keyboard.policy, *policy) != *policy
-        && policy.emulates_release(*detected)
-    {
-        for d in &mut held.0 {
-            if let Some(release) = d.role.release_mut() {
-                *release = Release::Timer;
-            }
-        }
-    }
 
     let pending = std::mem::take(&mut keyboard.pending);
     let flush = lost || pending.len().saturating_add(keys.len()) > MAX_PENDING;
@@ -308,32 +314,23 @@ pub(super) fn forward_keys(
     let mut out: Vec<KeyboardInput> = Vec::new();
     let mut staged = Held::default();
     while let Some(event) = events.next() {
-        let mut observed = detected.0;
-        if event.kind != KeyEventKind::Press {
-            observed.insert(Capability::KEY_RELEASE);
-        }
-        if matches!(event.code, TermKey::Modifier(_)) {
-            observed.insert(Capability::MODIFIER);
-        }
+        let observed = Detected {
+            key_release: detected.key_release || event.kind != KeyEventKind::Press,
+        };
         // Stage the entire event, including implicit modifier and supersession
         // edges. Deferring only its final release would split a chord in half.
         let stage = !out.is_empty();
         if stage {
             staged.0.clone_from(&held.0);
         }
-        held.apply(
-            event,
-            policy.emulates_release(Detected(observed)),
-            frame,
-            &mut edges,
-        );
+        held.apply(event, !observed.key_release, frame, &mut edges);
         if stage && edges.iter().any(|edge| staged.hides(edge, &out, stamp.0)) {
             std::mem::swap(&mut staged, held);
             keyboard.pending.push(event);
             keyboard.pending.extend(events);
             break;
         }
-        detected.set_if_neq(Detected(observed));
+        detected.set_if_neq(observed);
         if flush {
             output.write_batch(edges.drain(..));
         } else {
@@ -341,36 +338,24 @@ pub(super) fn forward_keys(
         }
     }
 
-    let emulate_release = policy.emulates_release(*detected);
-    let retire_timers = !detected.contains(Capability::KEY_RELEASE);
     let queued = |d: &Down| {
         keyboard.pending.iter().any(|&e| {
             if e.kind == KeyEventKind::Release {
                 return false;
             }
             let (mapped, flags) = mapping::map(e, frame.window);
-            same_key(&mapped, &d.press)
+            same_hold(d, e.code, &mapped)
                 || matches!(d.role, Role::Native(bit, _) if flags.intersects(bit))
         })
     };
     held.release(
         |d| {
-            let seen = d.seen;
-            let Some(release) = d.role.release_mut() else {
-                return false;
-            };
-            if *release != Release::Timer {
-                return false;
-            }
-            if !emulate_release {
-                if !retire_timers {
-                    *release = Release::Terminal;
-                    return false;
-                }
-                // Keep a legacy hold refreshed this frame alive for one frame, then retire it.
-                return seen.0 != stamp.0;
-            }
-            seen.0 != stamp.0 && timer.expired(seen, stamp) && !queued(d)
+            matches!(
+                d.role,
+                Role::Key(_, Release::Timer) | Role::Native(_, Release::Timer)
+            ) && d.seen.0 != stamp.0
+                && timer.expired(d.seen, stamp)
+                && !queued(d)
         },
         &mut out,
     );

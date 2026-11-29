@@ -19,7 +19,6 @@ features = ["windowed", "scrolling-regions"]
 
 [dependencies]
 bevy = { version = "0.20.0", default-features = false }
-bitflags = { version = "2.8", optional = true }
 ratatui = { version = "0.30.1", default-features = false }
 bevy_terminal_ratatui = { version = "0.12.0", default-features = false, optional = true }
 
@@ -152,7 +151,7 @@ windowed = [
   "bevy/bevy_ui",
   "bevy/bevy_ui_render",
 ]
-keyboard = ["bevy/keyboard", "dep:bitflags"]
+keyboard = ["bevy/keyboard"]
 mouse = ["bevy/mouse"]
 # Ratatui's extended backend trait, whose scroll methods every backend in the
 # build must then implement: enabling `ratatui/scrolling-regions` directly would

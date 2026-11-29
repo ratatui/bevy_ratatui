@@ -18,7 +18,7 @@ use bevy_ratatui::{
         ModifierKeyCode::*,
     },
     event::{FocusMessage, InputSet, KeyMessage},
-    translation::{Capability, Detected, EmulationPolicy, ReleaseKey, TranslationPlugin},
+    translation::{Detected, ReleaseKey, TranslationPlugin},
 };
 
 fn app() -> App {
@@ -29,7 +29,7 @@ fn app() -> App {
 
 fn kitty() -> App {
     let mut app = app();
-    app.insert_resource(Detected(Capability::KEY_RELEASE));
+    app.insert_resource(Detected { key_release: true });
     app
 }
 
@@ -129,10 +129,7 @@ fn flag_only_ctrl_chords_press_and_release_in_order() {
         assert!(down.iter().chain(&up).all(|e| e.text.is_none()));
         assert_empty(&app);
     }
-    assert_eq!(
-        app.world().resource::<Detected>().0,
-        Capability::KEY_RELEASE
-    );
+    assert!(app.world().resource::<Detected>().key_release);
 }
 
 #[test]
@@ -181,7 +178,7 @@ fn native_modifier_release_strips_flags_and_later_chords_still_emulate() {
         edges(&step(&mut app, &[ctrl(Press)])),
         [(KeyCode::ControlLeft, Pressed)]
     );
-    assert_eq!(app.world().resource::<Detected>().0, Capability::MODIFIER);
+    assert!(!app.world().resource::<Detected>().key_release);
     // A held real modifier from a press-only terminal can use a timer.
     app.insert_resource(ReleaseKey::OnNextKey);
     assert_eq!(
@@ -202,7 +199,7 @@ fn native_modifier_release_strips_flags_and_later_chords_still_emulate() {
     );
     step(&mut app, &[]);
     assert_empty(&app);
-    assert_eq!(app.world().resource::<Detected>().0, Capability::ALL);
+    assert!(app.world().resource::<Detected>().key_release);
 }
 
 #[test]
@@ -386,62 +383,8 @@ fn changing_a_running_timer_uses_real_time_when_virtual_time_is_paused() {
 }
 
 #[test]
-fn policy_changes_reconcile_held_keys_without_replaying_input() {
-    let mut app = app();
-    app.insert_resource(ReleaseKey::OnNextKey);
-    step(&mut app, &[event(C::Char('a'), M::ALT, Press)]);
-    app.insert_resource(EmulationPolicy::Manual(Capability::empty()));
-    assert_eq!(
-        edges(&step(&mut app, &[])),
-        [(KeyCode::KeyA, Released), (KeyCode::AltLeft, Released)]
-    );
-    assert_empty(&app);
-    let plain = step(&mut app, &[event(C::Char('b'), M::ALT, Press)]);
-    assert_eq!(edges(&plain), [(KeyCode::KeyB, Pressed)]);
-    app.insert_resource(EmulationPolicy::Manual(Capability::KEY_RELEASE));
-    app.insert_resource(ReleaseKey::Immediate);
-    assert_eq!(edges(&step(&mut app, &[])), [(KeyCode::KeyB, Released)]);
-    step(&mut app, &[]);
-    assert_empty(&app);
-}
-
-#[test]
-fn switching_to_emulated_release_times_out_native_holds() {
-    let mut app = kitty();
-    step(&mut app, &[key('a', Press)]);
-    step(&mut app, &[]);
-    assert!(physical(&app).pressed(KeyCode::KeyA));
-    app.insert_resource(EmulationPolicy::Manual(Capability::KEY_RELEASE));
-    assert_eq!(edges(&step(&mut app, &[])), [(KeyCode::KeyA, Released)]);
-    assert_empty(&app);
-}
-
-#[test]
-fn learning_native_releases_hands_timed_holds_to_the_terminal() {
-    let ctrl = |kind| event(C::Modifier(LeftControl), M::CONTROL, kind);
-    for timer in [
-        ReleaseKey::Immediate,
-        ReleaseKey::FrameCount(1),
-        ReleaseKey::Duration(Duration::ZERO),
-    ] {
-        let mut app = app();
-        app.insert_resource(timer);
-        step(
-            &mut app,
-            &[ctrl(Press), event(C::Char('a'), M::CONTROL, Press)],
-        );
-        let up = step(&mut app, &[key('a', Release)]);
-        assert_eq!(edges(&up), [(KeyCode::KeyA, Released)], "{timer:?}");
-        for _ in 0..3 {
-            assert!(step(&mut app, &[]).is_empty(), "{timer:?}");
-        }
-        assert!(physical(&app).pressed(KeyCode::ControlLeft));
-        let up = step(&mut app, &[ctrl(Release)]);
-        assert_eq!(edges(&up), [(KeyCode::ControlLeft, Released)]);
-        assert_empty(&app);
-    }
-
-    // A release learned between presses, across frames or within one, ends supersession.
+fn a_release_learned_between_presses_ends_supersession() {
+    // Across frames or within one.
     for frames in [
         &[
             &[key('a', Press)][..],
@@ -466,32 +409,25 @@ fn learning_native_releases_hands_timed_holds_to_the_terminal() {
 
 #[test]
 fn a_chord_keeps_its_held_native_modifier_alive() {
-    for policy in [
-        EmulationPolicy::Manual(Capability::ALL),
-        EmulationPolicy::Automatic,
-    ] {
-        let mut app = app();
-        app.insert_resource(policy);
-        step(
-            &mut app,
-            &[event(C::Modifier(LeftControl), M::CONTROL, Press)],
-        );
-        let chord = step(&mut app, &[event(C::Char('a'), M::CONTROL, Press)]);
-        assert_eq!(edges(&chord), [(KeyCode::KeyA, Pressed)], "{policy:?}");
-        assert!(physical(&app).all_pressed([KeyCode::ControlLeft, KeyCode::KeyA]));
-        let up = step(&mut app, &[]);
-        assert_eq!(
-            edges(&up),
-            [(KeyCode::ControlLeft, Released), (KeyCode::KeyA, Released)]
-        );
-        assert_empty(&app);
-    }
+    let mut app = app();
+    step(
+        &mut app,
+        &[event(C::Modifier(LeftControl), M::CONTROL, Press)],
+    );
+    let chord = step(&mut app, &[event(C::Char('a'), M::CONTROL, Press)]);
+    assert_eq!(edges(&chord), [(KeyCode::KeyA, Pressed)]);
+    assert!(physical(&app).all_pressed([KeyCode::ControlLeft, KeyCode::KeyA]));
+    let up = step(&mut app, &[]);
+    assert_eq!(
+        edges(&up),
+        [(KeyCode::ControlLeft, Released), (KeyCode::KeyA, Released)]
+    );
+    assert_empty(&app);
 }
 
 #[test]
 fn a_native_modifier_press_refreshes_other_held_native_modifiers() {
     let mut app = app();
-    app.insert_resource(EmulationPolicy::Manual(Capability::ALL));
     step(
         &mut app,
         &[event(C::Modifier(RightControl), M::CONTROL, Press)],
@@ -528,7 +464,6 @@ fn releasing_an_older_modifier_does_not_hide_a_same_frame_chord() {
 #[test]
 fn timer_expiry_does_not_overtake_a_queued_repeat() {
     let mut app = app();
-    app.insert_resource(EmulationPolicy::Manual(Capability::ALL));
     step(&mut app, &[key('a', Press)]);
     let shift = |kind| event(C::Modifier(LeftShift), M::SHIFT, kind);
     let down = step(&mut app, &[shift(Press), shift(Release), key('a', Repeat)]);
@@ -543,29 +478,56 @@ fn timer_expiry_does_not_overtake_a_queued_repeat() {
 }
 
 #[test]
-fn policy_switch_keeps_holds_once_native_releases_are_detected() {
-    // A Kitty session hands its timer-managed hold to the terminal.
-    let mut native = kitty();
-    native.insert_resource(EmulationPolicy::Manual(Capability::KEY_RELEASE));
-    native.insert_resource(ReleaseKey::OnNextKey);
-    step(&mut native, &[key('a', Press)]);
-    native.insert_resource(EmulationPolicy::Automatic);
-    assert!(step(&mut native, &[]).is_empty());
-    step(&mut native, &[key('a', Release)]);
-    assert_empty(&native);
+fn a_release_report_for_another_key_leaves_older_timed_holds_on_their_timer() {
+    let mut app = app();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        10,
+    )))
+    .insert_resource(ReleaseKey::Duration(Duration::from_millis(30)));
+    step(&mut app, &[key('a', Press)]);
+    step(&mut app, &[key('b', Repeat)]);
+    assert!(physical(&app).all_pressed([KeyCode::KeyA, KeyCode::KeyB]));
+    for _ in 0..5 {
+        step(&mut app, &[]);
+    }
+    assert!(!physical(&app).pressed(KeyCode::KeyA));
+    assert!(physical(&app).pressed(KeyCode::KeyB));
+}
 
-    // So does a release learned on the switch frame itself.
-    let mut legacy = app();
-    legacy.insert_resource(EmulationPolicy::Manual(Capability::empty()));
-    step(&mut legacy, &[key('a', Press), key('b', Press)]);
-    legacy.insert_resource(EmulationPolicy::Automatic);
-    assert_eq!(
-        edges(&step(&mut legacy, &[key('b', Release)])),
-        [(KeyCode::KeyB, Released)]
-    );
-    assert!(step(&mut legacy, &[]).is_empty());
-    step(&mut legacy, &[key('a', Release)]);
-    assert_empty(&legacy);
+#[test]
+fn releasing_one_side_of_a_modifier_keeps_the_other_side_owning_it() {
+    for (left, right, code, logical_key, bit) in [
+        (
+            LeftShift,
+            RightShift,
+            KeyCode::ShiftRight,
+            Key::Shift,
+            M::SHIFT,
+        ),
+        (LeftHyper, RightHyper, KeyCode::Hyper, Key::Hyper, M::HYPER),
+    ] {
+        let mut app = kitty();
+        let side = |side, kind| event(C::Modifier(side), bit, kind);
+        step(
+            &mut app,
+            &[
+                side(left, Press),
+                side(right, Press),
+                event(C::Char('a'), bit, Press),
+            ],
+        );
+        step(&mut app, &[side(left, Release)]);
+        assert!(
+            physical(&app).all_pressed([code, KeyCode::KeyA]),
+            "{left:?}"
+        );
+        assert!(logical_keys(&app).pressed(logical_key.clone()), "{left:?}");
+        let up = step(&mut app, &[side(right, Release)]);
+        assert_eq!(edges(&up), [(code, Released)]);
+        assert!(!logical_keys(&app).pressed(logical_key));
+        step(&mut app, &[key('a', Release)]);
+        assert_empty(&app);
+    }
 }
 
 #[test]
@@ -580,7 +542,12 @@ fn keypad_navigation_does_not_collide_with_dedicated_keys() {
     assert_eq!(edges(&down), [(KeyCode::Numpad4, Pressed)]);
     assert_eq!(down[0].logical_key, Key::ArrowLeft);
     let up = step(&mut app, &[pad(Release)]);
-    assert_eq!(edges(&up), [(KeyCode::Numpad4, Released)]);
+    // Bevy drops the shared logical key, so the held arrow re-asserts it.
+    assert_eq!(
+        edges(&up),
+        [(KeyCode::Numpad4, Released), (KeyCode::ArrowLeft, Pressed)]
+    );
+    assert!(up[1].repeat && logical_keys(&app).pressed(Key::ArrowLeft));
     assert!(physical(&app).pressed(KeyCode::ArrowLeft));
     step(&mut app, &[event(C::Left, M::empty(), Release)]);
     assert_empty(&app);
@@ -801,42 +768,15 @@ fn maps_characters_keypad_and_named_keys() {
 }
 
 #[test]
-fn emulate_capabilities_reflects_detected_and_deferred_events_do_not_mutate_early() {
-    let detected = Detected(Capability::ALL);
-    let copy: Detected = detected;
-    assert_eq!(
-        EmulationPolicy::Automatic.emulate_capabilities(&copy),
-        Capability::empty()
-    );
-
+fn deferred_events_do_not_update_detected_early() {
     let mut app = app();
     let down = step(&mut app, &[key('a', Press), key('a', Release)]);
     assert_eq!(edges(&down), [(KeyCode::KeyA, Pressed)]);
-    assert_eq!(app.world().resource::<Detected>().0, Capability::empty());
+    assert!(!app.world().resource::<Detected>().key_release);
     let up = step(&mut app, &[]);
     assert_eq!(edges(&up), [(KeyCode::KeyA, Released)]);
-    assert_eq!(
-        app.world().resource::<Detected>().0,
-        Capability::KEY_RELEASE
-    );
+    assert!(app.world().resource::<Detected>().key_release);
     assert_empty(&app);
-}
-
-#[test]
-fn legacy_policy_switch_retires_modifier_refreshed_on_switch_frame() {
-    let mut app = app();
-    step(
-        &mut app,
-        &[event(C::Modifier(RightControl), M::CONTROL, Press)],
-    );
-    app.insert_resource(EmulationPolicy::Manual(Capability::empty()));
-    let chord = step(&mut app, &[event(C::Char('a'), M::CONTROL, Press)]);
-    assert_eq!(edges(&chord), [(KeyCode::KeyA, Pressed)]);
-    assert!(physical(&app).all_pressed([KeyCode::ControlRight, KeyCode::KeyA]));
-    // Next idle frame retires the legacy timed modifier instead of stranding it.
-    let retired = step(&mut app, &[]);
-    assert_eq!(edges(&retired), [(KeyCode::ControlRight, Released)]);
-    assert!(!physical(&app).pressed(KeyCode::ControlRight));
 }
 
 #[test]
@@ -908,7 +848,6 @@ fn overlapping_media_play_and_pause_stay_distinct() {
 #[test]
 fn queued_chord_protects_held_native_modifier_from_expiry() {
     let mut app = app();
-    app.insert_resource(EmulationPolicy::Manual(Capability::ALL));
     step(
         &mut app,
         &[
@@ -925,6 +864,11 @@ fn queued_chord_protects_held_native_modifier_from_expiry() {
     let replay = step(&mut app, &[]);
     assert_eq!(edges(&replay), [(KeyCode::KeyX, Pressed)]);
     assert!(physical(&app).all_pressed([KeyCode::ControlRight, KeyCode::KeyX]));
-    step(&mut app, &[]);
+    // The timed modifier expires; the replayed key now waits for its reported release.
+    assert_eq!(
+        edges(&step(&mut app, &[])),
+        [(KeyCode::ControlRight, Released)]
+    );
+    step(&mut app, &[key('x', Release)]);
     assert_empty(&app);
 }
