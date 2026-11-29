@@ -1,6 +1,22 @@
 //! Forward terminal keyboard and mouse input into Bevy's input types and [`MouseCell`](crate::MouseCell).
-//! Enabled by default in [`RatatuiPlugins`](crate::RatatuiPlugins); in terminal-only builds,
-//! disable with `RatatuiPlugins.build().disable::<TranslationPlugin>()` if unwanted.
+//! Enabled by default in [`RatatuiPlugins`](crate::RatatuiPlugins). Disabling it also stops
+//! [`MouseCell`](crate::MouseCell) updates and focus reporting. When `windowed` is enabled
+//! anywhere in the build the group has no `TranslationPlugin`, and `disable` panics on an absent
+//! plugin, so check first:
+//!
+//! ```rust
+//! use bevy::prelude::*;
+//! use bevy_ratatui::{RatatuiPlugins, translation::TranslationPlugin};
+//!
+//! let group = RatatuiPlugins.build();
+//! let group = if group.contains::<TranslationPlugin>() {
+//!     group.disable::<TranslationPlugin>()
+//! } else {
+//!     group
+//! };
+//! App::new().add_plugins(group);
+//! ```
+//!
 //! In 0.14, both physical and logical [`ButtonInput`](bevy::input::ButtonInput) are ready in
 //! [`InputSet::Post`] and `Update` on the frame the terminal reports a press. Read
 //! [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) for individual transitions and repeats.
@@ -20,10 +36,14 @@
 //! received in one poll sets `just_pressed` but not `pressed`; count clicks from
 //! `MouseButtonInput`. Focus loss releases held buttons and clears the cell.
 //!
-//! Where the terminal leaves the button unknown, recovery is best effort: a drag of a button not
-//! known to be down presses it, plain motion releases every button, and a legacy release (which
-//! names no button and parses as `Up(Left)`) releases the single held button, or none when
-//! several are held. Wheel steps are one `MouseScrollUnit::Line` each.
+//! A release of a held button releases only that button, so a chord keeps the others. Where the
+//! terminal leaves the button unknown, recovery is best effort: a drag of a button not known to
+//! be down presses it, a press of a button believed down (its release was missed) releases it
+//! first so presses and releases stay paired, and plain motion releases every button. A legacy
+//! release names no button and parses as `Up(Left)`, which crossterm cannot tell from an SGR
+//! Left release: while Left is held it is taken at its word and releases Left only; with Left
+//! not held it releases the single held button, or none when several are held. Wheel steps are
+//! one `MouseScrollUnit::Line` each.
 //!
 //! Under [`ReleaseKey::Immediate`], legacy terminals report a held key only as OS autorepeat
 //! presses, so it toggles up and down between repeat ticks. Use a [`ReleaseKey::Duration`]

@@ -58,6 +58,8 @@ fn press(
     window: Entity,
     buttons: &mut MessageWriter<MouseButtonInput>,
 ) {
+    // A press of a button believed down means its release was missed: release it first.
+    release_mask(*held & bit, held, window, buttons);
     *held |= bit;
     buttons.write(MouseButtonInput {
         button,
@@ -101,9 +103,10 @@ pub(super) fn forward_mouse(
             MouseEventKind::Up(b) => {
                 let (bit, _) = button_bit(b);
                 // A release of a held button is taken at its word, so an SGR chord keeps its
-                // other buttons. Legacy X10/RXVT terminals report every release as `Up(Left)`:
-                // with Left not held, that releases the one held button, and is ignored when
-                // several are held, which then stay down until plain motion or focus loss.
+                // other buttons. Legacy X10/RXVT terminals report every release as `Up(Left)`,
+                // which is also taken at its word while Left is held. With Left not held, it
+                // releases the one held button, and is ignored when several are held, which
+                // then stay down until plain motion or focus loss.
                 let mask = if (*held & bit) != 0 {
                     bit
                 } else if b == CtMouseButton::Left && held.count_ones() == 1 {

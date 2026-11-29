@@ -165,16 +165,19 @@
 //! `AccumulatedMouseScroll`) and the [`MouseCell`] resource, so the same input systems compile
 //! for terminal and windowed builds. They share a vocabulary, not an input history:
 //!
-//! - **Messages are transitions.** `KeyboardInput` and `MouseButtonInput` carry each press and
-//!   release in order, so read them for anything counted or ordered. Order holds within one
-//!   message type, not between types.
+//! - **Messages are translated transitions.** `KeyboardInput` and `MouseButtonInput` carry them
+//!   in order, so read them for anything counted or ordered. Order holds within one message
+//!   type, not between types. Mouse transitions are forwarded in the update that reads them;
+//!   for keys, a terminal without release reporting has its releases emulated, and a tap's
+//!   release can be deferred to a later update. Terminal apps that need the raw report order
+//!   read `CrosstermMessage` or `KeyMessage`.
 //! - **Resources are snapshots.** `ButtonInput` is the state after this update's transitions and
 //!   [`MouseCell`] the pointer's last known cell. A click that starts and ends in one update
 //!   sets `just_pressed` and `just_released` but never `pressed`, and two such clicks set
 //!   `just_pressed` once.
-//! - **No message carries a cell.** Pairing a button message with [`MouseCell`] gives where the
-//!   pointer is now, not where the button went down. Terminal apps that need that read
-//!   `MouseMessage`.
+//! - **No Bevy button or wheel message carries a cell.** Pairing a button message with
+//!   [`MouseCell`] gives where the pointer is now, not where the button went down. Terminal apps
+//!   that need that read `MouseMessage`.
 //! - **Read input in `Update`.** Earlier, a `PreUpdate` system must be ordered after the
 //!   backend's own set: `InputSet::Post` in a terminal, `WindowedSystems` in a window.
 //!
@@ -186,9 +189,25 @@
 //!
 //! - `RatatuiPlugins` is a unit struct; its fields moved to `ContextPlugin`:
 //!   `RatatuiPlugins.set(ContextPlugin { enable_mouse_capture: true, ..default() })`.
+//! - Add `MinimalPlugins` or `DefaultPlugins` before `RatatuiPlugins`, as above; the other order
+//!   now panics on a duplicate plugin.
 //! - Terminal input forwarding is on by default. `enable_input_forwarding: false` becomes
-//!   `RatatuiPlugins.build().disable::<TranslationPlugin>()` in a terminal build. That removes
-//!   [`MouseCell`] and focus reporting too, but not polling, raw messages or Ctrl+C handling.
+//!   disabling `TranslationPlugin`. That removes [`MouseCell`] updates and focus reporting too,
+//!   but not polling, raw messages or Ctrl+C handling. When `windowed` is enabled anywhere in
+//!   the build the group has no `TranslationPlugin`, and `disable` panics on an absent plugin,
+//!   so check first:
+//!
+//!   ```rust,ignore
+//!   let group = RatatuiPlugins.build();
+//!   let group = if group.contains::<TranslationPlugin>() {
+//!       group.disable::<TranslationPlugin>()
+//!   } else {
+//!       group
+//!   };
+//!   ```
+//!
+//!   The `translation` module needs the `crossterm` feature; in a build without it, put the
+//!   snippet behind your own `cfg`.
 //! - The `keyboard` and `mouse` Cargo features are gone; remove them from your manifest.
 //! - `windowed::WindowedCursor` is now [`MouseCell`], at the crate root.
 //! - With both `crossterm` and `windowed` enabled the windowed backend feeds input; terminal
@@ -241,8 +260,9 @@ pub use ratatui_plugin::{ContextSystems, RatatuiPlugins};
 /// In a window it is sampled in `WindowedSystems`, from the pointer's current position against
 /// the last completed UI layout. It is `None` before layout has run, without a unique primary
 /// window, while the terminal view is hidden, transparent, not drawn or showing another image,
-/// when its camera is missing, inactive or not targeting the primary window, and outside the
-/// visible terminal. Occlusion by other UI nodes is not checked.
+/// when its camera is missing, inactive, not a 2D/3D UI camera or not targeting the primary
+/// window, and outside the visible terminal. Occlusion by other UI nodes is not checked, and
+/// the plugin-managed view is assumed to keep its default image box and orientation.
 ///
 /// In a terminal it is the cell of the last mouse report, which needs
 /// `ContextPlugin::enable_mouse_capture`, and `None` after a reported focus loss. A terminal

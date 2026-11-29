@@ -343,8 +343,9 @@ impl Ui {
     }
 }
 
-/// Quitting reads the key state. Actions read the key messages instead, so each press applies
-/// once, in the order the keys arrived; releases do nothing, and only navigation repeats.
+/// Quitting reads the key state. Actions read the key messages instead, so every press applies,
+/// in the order the keys arrived, and releases do nothing. Repeats apply too: a terminal without
+/// release reporting cannot tell a second tap from autorepeat, so holding a toggle key repeats.
 fn input(
     keys: Res<ButtonInput<KeyCode>>,
     mut key_messages: MessageReader<KeyboardInput>,
@@ -360,8 +361,8 @@ fn input(
             KeyCode::ArrowDown => Action::Next,
             KeyCode::ArrowLeft => Action::Left,
             KeyCode::ArrowRight => Action::Right,
-            KeyCode::KeyC if !key.repeat => Action::ToggleCursor,
-            KeyCode::KeyP if !key.repeat => Action::ToggleRedraw,
+            KeyCode::KeyC => Action::ToggleCursor,
+            KeyCode::KeyP => Action::ToggleRedraw,
             _ => continue,
         };
         ui.apply(action);
@@ -588,32 +589,38 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<Ui>()
             .add_systems(Update, input);
+        let mut send = |keys: &[(KeyCode, ButtonState, bool)]| {
+            for &(key_code, state, repeat) in keys {
+                app.world_mut().write_message(KeyboardInput {
+                    key_code,
+                    logical_key: Key::Dead(None),
+                    state,
+                    text: None,
+                    repeat,
+                    window: Entity::PLACEHOLDER,
+                });
+            }
+            app.update();
+            let ui = app.world().resource::<Ui>();
+            (ui.column, ui.cursor, ui.redraw_on_change)
+        };
+        let initial = Ui::default();
         // Left at column 0 does nothing, so the order of Left and Right shows.
-        for (key_code, state) in [
-            (KeyCode::ArrowLeft, ButtonState::Pressed),
-            (KeyCode::ArrowRight, ButtonState::Pressed),
-            (KeyCode::ArrowRight, ButtonState::Pressed),
-            (KeyCode::KeyC, ButtonState::Pressed),
-            (KeyCode::KeyC, ButtonState::Released),
-            (KeyCode::KeyP, ButtonState::Pressed),
-            (KeyCode::KeyP, ButtonState::Released),
-            (KeyCode::KeyP, ButtonState::Pressed),
-        ] {
-            app.world_mut().write_message(KeyboardInput {
-                key_code,
-                logical_key: Key::Dead(None),
-                state,
-                text: None,
-                repeat: false,
-                window: Entity::PLACEHOLDER,
-            });
-        }
-        app.update();
-
-        let (ui, initial) = (app.world().resource::<Ui>(), Ui::default());
-        assert_eq!(ui.column, 2);
-        assert_eq!(ui.cursor, !initial.cursor);
-        assert_eq!(ui.redraw_on_change, initial.redraw_on_change);
+        let first = send(&[
+            (KeyCode::ArrowLeft, ButtonState::Pressed, false),
+            (KeyCode::ArrowRight, ButtonState::Pressed, false),
+            (KeyCode::ArrowRight, ButtonState::Pressed, false),
+            (KeyCode::KeyC, ButtonState::Pressed, false),
+            (KeyCode::KeyC, ButtonState::Released, false),
+            (KeyCode::KeyP, ButtonState::Pressed, false),
+        ]);
+        assert_eq!(first, (2, !initial.cursor, !initial.redraw_on_change));
+        // Without release reporting a second tap arrives as a repeat, and still toggles.
+        let second = send(&[
+            (KeyCode::KeyP, ButtonState::Pressed, true),
+            (KeyCode::KeyC, ButtonState::Pressed, true),
+        ]);
+        assert_eq!(second, (2, initial.cursor, initial.redraw_on_change));
     }
 
     #[test]

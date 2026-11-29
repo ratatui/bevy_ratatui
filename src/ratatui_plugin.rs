@@ -22,13 +22,28 @@ use crate::RatatuiContext;
 /// [`ContextPlugin`] creates the context in `PreStartup`, in [`ContextSystems`], so after
 /// successful setup and `PreStartup`'s deferred flush it is ready for ordinary `Startup` systems
 /// (see [`ContextSystems`] for the full contract). A [`RatatuiContext`] inserted after adding the
-/// plugins and before [`ContextSystems`] is kept.
+/// plugins and before [`ContextSystems`] is kept. In a terminal build such a pre-inserted context
+/// still gets focus reporting from `TranslationPlugin` in `PostStartup` and is still removed on
+/// [`AppExit`].
 ///
 /// When the `windowed` feature is enabled anywhere in the build, this plugin group adds
 /// `WindowedPlugin` and [`ContextPlugin`]. Otherwise it adds `EventPlugin`, `TranslationPlugin`
 /// (forwarding terminal keyboard and mouse input into Bevy input and [`MouseCell`](crate::MouseCell)
-/// by default; in terminal-only builds, disable with `.disable::<TranslationPlugin>()` if
-/// unwanted), and [`ContextPlugin`].
+/// by default), and [`ContextPlugin`].
+///
+/// To turn forwarding off, disable `TranslationPlugin`. `disable` panics on a plugin the group
+/// does not have, which is the case in a `windowed` build, so check first:
+///
+/// ```rust,ignore
+/// let group = RatatuiPlugins.build();
+/// let group = if group.contains::<TranslationPlugin>() {
+///     group.disable::<TranslationPlugin>()
+/// } else {
+///     group
+/// };
+/// ```
+///
+/// That also stops [`MouseCell`](crate::MouseCell) updates and focus reporting.
 ///
 /// Add `RatatuiPlugins` after `MinimalPlugins` or `DefaultPlugins`: `TranslationPlugin` adds
 /// `TimePlugin` and `InputPlugin` only if they are absent when it is built, so adding either

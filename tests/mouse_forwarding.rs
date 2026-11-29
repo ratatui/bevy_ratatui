@@ -80,8 +80,8 @@ fn two_taps_and_motion_in_one_poll_are_four_ordered_transitions_with_no_replay()
         [
             (Down(CtBtn::Left), 4, 2),
             (Up(CtBtn::Left), 4, 2),
-            (Down(CtBtn::Right), 6, 3),
-            (Up(CtBtn::Right), 6, 3),
+            (Down(CtBtn::Left), 6, 3),
+            (Up(CtBtn::Left), 6, 3),
             (Moved, 9, 7),
         ],
     );
@@ -90,13 +90,13 @@ fn two_taps_and_motion_in_one_poll_are_four_ordered_transitions_with_no_replay()
         [
             (MouseButton::Left, PRESSED),
             (MouseButton::Left, RELEASED),
-            (MouseButton::Right, PRESSED),
-            (MouseButton::Right, RELEASED),
+            (MouseButton::Left, PRESSED),
+            (MouseButton::Left, RELEASED),
         ]
     );
-    // Both taps are over: the state is the terminal's latest, with an edge for each tap.
+    // Both taps are over: the state is the terminal's latest, and the two taps share one edge.
     let buttons = app.world().resource::<ButtonInput<MouseButton>>();
-    assert!(buttons.just_pressed(MouseButton::Left) && buttons.just_pressed(MouseButton::Right));
+    assert!(buttons.just_pressed(MouseButton::Left) && buttons.just_released(MouseButton::Left));
     assert_eq!(held(&app), []);
     assert_eq!(cell(&app), Some(Position::new(9, 7)));
 
@@ -140,7 +140,7 @@ fn drag_recovers_a_press_after_the_observed_release_and_plain_motion_ends_it() {
 
 #[test]
 fn a_release_ends_only_the_button_it_can_identify() {
-    use MouseEventKind::{Down, Moved, Up};
+    use MouseEventKind::{Down, Up};
 
     // An identified release leaves the rest of a chord down.
     let mut app = app();
@@ -168,20 +168,41 @@ fn a_release_ends_only_the_button_it_can_identify() {
         [(MouseButton::Right, RELEASED)]
     );
 
-    // With several candidates it ends none; plain motion reconciles them.
+    // With several candidates it ends none.
     poll(
         &mut app,
         [(Down(CtBtn::Right), 1, 1), (Down(CtBtn::Middle), 1, 1)],
     );
     assert_eq!(poll(&mut app, [(Up(CtBtn::Left), 1, 1)]), []);
     assert_eq!(held(&app), [MouseButton::Right, MouseButton::Middle]);
+}
+
+#[test]
+fn missed_releases_are_made_up_by_the_next_press_or_plain_motion() {
+    use MouseEventKind::{Down, Moved};
+
+    let mut app = app();
+    poll(
+        &mut app,
+        [(Down(CtBtn::Right), 1, 1), (Down(CtBtn::Middle), 1, 1)],
+    );
+    // A press of a button believed down releases it first, so presses and releases pair up.
     assert_eq!(
-        poll(&mut app, [(Moved, 2, 1)]),
+        poll(&mut app, [(Down(CtBtn::Right), 1, 1)]),
         [
             (MouseButton::Right, RELEASED),
-            (MouseButton::Middle, RELEASED)
+            (MouseButton::Right, PRESSED)
         ]
     );
+    assert_eq!(held(&app), [MouseButton::Right, MouseButton::Middle]);
+
+    // One plain motion releases each stale hold once; the wire gives those releases no order.
+    let seen = poll(&mut app, [(Moved, 2, 1)]);
+    assert_eq!(seen.len(), 2);
+    for button in [MouseButton::Right, MouseButton::Middle] {
+        assert!(seen.contains(&(button, RELEASED)), "{button:?}: {seen:?}");
+    }
+    assert_eq!(held(&app), []);
 }
 
 #[test]
@@ -190,6 +211,7 @@ fn focus_loss_releases_buttons_and_clears_the_cell_once() {
     poll(&mut app, [(MouseEventKind::Down(CtBtn::Middle), 5, 5)]);
     assert_eq!(cell(&app), Some(Position::new(5, 5)));
 
+    // Synthetic: a real poll ends at each focus change. Three in one update test draining.
     for focus in [FocusMessage::Lost, FocusMessage::Gained, FocusMessage::Lost] {
         app.world_mut().write_message(focus);
     }
@@ -207,7 +229,7 @@ fn focus_loss_releases_buttons_and_clears_the_cell_once() {
 }
 
 #[test]
-fn wheel_signs_match_winit_line_convention_and_cell_is_change_detected() {
+fn wheel_steps_accumulate_as_signed_lines_and_an_unchanged_cell_is_not_marked_changed() {
     let mut app = app();
     app.world_mut()
         .write_message(mouse_event(MouseEventKind::ScrollUp, 1, 1));

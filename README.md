@@ -11,11 +11,14 @@ input events, draw to the buffer, etcetera.
 
 ## getting started
 
-`cargo add bevy_ratatui ratatui`
+`cargo add bevy bevy_ratatui ratatui`
+
+This is the terminal recipe; a windowed build (the `windowed` feature) adds
+`DefaultPlugins` in place of `MinimalPlugins`.
 
 ```rust
 use bevy::prelude::*;
-use bevy::app::ScheduleRunnerPlugin;
+use bevy::app::{AppExit, ScheduleRunnerPlugin};
 use bevy_ratatui::{RatatuiContext, RatatuiPlugins};
 
 fn main() {
@@ -26,26 +29,18 @@ fn main() {
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(frame_time)),
             RatatuiPlugins,
         ))
-        .add_systems(Update, draw_system)
+        .add_systems(Update, (input_system, draw_system).chain())
         .run();
 }
 
 fn draw_system(mut context: ResMut<RatatuiContext>) -> Result {
     context.draw(|frame| {
-        let text = ratatui::text::Text::raw("hello world");
+        let text = ratatui::text::Text::raw("hello world\npress 'q' to quit");
         frame.render_widget(text, frame.area());
     })?;
 
     Ok(())
 }
-```
-
-Both backends feed standard Bevy input (`ButtonInput`, `KeyboardInput`,
-`MouseWheel`) and `MouseCell`:
-
-```rust
-use bevy::app::AppExit;
-use bevy::prelude::*;
 
 fn input_system(keys: Res<ButtonInput<KeyCode>>, mut exit: MessageWriter<AppExit>) {
     if keys.any_just_pressed([KeyCode::KeyQ, KeyCode::Escape]) {
@@ -54,24 +49,52 @@ fn input_system(keys: Res<ButtonInput<KeyCode>>, mut exit: MessageWriter<AppExit
 }
 ```
 
-Messages (`KeyboardInput`, `MouseButtonInput`) carry every press and release in
+Both backends feed standard Bevy input (`ButtonInput`, `KeyboardInput`,
+`MouseWheel`) and `MouseCell`, so `input_system` works in either. In a terminal,
+`MouseCell` and mouse input need mouse capture, which is off by default:
+`RatatuiPlugins.set(ContextPlugin { enable_mouse_capture: true, ..default() })`.
+
+Messages (`KeyboardInput`, `MouseButtonInput`) carry translated transitions in
 order; `ButtonInput` and `MouseCell` are snapshots of the state after them.
+Mouse transitions are forwarded in the update that reads them. For keys, a
+terminal without release reporting has its releases emulated, and a tap's
+release can be deferred to a later update. Terminal apps that need the raw
+report order read `CrosstermMessage` or `KeyMessage`.
 `MouseCell` is the pointer's last known cell, not the cell of a click: a fast
 click can be over before a system samples `pressed()`. Add `MinimalPlugins` or
 `DefaultPlugins` before `RatatuiPlugins`.
 
-Raw crossterm events (`KeyMessage`, `MouseMessage`, `PasteMessage`) also remain
-available in `bevy_ratatui::event` for terminal-only apps, with the position of
-every mouse report.
+Raw crossterm events (`CrosstermMessage`, `KeyMessage`, `MouseMessage`,
+`PasteMessage`) also remain available in `bevy_ratatui::event` for
+terminal-only apps, with the position of every mouse report.
 
 ### migrating to 0.14
 
-- `RatatuiPlugins` is a unit struct. Its flags moved to `ContextPlugin`:
+- `RatatuiPlugins` is a unit struct. Its flags moved to
+  `bevy_ratatui::context::ContextPlugin`:
   `RatatuiPlugins.set(ContextPlugin { enable_mouse_capture: true, ..default() })`.
+- Add `MinimalPlugins` or `DefaultPlugins` before `RatatuiPlugins`. Forwarding
+  adds `InputPlugin` and `TimePlugin` only if they are absent, so adding them
+  afterwards panics on a duplicate plugin.
 - Terminal input forwarding is on by default. Replace
-  `enable_input_forwarding: false` with
-  `RatatuiPlugins.build().disable::<TranslationPlugin>()`; raw messages and
-  Ctrl+C handling stay.
+  `enable_input_forwarding: false` by disabling
+  `bevy_ratatui::translation::TranslationPlugin`. That also stops `MouseCell`
+  updates and focus reporting; raw messages and Ctrl+C handling stay. When
+  `windowed` is enabled anywhere in the build the group has no
+  `TranslationPlugin`, and `disable` panics on an absent plugin, so check
+  first:
+
+  ```rust
+  let group = RatatuiPlugins.build();
+  let group = if group.contains::<TranslationPlugin>() {
+      group.disable::<TranslationPlugin>()
+  } else {
+      group
+  };
+  ```
+
+  The `translation` module needs the `crossterm` feature; in a build without
+  it, put the snippet behind your own `cfg`.
 - Remove the `keyboard` and `mouse` Cargo features, which no longer exist.
 - `windowed::WindowedCursor` is now `bevy_ratatui::MouseCell`.
 
