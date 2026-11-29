@@ -135,10 +135,11 @@ impl Plugin for ContextPlugin {
             Last.intern()
         };
         #[cfg(not(feature = "windowed"))]
-        app.add_systems(
-            cleanup,
-            (|mut commands: Commands| commands.remove_resource::<RatatuiContext>())
-                .run_if(on_message::<AppExit>),
-        );
+        app.insert_resource(crate::crossterm_context::event::ManagedTerminal)
+            .add_systems(
+                cleanup,
+                (|mut commands: Commands| commands.remove_resource::<RatatuiContext>())
+                    .run_if(on_message::<AppExit>),
+            );
     }
 }

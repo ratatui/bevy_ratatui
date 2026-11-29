@@ -75,6 +75,26 @@ mod scenario {
                 );
                 snapshot();
             }
+            "removed_startup" => {
+                use bevy_ratatui::{crossterm::event, event::KeyMessage};
+                use std::time::Duration;
+
+                let mut app = App::new();
+                app.add_plugins((MinimalPlugins, plugins(false, false)))
+                    .add_systems(Startup, |world: &mut World| {
+                        drop(
+                            world
+                                .remove_resource::<RatatuiContext>()
+                                .expect("managed context"),
+                        );
+                        world.insert_non_send((RatatuiContext::init().expect("replacement"),));
+                        eprint!("<SEND-KEYS>");
+                        assert!(event::poll(Duration::from_secs(5)).expect("driver input"));
+                    });
+                app.update();
+                assert!(app.world().resource::<Messages<KeyMessage>>().is_empty());
+                assert!(event::poll(Duration::ZERO).expect("pending input"));
+            }
             "restored_poll" => {
                 use bevy_ratatui::{crossterm::event, event::KeyMessage};
                 use std::time::Duration;

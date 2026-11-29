@@ -7,6 +7,9 @@ use ratatui::layout::Size;
 
 use super::context::CrosstermContext;
 
+#[derive(Resource)]
+pub(crate) struct ManagedTerminal;
+
 /// Reads terminal events in `PreUpdate` and sends each as a [`CrosstermMessage`] and as the
 /// message for its kind.
 pub struct EventPlugin {
@@ -34,13 +37,19 @@ impl Plugin for EventPlugin {
         configure_input_sets(app);
         app.add_systems(
             PreUpdate,
-            crossterm_event_system.in_set(InputSet::EmitCrossterm),
+            crossterm_event_system
+                .run_if(should_poll)
+                .in_set(InputSet::EmitCrossterm),
         );
 
         if self.control_c_interrupt {
             app.add_systems(PreUpdate, control_c_interrupt_system.in_set(InputSet::Post));
         }
     }
+}
+
+fn should_poll(managed: Option<Res<ManagedTerminal>>, ctx: Option<Res<CrosstermContext>>) -> bool {
+    managed.is_none() || ctx.is_some_and(|ctx| ctx.is_active())
 }
 
 fn configure_input_sets(app: &mut App) {
@@ -108,13 +117,7 @@ pub fn crossterm_event_system(
     mut focus: MessageWriter<FocusMessage>,
     mut paste: MessageWriter<PasteMessage>,
     mut resize: MessageWriter<ResizeMessage>,
-    (context, mut had_context): (Option<Res<CrosstermContext>>, Local<bool>),
 ) -> Result {
-    // Standalone EventPlugin can poll an externally managed terminal.
-    *had_context |= context.is_some();
-    if *had_context && !context.is_some_and(|context| context.is_active()) {
-        return Ok(());
-    }
     while event::poll(Duration::ZERO)? {
         let event = event::read()?;
         match event {
