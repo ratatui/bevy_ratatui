@@ -38,22 +38,16 @@ fn main() -> Result<()> {
             1. / 60.,
         ))),
         StatesPlugin,
-        RatatuiPlugins::default(),
+        RatatuiPlugins,
     ))
     .add_systems(Update, keyboard_input_system.before(update_counter_system));
 
     #[cfg(feature = "windowed")]
-    app.add_plugins((
-        DefaultPlugins,
-        RatatuiPlugins {
-            enable_input_forwarding: true,
-            ..default()
-        },
-    ))
-    .add_systems(
-        Update,
-        keyboard_input_system_windowed.before(update_counter_system),
-    );
+    app.add_plugins((DefaultPlugins, RatatuiPlugins))
+        .add_systems(
+            Update,
+            keyboard_input_system_windowed.before(update_counter_system),
+        );
 
     app.init_resource::<BackgroundColor>()
         .init_resource::<Counter>()

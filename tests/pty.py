@@ -121,7 +121,6 @@ def session(scenario, out, before, after, kitty, mouse, sessions):
 
 
 def scenario(name, kitty=False, mouse=False, sessions=1, **run_args):
-    mouse = mouse and bool(os.environ.get("PTY_MOUSE", "1"))
     out, rc, before, snaps, after = run(name, kitty, **run_args)
     if os.environ.get("PTY_VERBOSE"):
         print(f"--- {name} (exit {rc})\n{out!r}")
@@ -152,11 +151,10 @@ check("abort", rc == ABORTED and out.find(LEAVE) < out.find(b"<USER-HOOK>"), "ho
 out, rc, *_ = scenario("hook_after")
 check("hook_after", b"<LATE-HOOK>" in out and PANIC in out, "late hook not preserved")
 
-if os.environ.get("PTY_KEYBOARD", "1"):
-    out, rc, *_ = scenario("forwarding", kitty=True)
-    check("forwarding", rc == 0, f"unexpected exit {rc}: {out!r}")
-    out, rc, *_ = scenario("forwarding_panic", kitty=True)
-    check("forwarding_panic", rc in (101, ABORTED) and b"panic with focus reporting enabled" in out, "panic path")
+out, rc, *_ = scenario("forwarding", kitty=True)
+check("forwarding", rc == 0, f"unexpected exit {rc}: {out!r}")
+out, rc, *_ = scenario("forwarding_panic", kitty=True)
+check("forwarding_panic", rc in (101, ABORTED) and b"panic with focus reporting enabled" in out, "panic path")
 
 # A context that exists before `ContextSystems` is kept: no Kitty or mouse modes.
 for name in ("preexisting_insert", "preexisting_pre_startup"):
@@ -166,9 +164,8 @@ for name in ("preexisting_insert", "preexisting_pre_startup"):
 out, rc, *_ = scenario("startup_context", kitty=True, mouse=True)
 check("startup_context", rc == 0, f"unexpected exit {rc}: {out!r}")
 
-if os.environ.get("PTY_KEYBOARD", "1"):
-    out, rc, *_ = scenario("startup_kitty", kitty=True)
-    check("startup_kitty", rc == 0, f"unexpected exit {rc}: {out!r}")
+out, rc, *_ = scenario("startup_kitty", kitty=True)
+check("startup_kitty", rc == 0, f"unexpected exit {rc}: {out!r}")
 
 out, rc, before, snaps = scenario("suspend", sessions=2)
 check("suspend", rc == 0 and snaps == [before], f"terminal not released, or failed: {out!r}")

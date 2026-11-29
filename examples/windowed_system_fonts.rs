@@ -135,7 +135,7 @@ fn main() -> AppExit {
                 }),
                 ..default()
             }),
-            RatatuiPlugins::default(),
+            RatatuiPlugins,
         ))
         .init_resource::<DemoState>()
         .add_systems(Startup, configure_initial_font)

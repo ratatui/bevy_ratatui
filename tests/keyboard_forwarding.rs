@@ -1,4 +1,4 @@
-#![cfg(all(feature = "crossterm", feature = "keyboard"))]
+#![cfg(feature = "crossterm")]
 
 use std::time::Duration;
 

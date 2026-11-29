@@ -33,7 +33,7 @@ fn main() -> AppExit {
                 }),
                 ..default()
             }),
-            RatatuiPlugins::default(),
+            RatatuiPlugins,
         ))
         .init_resource::<Canvas>()
         .add_systems(Update, (paint, draw).chain())

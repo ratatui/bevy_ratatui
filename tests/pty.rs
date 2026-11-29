@@ -11,11 +11,6 @@ fn main() {
             let status = std::process::Command::new("python3")
                 .arg(script)
                 .arg(exe)
-                .env(
-                    "PTY_KEYBOARD",
-                    if cfg!(feature = "keyboard") { "1" } else { "" },
-                )
-                .env("PTY_MOUSE", if cfg!(feature = "mouse") { "1" } else { "" })
                 .status();
             assert!(status.expect("python3").success(), "pty scenarios failed");
         }
@@ -36,10 +31,14 @@ mod scenario {
     };
 
     use bevy::{
+        app::PluginGroupBuilder,
         ecs::schedule::{LogLevel, ScheduleBuildSettings},
         prelude::*,
     };
-    use bevy_ratatui::{ContextSystems, RatatuiContext, RatatuiPlugins};
+    use bevy_ratatui::{
+        ContextSystems, RatatuiContext, RatatuiPlugins, context::ContextPlugin,
+        translation::TranslationPlugin,
+    };
 
     fn report(phase: &str) {
         // Inherit stdin (the live slave), even when stdout is the rollback test's broken pipe.
@@ -177,7 +176,6 @@ mod scenario {
                              mut exit: MessageWriter<AppExit>|
                              -> Result {
                                 assert!(context.kitty_enabled());
-                                #[cfg(feature = "mouse")]
                                 assert!(context.mouse_enabled());
                                 draw(context)?;
                                 exit.write_default();
@@ -187,17 +185,13 @@ mod scenario {
                     )
                     .run();
             }
-            #[cfg(feature = "keyboard")]
             "startup_kitty" => {
                 use bevy_ratatui::translation::Detected;
 
                 let mut app = App::new();
                 app.add_plugins((
                     MinimalPlugins,
-                    RatatuiPlugins {
-                        enable_input_forwarding: true,
-                        ..plugins(false, false)
-                    },
+                    plugins(false, false).enable::<TranslationPlugin>(),
                 ));
                 strict_startup(&mut app, false);
                 app.add_systems(Startup, |context: Res<RatatuiContext>| {
@@ -208,7 +202,6 @@ mod scenario {
                 let context = app.world().resource::<RatatuiContext>();
                 assert!(context.focus_reporting_enabled());
             }
-            #[cfg(feature = "keyboard")]
             "forwarding" | "forwarding_panic" => forwarding(scenario == "forwarding_panic"),
             "suspend" => {
                 use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
@@ -255,32 +248,24 @@ mod scenario {
                 }
                 assert!(old.enable_kitty_protocol().expect("kitty"));
                 assert!(old.kitty_enabled());
-                #[cfg(feature = "mouse")]
-                {
-                    old.enable_mouse_capture().expect("mouse");
-                    assert!(old.mouse_enabled());
-                }
+                old.enable_mouse_capture().expect("mouse");
+                assert!(old.mouse_enabled());
                 old.draw(|frame| frame.render_widget("first", frame.area()))
                     .expect("drawn");
                 // Only a caught panic leaves a context whose session has already ended.
                 let _ = thread::spawn(|| panic!("caught panic")).join();
                 assert!(!old.kitty_enabled());
                 assert!(old.enable_focus_reporting().is_err());
-                #[cfg(feature = "mouse")]
                 assert!(!old.mouse_enabled());
                 let new = RatatuiContext::init().expect("resumed context");
                 assert!(new.enable_kitty_protocol().expect("kitty resumed"));
-                #[cfg(feature = "mouse")]
                 new.enable_mouse_capture().expect("mouse resumed");
                 // `TranslationPlugin` starts on a context that cannot report focus; the app then
                 // drops that stale context.
-                #[cfg(feature = "keyboard")]
                 App::new()
                     .insert_resource(old)
-                    .add_plugins(bevy_ratatui::translation::TranslationPlugin)
+                    .add_plugins(TranslationPlugin)
                     .update();
-                #[cfg(not(feature = "keyboard"))]
-                drop(old);
                 eprint!("<STALE-DROPPED>");
                 assert!(new.kitty_enabled());
             }
@@ -338,7 +323,6 @@ mod scenario {
         }
     }
 
-    #[cfg(feature = "keyboard")]
     fn forwarding(panic_after_input: bool) {
         use bevy::input::keyboard::Key;
         use bevy_ratatui::{crossterm::event, translation::Detected};
@@ -347,10 +331,7 @@ mod scenario {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
-            RatatuiPlugins {
-                enable_input_forwarding: true,
-                ..plugins(true, false)
-            },
+            plugins(true, false).enable::<TranslationPlugin>(),
         ));
         app.update();
         assert!(app.world().resource::<Detected>().key_release);
@@ -385,12 +366,11 @@ mod scenario {
         }
     }
 
-    fn plugins(kitty: bool, mouse: bool) -> RatatuiPlugins {
-        RatatuiPlugins {
+    fn plugins(kitty: bool, mouse: bool) -> PluginGroupBuilder {
+        RatatuiPlugins.set(ContextPlugin {
             enable_kitty_protocol: kitty,
             enable_mouse_capture: mouse,
-            ..default()
-        }
+        })
     }
 
     /// Strict ambiguity detection on `PreStartup` and `Startup`, with the given deferred flushing.

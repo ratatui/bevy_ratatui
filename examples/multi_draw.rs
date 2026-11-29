@@ -49,11 +49,11 @@ fn main() -> Result {
         MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f32(
             1. / 60.,
         ))),
-        RatatuiPlugins::default(),
+        RatatuiPlugins,
     ));
 
     #[cfg(feature = "windowed")]
-    app.add_plugins((DefaultPlugins, RatatuiPlugins::default()));
+    app.add_plugins((DefaultPlugins, RatatuiPlugins));
 
     app.add_plugins(multi_draw).run();
 

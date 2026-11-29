@@ -1,8 +1,8 @@
-//! Forwards terminal keys to Bevy's keyboard input when
-//! [`RatatuiPlugins::enable_input_forwarding`](crate::RatatuiPlugins::enable_input_forwarding) is
-//! set. Physical and logical [`ButtonInput`](bevy::input::ButtonInput) are ready in
-//! [`InputSet::Post`] and `Update` on the frame the terminal reports a press;
-//! [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) carries each transition and repeat.
+//! Forwards terminal keys to Bevy's keyboard input once [`TranslationPlugin`] is enabled:
+//! `RatatuiPlugins.build().enable::<TranslationPlugin>()`. Physical and logical
+//! [`ButtonInput`](bevy::input::ButtonInput) are ready in [`InputSet::Post`] and `Update` on the
+//! frame the terminal reports a press; [`KeyboardInput`](bevy::input::keyboard::KeyboardInput)
+//! carries each transition and repeat.
 //!
 //! A tap received in one poll normally spans two updates, so state-based readers see the key down;
 //! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases

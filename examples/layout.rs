@@ -34,7 +34,7 @@ fn main() -> Result<()> {
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(
                 std::time::Duration::from_secs_f32(1. / 60.),
             )),
-            RatatuiPlugins::default(),
+            RatatuiPlugins,
         ))
         .init_resource::<AppLayout>()
         .init_resource::<Areas>()

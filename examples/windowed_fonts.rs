@@ -118,7 +118,7 @@ fn main() -> AppExit {
                 }),
                 ..default()
             }),
-            RatatuiPlugins::default(),
+            RatatuiPlugins,
         ))
         .init_resource::<DemoState>()
         .insert_resource(showcase())

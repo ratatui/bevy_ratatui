@@ -2,7 +2,7 @@ use bevy::{
     app::{AppExit, ScheduleRunnerPlugin},
     prelude::*,
 };
-use bevy_ratatui::{RatatuiContext, RatatuiPlugins, event::KeyMessage};
+use bevy_ratatui::{RatatuiPlugins, context::CrosstermContext, event::KeyMessage};
 use ratatui::crossterm::event::KeyEventKind;
 use ratatui::text::Text;
 
@@ -13,7 +13,7 @@ fn main() -> Result<()> {
     App::new()
         .add_plugins((
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(wait_duration)),
-            RatatuiPlugins::default(),
+            RatatuiPlugins,
         ))
         .add_systems(Update, (keyboard_input_system, draw_scene_system).chain())
         .run();
@@ -25,7 +25,7 @@ fn main() -> Result<()> {
 struct LastKeypress(pub KeyMessage);
 
 fn draw_scene_system(
-    mut context: ResMut<RatatuiContext>,
+    mut context: ResMut<CrosstermContext>,
     last_keypress: Option<Res<LastKeypress>>,
 ) -> Result {
     let kitty_enabled = context.kitty_enabled();

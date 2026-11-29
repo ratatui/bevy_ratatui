@@ -21,7 +21,7 @@ fn app() -> App {
         MinimalPlugins,
         AssetPlugin::default(),
         TextPlugin,
-        RatatuiPlugins::default(),
+        RatatuiPlugins,
     ))
     .init_asset::<Image>();
     app.world_mut().spawn((
@@ -115,6 +115,22 @@ fn image(app: &mut App) -> Handle<Image> {
         .expect("the context has a texture")
         .image()
         .clone()
+}
+
+/// With both backends compiled, the terminal members are in the group but disabled, so naming
+/// them never panics.
+#[cfg(feature = "crossterm")]
+#[test]
+fn terminal_plugins_are_disabled_members_of_the_windowed_group() {
+    use bevy_ratatui::{event::EventPlugin, translation::TranslationPlugin};
+
+    let group = RatatuiPlugins
+        .build()
+        .disable::<TranslationPlugin>()
+        .set(EventPlugin::default());
+    assert!(group.enabled::<WindowedPlugin>());
+    assert!(group.contains::<EventPlugin>() && !group.enabled::<EventPlugin>());
+    assert!(group.contains::<TranslationPlugin>() && !group.enabled::<TranslationPlugin>());
 }
 
 #[test]

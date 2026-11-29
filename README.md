@@ -24,7 +24,7 @@ fn main() {
     App::new()
         .add_plugins((
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(frame_time)),
-            RatatuiPlugins::default(),
+            RatatuiPlugins,
         ))
         .add_systems(Update, draw_system)
         .run();
@@ -41,10 +41,10 @@ fn draw_system(mut context: ResMut<RatatuiContext>) -> Result {
 ```
 
 For input, read the crossterm messages in `bevy_ratatui::event` (see
-[hello_world](examples/hello_world.rs)), or set `enable_input_forwarding` on
-`RatatuiPlugins` to use Bevy's own input types (see
-[bevy_keys](examples/bevy_keys.rs)). The [API docs][Docs] cover drawing and
-schedules.
+[hello_world](examples/hello_world.rs)), or enable `TranslationPlugin`
+(`RatatuiPlugins.build().enable::<TranslationPlugin>()`) to use Bevy's own
+input types (see [bevy_keys](examples/bevy_keys.rs)). The [API docs][Docs]
+cover drawing and schedules.
 
 ## examples
 
@@ -64,6 +64,8 @@ schedules.
 
 ## features
 
+- `crossterm` (default): the terminal backend, with Bevy's keyboard and mouse
+  input types.
 - `windowed`: render in a window instead of the terminal, on the GPU via
   [bevy_terminal](https://github.com/gold-silver-copper/bevy_terminal). It
   enables the Bevy windowing, rendering, text and UI features it needs.

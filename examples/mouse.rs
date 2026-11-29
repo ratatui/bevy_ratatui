@@ -2,7 +2,11 @@ use bevy::{
     app::{AppExit, ScheduleRunnerPlugin},
     prelude::*,
 };
-use bevy_ratatui::{RatatuiContext, RatatuiPlugins, event::KeyMessage, event::MouseMessage};
+use bevy_ratatui::{
+    RatatuiContext, RatatuiPlugins,
+    context::ContextPlugin,
+    event::{KeyMessage, MouseMessage},
+};
 use rand::prelude::*;
 use ratatui::crossterm::event::MouseEventKind;
 
@@ -13,10 +17,10 @@ fn main() -> Result<()> {
     App::new()
         .add_plugins((
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(wait_duration)),
-            RatatuiPlugins {
+            RatatuiPlugins.set(ContextPlugin {
                 enable_mouse_capture: true,
                 ..default()
-            },
+            }),
         ))
         .add_systems(Update, keyboard_input_system)
         .add_systems(Update, mouse_input_system)

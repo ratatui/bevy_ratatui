@@ -102,7 +102,7 @@ pub struct PasteMessage(pub String);
 
 /// Reads pending crossterm events and sends them as Bevy messages. A batch ends after a focus
 /// change, so input on either side of it is handled on separate frames.
-pub fn crossterm_event_system(
+fn crossterm_event_system(
     mut messages: MessageWriter<CrosstermMessage>,
     mut keys: MessageWriter<KeyMessage>,
     mut mouse: MessageWriter<MouseMessage>,
