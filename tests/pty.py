@@ -108,6 +108,7 @@ def session(scenario, out, before, after, kitty, mouse, sessions):
     check(scenario, after, "termios not restored to exact baseline")
     check(scenario, out.count(ENTER) == out.count(LEAVE) == sessions, "not one leave per enter")
     check(scenario, out.count(teardown) == sessions, f"teardown not {teardown!r} x{sessions}")
+    check(scenario, out.count(SHOW) == sessions, f"{out.count(SHOW)} cursor shows for {sessions} sessions")
     check(scenario, out.count(PUSH) == out.count(POP) == (sessions if kitty else 0), "kitty mismatch")
     check(scenario, out.count(MOUSE_ON) == out.count(MOUSE_OFF) == (sessions if mouse else 0), "mouse mismatch")
     if sessions == 1:
@@ -116,12 +117,7 @@ def session(scenario, out, before, after, kitty, mouse, sessions):
         if PANIC in out:
             panic = out.index(PANIC)
             check(scenario, out.rfind(teardown) + len(teardown) <= panic, "teardown after panic")
-            # Ratatui's `Terminal::drop` may emit a harmless `SHOW` during unwind.
-            check(
-                scenario,
-                b"\x1b" not in out[panic:].replace(SHOW, b""),
-                f"unexpected escapes after panic: {out[panic:]!r}",
-            )
+            check(scenario, b"\x1b" not in out[panic:], f"escapes after panic: {out[panic:]!r}")
 
 
 def scenario(name, kitty=False, mouse=False, sessions=1, **run_args):
@@ -185,9 +181,12 @@ check("stale", b"caught panic" in out, "the intended panic did not happen")
 check("stale", rc == ABORTED or (rc == 0 and second < stale), f"stale marker missing: {out!r}")
 check(
     "stale",
-    rc == ABORTED or not any(off in out[second:stale] for off in (LEAVE, POP, MOUSE_OFF)),
-    "stale drop tore down new session",
+    rc == ABORTED or not any(off in out[second:stale] for off in (LEAVE, POP, MOUSE_OFF, SHOW)),
+    "stale drop wrote to the new session",
 )
+
+out, rc, *_ = scenario("stale_leak", sessions=8)
+check("stale_leak", rc in (0, ABORTED), f"stale drops leaked their buffers: {out!r}")
 
 read_fd, write_fd = os.pipe()
 os.close(read_fd)  # `EnterAlternateScreen` fails with EPIPE after raw mode is enabled

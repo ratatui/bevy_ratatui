@@ -25,9 +25,13 @@ fn main() {
 #[cfg(all(unix, feature = "crossterm", not(feature = "windowed")))]
 mod scenario {
     use std::{
+        alloc::{GlobalAlloc, Layout, System},
         io::{Write, stdin},
         panic, process,
-        sync::Barrier,
+        sync::{
+            Barrier,
+            atomic::{AtomicUsize, Ordering},
+        },
         thread,
     };
 
@@ -46,6 +50,27 @@ mod scenario {
             process::exit(1);
         }
     }
+
+    /// Bytes currently allocated, for the `stale_leak` scenario.
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+    struct Counting;
+
+    // SAFETY: defers to `System`, only counting the bytes of each layout.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            LIVE.fetch_add(layout.size(), Ordering::Relaxed);
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
 
     pub fn run(scenario: &str) {
         let previous = panic::take_hook();
@@ -258,6 +283,24 @@ mod scenario {
                 drop(old);
                 eprint!("<STALE-DROPPED>");
                 assert!(new.kitty_enabled());
+            }
+            "stale_leak" => {
+                // Every stale drop may leak the small `Terminal`, but never its cell buffers:
+                // six of them must cost less than one buffer.
+                let (mut before, mut buffer) = (0, 0);
+                for round in 0..8 {
+                    if round == 2 {
+                        before = LIVE.load(Ordering::Relaxed);
+                    }
+                    let mut old = RatatuiContext::init().expect("a context");
+                    old.draw(|frame| frame.render_widget("first", frame.area()))
+                        .expect("drawn");
+                    buffer = size_of_val(old.current_buffer_mut().content.as_slice());
+                    let _ = thread::spawn(|| panic!("caught panic")).join();
+                    drop(old);
+                }
+                let grown = LIVE.load(Ordering::Relaxed).saturating_sub(before);
+                assert!(buffer > 0 && grown < buffer, "leaked {grown} of {buffer}");
             }
             "rollback" => {
                 // Stdout is a closed pipe: init fails writing `EnterAlternateScreen`; failing the
