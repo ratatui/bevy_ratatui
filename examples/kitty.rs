@@ -15,8 +15,7 @@ fn main() -> Result<()> {
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(wait_duration)),
             RatatuiPlugins,
         ))
-        .add_systems(PreUpdate, keyboard_input_system)
-        .add_systems(Update, draw_scene_system)
+        .add_systems(Update, (keyboard_input_system, draw_scene_system).chain())
         .run();
 
     Ok(())

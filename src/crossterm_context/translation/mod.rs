@@ -1,6 +1,6 @@
 //! Forward terminal keyboard and mouse input into Bevy's input types and [`MouseCell`](crate::MouseCell).
-//! Enabled by default in [`RatatuiPlugins`](crate::RatatuiPlugins). Disabling it also stops
-//! [`MouseCell`](crate::MouseCell) updates and focus reporting. When `windowed` is enabled
+//! Enabled by default in [`RatatuiPlugins`](crate::RatatuiPlugins). Disabling it also removes
+//! [`MouseCell`](crate::MouseCell) and focus reporting. When `windowed` is enabled
 //! anywhere in the build the group has no `TranslationPlugin`, and `disable` panics on an absent
 //! plugin, so check first:
 //!
@@ -14,7 +14,7 @@
 //! } else {
 //!     group
 //! };
-//! App::new().add_plugins(group);
+//! App::new().add_plugins((MinimalPlugins, group));
 //! ```
 //!
 //! In 0.14, both physical and logical [`ButtonInput`](bevy::input::ButtonInput) are ready in

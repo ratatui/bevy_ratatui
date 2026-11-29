@@ -10,13 +10,16 @@ use crate::RatatuiContext;
 /// use bevy::prelude::*;
 /// use bevy_ratatui::{RatatuiPlugins, context::ContextPlugin};
 ///
-/// App::new().add_plugins(RatatuiPlugins);
+/// App::new().add_plugins((MinimalPlugins, RatatuiPlugins));
 ///
 /// // Configure terminal session modes with Bevy's standard `.set(..)` builder:
-/// App::new().add_plugins(RatatuiPlugins.set(ContextPlugin {
-///     enable_mouse_capture: true,
-///     ..default()
-/// }));
+/// App::new().add_plugins((
+///     MinimalPlugins,
+///     RatatuiPlugins.set(ContextPlugin {
+///         enable_mouse_capture: true,
+///         ..default()
+///     }),
+/// ));
 /// ```
 ///
 /// [`ContextPlugin`] creates the context in `PreStartup`, in [`ContextSystems`], so after
@@ -43,7 +46,7 @@ use crate::RatatuiContext;
 /// };
 /// ```
 ///
-/// That also stops [`MouseCell`](crate::MouseCell) updates and focus reporting.
+/// That also removes [`MouseCell`](crate::MouseCell) and focus reporting.
 ///
 /// Add `RatatuiPlugins` after `MinimalPlugins` or `DefaultPlugins`: `TranslationPlugin` adds
 /// `TimePlugin` and `InputPlugin` only if they are absent when it is built, so adding either

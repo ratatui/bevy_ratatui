@@ -61,8 +61,7 @@ terminal without release reporting has its releases emulated, and a tap's
 release can be deferred to a later update. Terminal apps that need the raw
 report order read `CrosstermMessage` or `KeyMessage`.
 `MouseCell` is the pointer's last known cell, not the cell of a click: a fast
-click can be over before a system samples `pressed()`. Add `MinimalPlugins` or
-`DefaultPlugins` before `RatatuiPlugins`.
+click can be over before a system samples `pressed()`.
 
 Raw crossterm events (`CrosstermMessage`, `KeyMessage`, `MouseMessage`,
 `PasteMessage`) also remain available in `bevy_ratatui::event` for
@@ -78,13 +77,16 @@ terminal-only apps, with the position of every mouse report.
   afterwards panics on a duplicate plugin.
 - Terminal input forwarding is on by default. Replace
   `enable_input_forwarding: false` by disabling
-  `bevy_ratatui::translation::TranslationPlugin`. That also stops `MouseCell`
-  updates and focus reporting; raw messages and Ctrl+C handling stay. When
+  `bevy_ratatui::translation::TranslationPlugin`. That also removes `MouseCell`
+  and focus reporting; raw messages and Ctrl+C handling stay. When
   `windowed` is enabled anywhere in the build the group has no
   `TranslationPlugin`, and `disable` panics on an absent plugin, so check
   first:
 
   ```rust
+  use bevy::prelude::*;
+  use bevy_ratatui::{RatatuiPlugins, translation::TranslationPlugin};
+
   let group = RatatuiPlugins.build();
   let group = if group.contains::<TranslationPlugin>() {
       group.disable::<TranslationPlugin>()

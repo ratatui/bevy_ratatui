@@ -189,10 +189,10 @@
 //!
 //! - `RatatuiPlugins` is a unit struct; its fields moved to `ContextPlugin`:
 //!   `RatatuiPlugins.set(ContextPlugin { enable_mouse_capture: true, ..default() })`.
-//! - Add `MinimalPlugins` or `DefaultPlugins` before `RatatuiPlugins`, as above; the other order
-//!   now panics on a duplicate plugin.
+//! - Add `MinimalPlugins` or `DefaultPlugins` before `RatatuiPlugins`, as above; in a terminal
+//!   build the other order now panics on a duplicate plugin.
 //! - Terminal input forwarding is on by default. `enable_input_forwarding: false` becomes
-//!   disabling `TranslationPlugin`. That removes [`MouseCell`] updates and focus reporting too,
+//!   disabling `TranslationPlugin`. That removes [`MouseCell`] and focus reporting too,
 //!   but not polling, raw messages or Ctrl+C handling. When `windowed` is enabled anywhere in
 //!   the build the group has no `TranslationPlugin`, and `disable` panics on an absent plugin,
 //!   so check first:
