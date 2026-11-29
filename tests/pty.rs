@@ -211,10 +211,8 @@ mod scenario {
                 drop(new);
             }
             "rollback" => {
-                // With the PTY as controlling terminal and stdout a closed pipe,
-                // both attempts must get past sizing and raw mode and fail writing
-                // `EnterAlternateScreen` with `BrokenPipe`. The second attempt also
-                // proves `ACTIVE` did not latch.
+                // Stdout is a closed pipe: init fails writing `EnterAlternateScreen`; failing the
+                // same way a second time proves `ACTIVE` did not latch.
                 for _ in 0..2 {
                     let err = RatatuiContext::init().expect_err("broken stdout must fail");
                     let kind = err
@@ -274,9 +272,8 @@ mod scenario {
         assert!(context.focus_reporting_enabled());
         context.enable_focus_reporting().expect("already enabled");
 
-        // The driver writes a, focus lost, b, focus gained, c, which may arrive in
-        // several reads. Each focus change ends a poll batch, so phases never merge
-        // into one update, though a phase split across reads may take several.
+        // The driver writes a, focus lost, b, focus gained, c. Each focus change ends a poll
+        // batch, so phases never merge into one update.
         eprint!("<SEND-KEYS>");
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut phase = |what: &str, done: fn(&ButtonInput<KeyCode>, &ButtonInput<Key>) -> bool| {
@@ -310,8 +307,7 @@ mod scenario {
         }
     }
 
-    /// Enforces strict ambiguity detection on `PreStartup` and `Startup`, and configures
-    /// automatic deferred command flushing.
+    /// Strict ambiguity detection on `PreStartup` and `Startup`, with the given deferred flushing.
     fn strict_startup(app: &mut App, auto_insert_apply_deferred: bool) {
         let settings = ScheduleBuildSettings {
             auto_insert_apply_deferred,

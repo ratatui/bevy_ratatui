@@ -1,23 +1,5 @@
-//! Terminal layout and rendering.
-//!
-//! [`crate::playfield`] owns terminal-size policy. This module performs the other half of the
-//! `bevy_ratatui` integration: [`draw_terminal`] projects [`Game`] into Ratatui cells.
-//!
-//! [`draw_terminal`] borrows [`RatatuiContext`], calls `draw`, and renders directly into the
-//! frame buffer. The module is otherwise a projection layer: it reads [`Game`] and writes terminal
-//! cells, but it does not mutate game rules. [`crate::game_loop::sync_playfield`] updates the
-//! shared playfield before drawing so the rule layer already knows the active board.
-//! This separation keeps Ratatui's immediate-mode rendering from becoming an implicit second update
-//! loop.
-//!
-//! The playfield uses [`crate::terminal_cells`] to render each logical [`Point`] as two
-//! side-by-side terminal cells. That keeps the arena readable while compensating for terminal
-//! cells that are usually taller than they are wide.
-//!
-//! Smooth movement is a rendering concern, not a rule concern. The head and tail are drawn between
-//! logical movement ticks, using partial terminal-cell block glyphs. The middle of the body is
-//! rendered on stable board cells so turns keep a consistent corner shape instead of flickering as
-//! adjacent body segments round through different sub-cell positions.
+//! Layout and drawing: [`draw_terminal`] projects [`Game`] into Ratatui cells and changes no
+//! game state.
 
 use bevy::prelude::*;
 use bevy_ratatui::RatatuiContext;
@@ -40,15 +22,9 @@ use crate::{
     },
 };
 
-/// Border color separating collision bounds from the checker background.
 const WALL_COLOR: Color = Color::Rgb(66, 120, 91);
 
-/// Draws the current [`Game`] resource through [`RatatuiContext`].
-///
-/// Returning Bevy's `Result` allows terminal draw failures to propagate through the system runner.
-/// The closure receives the current Ratatui frame and writes widgets into its buffer; because this
-/// system runs in `PostUpdate`, it observes all chained game-loop changes from the same app frame.
-/// [`Playfield`] supplies the same availability decision that gated simulation during update.
+/// Draws the game. It runs in `PostUpdate`, so it sees this frame's updates.
 pub fn draw_terminal(
     mut context: ResMut<RatatuiContext>,
     game: Res<Game>,
@@ -71,7 +47,6 @@ pub fn draw_terminal(
     Ok(())
 }
 
-/// Projects one complete game frame using the board availability synchronized during `Update`.
 fn render_game(
     game: &Game,
     movement_progress: f32,
@@ -107,7 +82,6 @@ fn render_game(
     }
 }
 
-/// Paints the bordered playfield before layering food and snake cells over its background.
 fn render_board(game: &Game, movement_progress: f32, area: Rect, buf: &mut Buffer) {
     Block::default()
         .title(" Snake ")
@@ -121,8 +95,7 @@ fn render_board(game: &Game, movement_progress: f32, area: Rect, buf: &mut Buffe
         vertical: 1,
     });
 
-    // Each logical game cell renders as two terminal columns. This keeps the board readable on
-    // ordinary terminals while avoiding the tall-cell feel of a single-column grid.
+    // Each logical cell is two terminal columns wide.
     let game_board = game.board();
     for y in 0..game_board.height() {
         for x in 0..game_board.width() {

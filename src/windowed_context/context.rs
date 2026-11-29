@@ -4,19 +4,12 @@ use bevy::prelude::*;
 use bevy_terminal_ratatui::RatatuiBackend;
 use ratatui::Terminal;
 
-/// Ratatui context that draws into a cell grid which
-/// [`WindowedPlugin`](crate::windowed::WindowedPlugin) renders to a texture and displays in a
-/// window, instead of drawing to a terminal buffer.
+/// The context of the windowed backend: a Ratatui [`Terminal`] whose grid
+/// [`WindowedPlugin`](crate::windowed::WindowedPlugin) shows in a window. See
+/// [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
 ///
-/// It dereferences to the Ratatui [`Terminal`]. Call [`draw`](Terminal::draw) on it once per
-/// frame, from one system in `Update` (or in `PostUpdate` before
-/// [`TerminalSystems::Sync`](crate::windowed::TerminalSystems::Sync)): a second `draw` in the
-/// same frame starts from a cleared buffer and erases what the first one drew. To let several
-/// systems draw parts of one frame, see [Drawing a frame](crate#drawing-a-frame).
-///
-/// The grid follows the window, and keeps showing the last frame until the next draw. Resizing
-/// Ratatui's own buffers ([`autoresize`](Terminal::autoresize), which `draw` calls) clears the
-/// grid, so call it only on a frame that goes on to draw.
+/// The grid keeps showing the last frame until the next draw. [`autoresize`](Terminal::autoresize),
+/// which `draw` calls, clears it, so call it only on a frame that goes on to draw.
 #[derive(Resource, Deref, DerefMut)]
 pub struct WindowedContext(Terminal<RatatuiBackend>);
 
@@ -28,7 +21,8 @@ impl std::fmt::Debug for WindowedContext {
 }
 
 impl WindowedContext {
-    /// Create a terminal backed by the windowed renderer.
+    /// Create a terminal backed by the windowed renderer. The grid starts at 80×24, then
+    /// [`WindowedPlugin`](crate::windowed::WindowedPlugin) fits it to the primary window.
     pub fn init() -> Result<Self> {
         Ok(Self(Terminal::new(RatatuiBackend::new(80, 24))?))
     }

@@ -1,8 +1,5 @@
-//! This app demonstrates:
-//!
-//! - Using ScheduleRunnerPlugin to run the bevy app loop without a window.
-//! - Using the RatatuiContext resource to draw widgets to the terminal.
-//! - Using Events to read input and communicate between systems.
+//! A counter drawn with the `RatatuiContext`, with messages and states, in a terminal or (with
+//! the `windowed` feature) a window.
 //!
 //! Keys:
 //! - Left & Right: modify the counter
@@ -168,7 +165,6 @@ fn update_counter_system(
             CounterMessage::Increment => counter.increment(),
             CounterMessage::Decrement => counter.decrement(),
         }
-        // demonstrates changing something in the app state based on the counter value
         if counter.0 < 0 {
             app_state.set(AppState::Negative);
         } else {
@@ -213,10 +209,8 @@ fn start_background_color_timer(
     bg_color: Res<BackgroundColor>,
     existing_timers: Query<Entity, With<ColorChangeTimer>>,
 ) {
-    // Replace the fade that is still in flight rather than stacking a second one onto it.
-    // `background_color_system` takes a `Single`, which matches only when exactly one timer
-    // exists, so a second one stops it running. It is also the only system that despawns
-    // finished timers, so once it stops the color stays frozen for the rest of the session.
+    // Replace a fade still in flight: `background_color_system` takes a `Single`, so a second
+    // timer would stop it running and freeze the color.
     for entity in &existing_timers {
         commands.entity(entity).despawn();
     }
@@ -241,8 +235,7 @@ impl WidgetRef for &BackgroundColor {
     }
 }
 
-/// Change the background color over time when the app state changes from negative to positive
-/// or vice versa.
+/// Fades the background color after the app state changes.
 fn background_color_system(
     time: Res<Time>,
     query: Single<(Entity, &mut ColorChangeTimer)>,
@@ -263,10 +256,7 @@ fn background_color_system(
     }
 }
 
-/// Interpolate between two colors based on the fraction
-///
-/// This is just a simple linear interpolation between the two colors (a real implementation would
-/// use a color space that is perceptually uniform).
+/// Linear interpolation between two RGB colors.
 fn interpolate(start: Color, end: Color, fraction: f32) -> Option<Color> {
     let Color::Rgb(start_red, start_green, start_blue) = start else {
         return None;
@@ -289,8 +279,7 @@ mod tests {
 
     use super::*;
 
-    /// Builds the counter/state/background-color half of the demo, without the systems that
-    /// need a terminal.
+    /// The demo without the systems that need a terminal.
     fn test_app() -> App {
         let mut app = App::new();
         app.add_plugins(StatesPlugin)
@@ -339,10 +328,6 @@ mod tests {
         assert_eq!(background(&app), POSITIVE);
     }
 
-    /// Regression test: flipping the sign before the previous fade finished used to leave two
-    /// `ColorChangeTimer` entities alive. `background_color_system` takes a `Single`, which
-    /// matches only when exactly one exists, so it stopped running — and because it is also the
-    /// only system that despawns finished timers, the color stayed frozen forever.
     #[test]
     fn flipping_sign_mid_fade_still_reaches_the_new_color() {
         let mut app = test_app();

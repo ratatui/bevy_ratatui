@@ -1,17 +1,10 @@
-//! This example demonstrates:
+//! Ratatui layouts in the ECS:
 //!
-//! - Building Ratatui `Layout`s once and keeping them in a resource. A `Layout` owns its
-//!   constraints and is `Send + Sync`, so it lives happily in the ECS. The `Rc<[Rect]>` that
-//!   `Layout::split` returns is neither, which is the usual stumbling block when trying to build a
-//!   layout in a startup system and use it later.
-//! - Using `Layout::areas` rather than `Layout::split`: it returns a plain `[Rect; N]` that can be
-//!   destructured into named regions, with no reference counting or lifetimes to work around.
-//! - Splitting the frame inside a single draw system, then handing each region to a helper
-//!   function or to a widget that reads its data from the ECS. Ratatui is double buffered, so one
-//!   frame is drawn by one `draw` call; systems contribute the data for that call rather than each
-//!   drawing a frame of their own.
-//! - Storing the computed areas in a resource so systems that do not draw (input handling, mouse
-//!   hit testing, ...) can use them too. `Rect` is `Copy + Send + Sync`.
+//! - `Layout`s are built once and kept in a resource: a `Layout` is `Send + Sync`, while the
+//!   `Rc<[Rect]>` that `Layout::split` returns is not.
+//! - `Layout::areas` returns a plain `[Rect; N]` to destructure into named regions.
+//! - One draw system splits the frame and hands each region to a helper or a widget.
+//! - The computed areas are stored in a resource for systems that do not draw.
 //!
 //! Keys:
 //! - Up & Down: change the selected body
@@ -54,16 +47,13 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// The layouts used to split the frame, built once and reused every frame.
-///
-/// Splitting is cached by Ratatui, so calling `areas` on these each frame is cheap.
+/// The layouts used to split the frame, built once. Ratatui caches the split.
 #[derive(Resource)]
 struct AppLayout {
     /// Header, everything else, footer.
     outer: Layout,
-    /// A fixed width sidebar beside a column that takes the remaining width.
     columns: Layout,
-    /// Layouts nest by splitting one of the areas that a previous split produced.
+    /// Splits the area beside the sidebar: layouts nest.
     column: Layout,
 }
 
@@ -81,10 +71,7 @@ impl Default for AppLayout {
     }
 }
 
-/// The regions produced by the most recent draw.
-///
-/// `Layout::split` hands back an `Rc<[Rect]>` that cannot be stored in a resource, but the `Rect`s
-/// themselves are `Copy + Send + Sync`, so the areas can be saved for other systems to read.
+/// The regions produced by the most recent draw, saved for other systems to read.
 #[derive(Resource, Default)]
 struct Areas {
     header: Rect,
@@ -94,7 +81,7 @@ struct Areas {
     footer: Rect,
 }
 
-/// Which entry of the sidebar list is selected, and how far the list is scrolled.
+/// The selected sidebar entry and the list's scroll offset.
 #[derive(Resource, Default, Deref, DerefMut)]
 struct Selection(ListState);
 
@@ -110,7 +97,6 @@ impl Selection {
     }
 }
 
-/// The panes are filled from the ECS, so the bodies listed in the sidebar are entities.
 #[derive(Component)]
 struct Body {
     name: &'static str,
@@ -196,9 +182,7 @@ fn input_system(
 ) {
     let count = bodies.iter().count();
 
-    // Paging needs to know how tall the list is, which is exactly the kind of question a system
-    // that never touches the frame can answer with the saved areas. The list is drawn inside a
-    // bordered block, so the top and bottom rows are not available for entries.
+    // The saved areas give the list's height; its border takes two rows.
     let page = areas.list.height.saturating_sub(2).max(1) as isize;
 
     for message in messages.read() {
@@ -220,8 +204,7 @@ fn input_system(
     }
 }
 
-/// The one system that draws. Every region is filled from here, either by a helper function or by
-/// a widget, instead of each pane being drawn by a system of its own.
+/// The one system that draws.
 fn draw_system(
     mut context: ResMut<RatatuiContext>,
     layout: Res<AppLayout>,
@@ -234,8 +217,6 @@ fn draw_system(
     bodies.sort_by(|a, b| a.distance_au.total_cmp(&b.distance_au));
 
     context.draw(|frame| {
-        // `areas` returns a fixed size array, so each region can be given a name by destructuring
-        // it. Splitting a region again just means calling `areas` on the `Rect` it produced.
         let [header, main, footer] = layout.outer.areas(frame.area());
         let [list, column] = layout.columns.areas(main);
         let [detail, regions] = layout.column.areas(column);
@@ -252,8 +233,7 @@ fn draw_system(
         render_header(frame, header);
         render_list(frame, list, &bodies, &mut selection);
 
-        // Widgets can be implemented directly on components, which keeps the draw system down to
-        // deciding what goes where.
+        // `Body` is a component that implements `Widget`.
         if let Some(body) = selection.selected().and_then(|index| bodies.get(index)) {
             frame.render_widget(*body, detail);
         }
@@ -276,7 +256,6 @@ fn render_list(frame: &mut Frame, area: Rect, bodies: &[&Body], selection: &mut 
         .highlight_style(Style::new().add_modifier(Modifier::REVERSED))
         .highlight_symbol("> ");
 
-    // The list scrolls itself to keep the selection visible, using the area it is given.
     frame.render_stateful_widget(list, area, selection);
 }
 
@@ -299,7 +278,7 @@ impl Widget for &Body {
     }
 }
 
-/// Prints the regions the layouts produced, so the effect of resizing the terminal is visible.
+/// Prints the regions the layouts produced.
 fn render_regions(frame: &mut Frame, area: Rect, areas: &Areas) {
     let regions = [
         ("header", areas.header),
@@ -328,7 +307,7 @@ fn render_regions(frame: &mut Frame, area: Rect, areas: &Areas) {
     );
 }
 
-/// Two widgets sharing one area: nothing says a region has to hold a single widget.
+/// Two widgets sharing one area.
 fn render_footer(frame: &mut Frame, area: Rect, count: usize) {
     frame.render_widget(Line::raw("up/down select  pgup/pgdn page  q quit"), area);
     frame.render_widget(Line::raw(format!("{count} bodies")).right_aligned(), area);

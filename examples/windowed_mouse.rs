@@ -1,7 +1,5 @@
-//! Mouse input in the windowed backend: `WindowedCursor` is the terminal cell under the mouse.
-//!
-//! Windowed mode has no mouse messages of its own. Read `WindowedCursor` together with Bevy's
-//! `ButtonInput<MouseButton>` to know which cell a click is over.
+//! Mouse input in the windowed backend: `WindowedCursor` is the terminal cell under the mouse,
+//! read together with Bevy's `ButtonInput<MouseButton>`.
 //!
 //! Run with:
 //! ```sh
@@ -22,7 +20,6 @@ use ratatui::{
     widgets::Block,
 };
 
-/// The cells painted so far.
 #[derive(Resource, Default)]
 struct Canvas(HashSet<Position>);
 

@@ -12,67 +12,33 @@ use ratatui::layout::Position;
 
 use crate::RatatuiContext;
 
-/// A plugin that, rather than drawing to a terminal buffer, renders the ratatui buffer to a 2D
-/// texture with `bevy_terminal`, and displays the result in a window. The grid is resized to fill
-/// the primary window and rasterized at its scale factor.
+/// Renders the [`RatatuiContext`] to a texture with `bevy_terminal` and shows it in the primary
+/// window. The grid follows the window's size and `TerminalRenderConfig::raster.scale` its scale
+/// factor and [`UiScale`]; both are overwritten every frame.
 ///
-/// By default, the terminal uses Bevy's built-in monospace font (`Handle::<Font>::default()`,
-/// covering ASCII, with `bevy_terminal` rendering box-drawing, block, shade, and braille symbols
-/// procedurally and requiring no system font discovery). That font has one face, and Bevy does
-/// not synthesize weight or slant, so bold and italic text look like regular text until the
-/// configuration names bold and italic faces (see the `windowed_fonts` example). Applications can
-/// supply embedded or dynamically loaded font assets on `TerminalRenderConfig` in `Startup` (or
-/// any time after), and swap them in any `Update` system while running.
+/// Add it before the context is inserted, as [`RatatuiPlugins`](crate::RatatuiPlugins) does: a
+/// context that exists first is never drawn. Draw in `Update`, or in `PostUpdate` before
+/// [`TerminalSystems::Sync`], which reads the grid; a draw in `Last` shows one frame late.
 ///
-/// The plugin owns two things an application would otherwise set: the grid's size, which follows
-/// the window, and `TerminalRenderConfig::raster.scale`, which follows the window's scale factor
-/// and [`UiScale`] and is overwritten every frame.
+/// The default font is Bevy's built-in monospace font, which has one face: bold and italic look
+/// regular until `TerminalRenderConfig` names faces for them (see the `windowed_fonts` example).
 ///
-/// Add the plugin before the [`RatatuiContext`] resource is inserted, as
-/// [`RatatuiPlugins`](crate::RatatuiPlugins) does: a context that exists first is never drawn.
-/// To supply a pre-created context, insert it after adding the plugins — with
-/// `App::insert_resource`, or in `PreStartup` ordered before
-/// [`ContextSystems`](crate::ContextSystems) (see [`ContextSystems`](crate::ContextSystems) for
-/// deferred command flushing requirements).
-///
-/// Camera selection runs once on the first `PreUpdate`: if Bevy UI's default camera is already
-/// an active [`Camera2d`] or [`Camera3d`] on the primary window, the view is left to it (so later
-/// changes to [`IsDefaultUiCamera`] can still redirect the view); otherwise the view is bound
-/// once via [`UiTargetCamera`] to another active primary-window 2D/3D camera or to a [`Camera2d`]
-/// spawned for it.
-///
-/// `bevy_terminal` reads the grid in `PostUpdate` ([`TerminalSystems::Sync`]), so draw in
-/// `Update` (or in `PostUpdate` ordered `.before(TerminalSystems::Sync)`). Drawing in `Last`
-/// shows one frame late.
-///
-/// For mouse input, [`WindowedCursor`] is the cell under the cursor.
+/// On the first `PreUpdate` the view is left to Bevy UI's default camera if that is an active
+/// [`Camera2d`] or [`Camera3d`] on the primary window; otherwise it is bound with
+/// [`UiTargetCamera`] to another such camera, or to a [`Camera2d`] spawned for it.
 pub struct WindowedPlugin;
 
-/// System set for [`WindowedPlugin`]'s per-frame `PreUpdate` systems (window scaling, grid
-/// fitting, and [`WindowedCursor`] tracking; one-shot view/camera setup runs outside the set).
-///
-/// Ordered after Bevy's [`InputSystems`](bevy::input::InputSystems) and before
-/// [`UiSystems::Focus`](bevy::ui::UiSystems::Focus) in `PreUpdate`, so a `PreUpdate` system
-/// ordered `.after(WindowedSystems)` observes both fresh Bevy mouse/keyboard input and this
-/// frame's [`WindowedCursor`] (and resized [`RatatuiContext`]).
+/// [`WindowedPlugin`]'s per-frame `PreUpdate` systems, after Bevy's
+/// [`InputSystems`](bevy::input::InputSystems) and before
+/// [`UiSystems::Focus`](bevy::ui::UiSystems::Focus). A `PreUpdate` system `.after(WindowedSystems)`
+/// sees this frame's input, [`WindowedCursor`] and resized [`RatatuiContext`].
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WindowedSystems;
 
-/// The terminal cell under the mouse cursor, updated in `PreUpdate` in [`WindowedSystems`]
-/// (after Bevy's [`InputSystems`](bevy::input::InputSystems)) from the current pointer position
-/// against the last completed UI layout and measured grid.
-///
-/// It is `None` before UI layout has run, while there is no unique primary window, while the
-/// terminal view is hidden, transparent, not drawn, or showing another image, when its camera is
-/// missing, inactive, not a 2D/3D UI camera, or not targeting the primary window, or while the
-/// cursor is outside the visible terminal. It does not check occlusion by other UI nodes and
-/// assumes the plugin-managed view keeps its default image box and orientation.
-///
-/// Order `PreUpdate` consumers `.after(WindowedSystems)` to observe both fresh Bevy input and
-/// this frame's cursor position.
-///
-/// Windowed mode has no mouse messages of its own. Read this with Bevy's
-/// `ButtonInput<MouseButton>` and `MouseWheel` to know which cell a click or a scroll is over.
+/// The terminal cell under the mouse cursor, or `None` when it is over no visible cell. Updated
+/// in [`WindowedSystems`] from the last completed UI layout, assuming the view keeps its default
+/// image box and orientation; occlusion by other UI nodes is not checked. Windowed mode emits no
+/// mouse messages of its own: read this with Bevy's `ButtonInput<MouseButton>` and `MouseWheel`.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowedCursor(pub Option<Position>);
 
@@ -101,7 +67,6 @@ impl Plugin for WindowedPlugin {
     }
 }
 
-/// The grid `bevy_terminal` renders is the one the context's backend draws into.
 impl TerminalSource for RatatuiContext {
     fn grid(&self) -> &TerminalGrid {
         self.backend().grid()
@@ -121,14 +86,7 @@ struct TerminalView;
 /// Bevy UI renders only to `Camera2d` and `Camera3d` cameras.
 type UiCameraFilter = Or<(With<Camera2d>, With<Camera3d>)>;
 
-/// Spawns the UI node showing the terminal, and a 2D camera unless the primary window has an
-/// active 2D/3D camera.
-///
-/// Bevy UI draws a node to its default camera: the one marked `IsDefaultUiCamera`, or the
-/// highest-order one on the primary window. Where that is an active 2D/3D camera on the primary
-/// window the node is left to it. Where it is not (it is inactive, not a `Camera2d`/`Camera3d`,
-/// or marked on another window or an image) the node is bound to another active 2D/3D camera on
-/// the primary window, or to the one spawned here.
+/// Spawns the UI node showing the terminal and picks its camera, as [`WindowedPlugin`] documents.
 fn setup(
     mut commands: Commands,
     ui_camera: DefaultUiCamera,
@@ -166,8 +124,8 @@ fn setup(
     view.insert(UiTargetCamera(camera));
 }
 
-/// The scale Bevy UI applies to this window: one logical UI pixel is this many physical pixels.
-/// A scale that is not a positive number counts as one, as `bevy_terminal` rasterizes it.
+/// Physical pixels per logical UI pixel. A scale that is not a positive number counts as one, as
+/// `bevy_terminal` rasterizes it.
 fn ui_scale_factor(window: &Window, ui_scale: Option<&UiScale>) -> f32 {
     let scale = window.scale_factor() * ui_scale.map_or(1.0, |scale| scale.0);
     if scale.is_finite() && scale > 0.0 {
@@ -189,13 +147,7 @@ fn follow_window_scale(
     }
 }
 
-/// Resizes the grid to fill the window, at the cell the terminal measured.
-///
-/// The cell is measured whatever the grid's size, so a grid too large for a texture (on the
-/// first frame, or after a jump in font size) is fitted like any other. The backend keeps what
-/// is drawn through any number of resizes: Ratatui adopts the new size, and clears, on its next
-/// draw, and an application that draws only when its state changes keeps its last frame until
-/// then.
+/// Resizes the grid to fill the window. The backend keeps what is drawn until the next draw.
 fn fit_to_window(
     window: Single<&Window, With<PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
@@ -210,11 +162,9 @@ fn fit_to_window(
     let Some(cell) = texture.cell() else {
         return;
     };
-    // The window in the pixels the terminal is rasterized in: its own physical pixels, unless
-    // `bevy_terminal` clamped the scale. Whole pixels divide into whole cells exactly, which
-    // sizes in UI pixels do not at fractional scales.
+    // Convert to raster pixels, which differ from physical ones when `bevy_terminal` clamped the
+    // scale. Whole pixels divide into whole cells exactly; UI pixels at fractional scales do not.
     let raster_per_window = cell.raster_scale() / ui_scale_factor(&window, ui_scale.as_deref());
-    // A window larger than a texture can be is filled as far as one reaches.
     let grid = cell.grid_for(window_size * raster_per_window);
     // Compared first, so that an unchanged context is not marked changed.
     if grid != context.backend().grid().size() {
@@ -232,10 +182,7 @@ struct TerminalViewLayout {
     clip: Option<&'static CalculatedClip>,
 }
 
-/// Finds the cell under the cursor in the terminal as it was last laid out by Bevy UI.
-///
-/// Clears [`WindowedCursor`] whenever there is no unique primary window, no measured terminal
-/// texture, or no visible, laid-out view displaying it.
+/// Sets [`WindowedCursor`] to the cell under the cursor in the last UI layout, or `None`.
 fn track_cursor(
     window: Option<Single<(Entity, &Window), With<PrimaryWindow>>>,
     texture: Option<Single<&TerminalTexture, With<RatatuiContext>>>,
@@ -249,8 +196,7 @@ fn track_cursor(
         let grid = texture.measured()?.grid();
         let view = view.as_deref()?;
 
-        // Reject non-finite outer sizes before calling `content_box()`, whose internal
-        // `Rect::from_center_size` asserts non-negative dimensions (which fails on NaN).
+        // `content_box()` below asserts on a non-finite size.
         if !view.visibility.get()
             || !view.computed.size().is_finite()
             || view.computed.is_empty()
@@ -270,8 +216,7 @@ fn track_cursor(
             return None;
         }
 
-        // Require target info to exist (matching Bevy's UI renderer) and read origin/size
-        // separately instead of `physical_viewport_rect()`, whose `min + size` can overflow `u32`.
+        // Not `physical_viewport_rect()`: its `min + size` can overflow `u32`.
         let target_size = camera.physical_target_size()?;
         let viewport_size = camera.physical_viewport_size()?;
         if target_size.min_element() == 0 || viewport_size.min_element() == 0 {
@@ -291,10 +236,8 @@ fn track_cursor(
             return None;
         }
 
-        // Combine the 2×2 `UiGlobalTransform` inverse and grid mapping into a single `f64`
-        // division: avoids Bevy 0.20's eager `UiGlobalTransform::try_inverse` (which can panic
-        // under `glam_assert` and accepts non-finite determinants) and prevents intermediate
-        // rounding drift on scaled cell boundaries (e.g. `scale.x = 1.5`, 60 cols in 400 px).
+        // Invert the 2×2 transform and map to the grid with one `f64` division:
+        // `UiGlobalTransform::try_inverse` can panic, and `f32` steps drift on cell boundaries.
         let m = view.transform.matrix2;
         let (a, b, c, d) = (
             f64::from(m.x_axis.x),
@@ -327,8 +270,7 @@ fn track_cursor(
             return None;
         }
 
-        // Multiply before dividing so exact internal cell boundaries stay exact, and clamp
-        // sub-ULP rounding at the far edge (`offset < span`) to the last cell.
+        // Multiply before dividing so cell boundaries stay exact; clamp rounding at the far edge.
         if grid.width == 0 || grid.height == 0 {
             return None;
         }
@@ -338,14 +280,13 @@ fn track_cursor(
             .then(|| Position::new(cell.x as u16, cell.y as u16))
     };
     let cell = WindowedCursor(cell());
-    // Compared first, so that systems run on its change only when the cell does.
+    // Compared first, so that an unchanged cursor is not marked changed.
     if *cursor != cell {
         *cursor = cell;
     }
 }
 
-/// Shows the rendered texture at its measured size, and nothing once the context is removed
-/// (which also lets go of its image).
+/// Shows the rendered texture at its measured size, and nothing once the context is removed.
 fn present(
     texture: Option<Single<&TerminalTexture, With<RatatuiContext>>>,
     view: Single<(&mut Node, &mut ImageNode), With<TerminalView>>,
@@ -356,8 +297,7 @@ fn present(
                 let size = geometry.logical_size();
                 (px(size.x), px(size.y), texture.image().clone())
             }
-            // Not drawn yet, or failed: keep what is shown of this context, and nothing of one
-            // it replaced.
+            // Not drawn yet, or failed: keep this context's image, drop a replaced one's.
             None if view.1.image == *texture.image() => return,
             None => (Val::Auto, Val::Auto, ImageNode::default().image),
         },

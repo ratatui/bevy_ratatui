@@ -1,33 +1,17 @@
-//! Several independent draw systems composing one frame, without an extra buffer.
+//! Several independent draw systems composing one frame, in a terminal or (with the `windowed`
+//! feature) a window.
 //!
-//! Ratatui is double buffered: `context.draw` renders into the current buffer, writes what
-//! differs from the previous frame, then swaps to a cleared buffer. A second `draw` in the same
-//! frame therefore starts from a blank buffer and erases what the first one drew. The default
-//! answer is one draw system that reads everything from the ECS (see `examples/layout.rs`).
+//! A second `context.draw` in one frame starts from a cleared buffer and erases the first, so
+//! `draw` is taken apart: each contributor in [`DrawSystems`] calls [`begin_frame`] and renders
+//! into `context.current_buffer_mut()`, and [`present_frame`] runs after the set and calls
+//! `Terminal::apply_buffer_with_cursor`. Four rules, marked `Rule N` in the code:
 //!
-//! When systems or plugins that do not know about each other must each draw a region, take
-//! `draw` apart instead. Every contributor renders straight into the terminal's current buffer
-//! and one system presents it afterwards:
-//!
-//! - [`begin_frame`] is called by every contributor. The first caller of a frame adopts the
-//!   backend's size (`Terminal::autoresize`) and marks the [`FramePass`] started.
-//! - The contributors run in the [`DrawSystems`] set, in a fixed order, and render with
-//!   `Widget::render` / `StatefulWidget::render` into `context.current_buffer_mut()`.
-//! - [`present_frame`] runs after the set and calls `Terminal::apply_buffer_with_cursor`
-//!   (Ratatui 0.30.1 or newer), which does the rest of what `draw` does.
-//!
-//! Four rules keep this correct. Each is marked `Rule N` where the code follows it:
-//!
-//! 1. Resize lazily: call `autoresize` once, from the first contributor, never from a system
-//!    that runs on idle frames. A resize clears the screen, so it must be followed by a redraw.
+//! 1. Call `autoresize` once per frame, from the first contributor, and never on an idle frame:
+//!    a resize clears the screen, so a redraw must follow.
 //! 2. Present only a started pass. Presenting an untouched buffer writes a blank frame.
-//! 3. Redraw everything: on a frame that presents, every contributor must render. Whatever is
-//!    left unpainted is blank in the new frame.
-//! 4. Pass the cursor through the resource. `get_frame().set_cursor_position(..)` is silently
-//!    dropped because only `draw` / `try_draw` reads the position a `Frame` records. Presenting
-//!    with `None` hides the cursor, so it disappears on a frame in which nobody asks for it.
-//!
-//! The same code runs in a terminal and, with the `windowed` feature, in a window.
+//! 3. On a frame that presents, every contributor must render; what is left unpainted is blank.
+//! 4. Pass the cursor through the resource: `get_frame().set_cursor_position(..)` is dropped,
+//!    as only `draw` and `try_draw` read it. Presenting with `None` hides the cursor.
 //!
 //! Keys:
 //! - Up & Down: select a note
@@ -76,18 +60,15 @@ fn main() -> Result {
     Ok(())
 }
 
-/// Everything the example adds on top of Bevy's and `bevy_ratatui`'s plugins.
 fn multi_draw(app: &mut App) {
     app.init_resource::<Ui>()
         .init_resource::<FramePass>()
-        // Skipping the whole set is what makes a frame idle: no contributor runs, the pass
-        // never starts, and `present_frame` leaves the screen alone.
+        // Skipping the whole set makes a frame idle: the pass never starts.
         .configure_sets(Update, DrawSystems.run_if(needs_redraw))
         .add_systems(
             Update,
             (
-                // Chained, as every contributor writes to the same buffer. Later systems paint
-                // over earlier ones wherever their areas overlap.
+                // Chained: later systems paint over earlier ones where areas overlap.
                 (draw_chrome, draw_sidebar, draw_editor)
                     .chain()
                     .in_set(DrawSystems),
@@ -102,17 +83,15 @@ fn multi_draw(app: &mut App) {
     app.add_systems(Update, window_input.before(DrawSystems));
 }
 
-/// The systems that contribute to the frame. A plugin adds its own draw system to this set,
-/// ordered against the others it overlaps.
+/// The systems that contribute to the frame.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct DrawSystems;
 
-/// What the contributors of one frame share.
 #[derive(Resource, Default)]
 struct FramePass {
     /// Whether a contributor has rendered into the current buffer this frame.
     started: bool,
-    /// Where to show the cursor in this frame. Left unset, the cursor is hidden.
+    /// Where to show the cursor this frame; hidden if unset.
     cursor: Option<Position>,
 }
 
@@ -122,22 +101,18 @@ fn begin_frame<B: Backend>(
     pass: &mut FramePass,
 ) -> Result<Rect, B::Error> {
     if !pass.started {
-        // Rule 1: adopt the backend's size once per frame, and only on a frame that draws.
-        // In windowed mode the grid follows the window while the app is idle and keeps showing
-        // the last frame; resizing Ratatui's buffers clears it, which only a redraw repairs.
+        // Rule 1.
         terminal.autoresize()?;
         pass.started = true;
     }
     Ok(terminal.current_buffer_mut().area)
 }
 
-/// Ends the pass: writes the composed buffer to the backend, if anything was drawn into it.
+/// Writes the composed buffer to the backend, if anything was drawn into it.
 fn present<B: Backend>(terminal: &mut Terminal<B>, pass: &mut FramePass) -> Result<(), B::Error> {
-    // Rule 4: `take` the cursor first so neither an idle frame nor an error leaves a stale
-    // position behind, and a frame in which no contributor asks for the cursor hides it.
+    // Rule 4: taken first, so an idle frame or an error leaves no stale position.
     let cursor = pass.cursor.take();
-    // Rule 2: nothing rendered, nothing to present. The current buffer is blank after the last
-    // swap, so applying it now would erase the screen.
+    // Rule 2.
     if !std::mem::take(&mut pass.started) {
         return Ok(());
     }
@@ -150,15 +125,12 @@ fn present_frame(mut context: ResMut<RatatuiContext>, mut pass: ResMut<FramePass
     Ok(())
 }
 
-/// The run condition of [`DrawSystems`]. It covers the whole set rather than single systems
-/// (rule 3): either every contributor renders or none does.
-///
-/// A real application redrawing on change would also redraw when the terminal is resized.
+/// Rule 3: the condition covers the whole set, so every contributor renders or none does.
+/// A real app redrawing on change would also redraw on resize.
 fn needs_redraw(ui: Res<Ui>) -> bool {
     !ui.redraw_on_change || ui.is_changed()
 }
 
-/// The header and footer.
 fn draw_chrome(
     mut context: ResMut<RatatuiContext>,
     mut pass: ResMut<FramePass>,
@@ -171,7 +143,6 @@ fn draw_chrome(
     Ok(())
 }
 
-/// The list of notes, a stateful widget whose scroll offset this system owns.
 fn draw_sidebar(
     mut context: ResMut<RatatuiContext>,
     mut pass: ResMut<FramePass>,
@@ -183,7 +154,6 @@ fn draw_sidebar(
     Ok(())
 }
 
-/// The selected note, and the cursor in it.
 fn draw_editor(
     mut context: ResMut<RatatuiContext>,
     mut pass: ResMut<FramePass>,
@@ -191,16 +161,14 @@ fn draw_editor(
 ) -> Result {
     let panes = Panes::split(begin_frame(&mut context, &mut pass)?);
     let cursor = render_editor(&ui, panes.editor, context.current_buffer_mut());
-    // Rule 4: ask for the cursor through the pass. Only overwrite it when this system wants it,
-    // so that another contributor's request survives.
+    // Rule 4: only set, never cleared, so another contributor's request survives.
     if cursor.is_some() {
         pass.cursor = cursor;
     }
     Ok(())
 }
 
-/// The regions the contributors agree on. Each one computes them from the frame's area, so
-/// they need no shared state beyond [`FramePass`].
+/// The regions of the frame, which each contributor computes from its area.
 struct Panes {
     header: Rect,
     sidebar: Rect,
@@ -286,17 +254,13 @@ const NOTES: [Note; 3] = [
     },
 ];
 
-/// The state every contributor reads. Input updates it when a handled key is pressed, so that
-/// `is_changed` drives redrawing on change.
+/// The state every contributor reads; `is_changed` drives redrawing on change.
 #[derive(Resource)]
 struct Ui {
-    /// The index of the selected note in [`NOTES`].
     selected: usize,
     /// The cursor's column in the note's text.
     column: u16,
-    /// Whether the editor shows the cursor.
     cursor: bool,
-    /// Draw only on frames in which this resource changed, rather than on every frame.
     redraw_on_change: bool,
 }
 
@@ -409,13 +373,11 @@ mod tests {
 
     use super::*;
 
-    /// Text drawn by the sidebar, editor, and footer.
     const SIDEBAR: &str = " Notes ";
     const EDITOR: &str = "Tea, oat milk, two lemons.";
     const FOOTER: &str = "Up/Down note";
 
-    /// Mirrors [`DrawSystems`] plus [`present_frame`] on any backend, so `TestBackend` tests run
-    /// the example's own render and pass helpers without opening stdout.
+    /// Runs the contributors' render helpers and [`present`] on any backend.
     fn frame<B: Backend>(
         terminal: &mut Terminal<B>,
         pass: &mut FramePass,
@@ -439,7 +401,6 @@ mod tests {
         Ok(area)
     }
 
-    /// What the backend shows, row by row with newlines so failure output stays readable.
     fn screen(terminal: &Terminal<TestBackend>) -> String {
         let buffer = terminal.backend().buffer();
         let width = usize::from(buffer.area.width);
@@ -457,7 +418,7 @@ mod tests {
     fn contributors_compose_one_frame_where_two_draws_overwrite() -> Result {
         let ui = Ui::default();
 
-        // Two `draw` calls: the second starts from a cleared buffer and erases the first.
+        // Two `draw` calls: the second erases the first.
         let mut twice = Terminal::new(TestBackend::new(60, 8))?;
         twice.draw(|frame| {
             let area = Panes::split(frame.area()).sidebar;
@@ -470,7 +431,7 @@ mod tests {
         })?;
         assert!(!screen(&twice).contains(SIDEBAR) && screen(&twice).contains(EDITOR));
 
-        // The pattern: every region is on screen, with the cursor where the editor asked.
+        // The pattern: every region and the cursor are on screen.
         let mut terminal = Terminal::new(TestBackend::new(60, 8))?;
         let mut pass = FramePass::default();
         frame(&mut terminal, &mut pass, &ui)?;
@@ -486,7 +447,7 @@ mod tests {
             Position::new(editor.x + 1, editor.y + 1)
         );
 
-        // An idle frame: no contributor ran, so presenting changes nothing, cursor included.
+        // An idle frame changes nothing.
         present(&mut terminal, &mut pass)?;
         assert_eq!(screen(&terminal), composed);
         assert!(terminal.backend().cursor_visible());
@@ -500,8 +461,7 @@ mod tests {
         assert!(!terminal.backend().cursor_visible());
         assert!(screen(&terminal).contains(EDITOR));
 
-        // After a resize, `autoresize` waits for the next contributor; once it runs, every
-        // region is drawn cleanly into the new dimensions.
+        // A resize is adopted by the next drawn frame.
         terminal.backend_mut().resize(70, 12);
         assert_eq!(terminal.current_buffer_mut().area, Rect::new(0, 0, 60, 8));
         assert_eq!(
@@ -517,8 +477,7 @@ mod tests {
         render_editor(&ui, panes.editor, &mut expected);
         assert_eq!(terminal.backend().buffer(), &expected);
 
-        // Degenerate editor panes hide or clamp the cursor inside the border instead of placing
-        // it out of bounds.
+        // Degenerate editor panes hide or clamp the cursor.
         let tiny = Rect::new(0, 0, 2, 2);
         assert_eq!(render_editor(&ui, tiny, &mut Buffer::empty(tiny)), None);
         let moved = Ui {
@@ -533,8 +492,6 @@ mod tests {
         Ok(())
     }
 
-    /// The example's own systems, on the windowed backend with no window: the grid is what
-    /// `WindowedPlugin` would render.
     #[cfg(feature = "windowed")]
     #[test]
     fn an_idle_resize_keeps_the_frame_until_the_next_draw() -> Result {
@@ -563,7 +520,7 @@ mod tests {
             bevy_ratatui::windowed::CellPosition::new(editor.x + 1, editor.y + 1)
         );
 
-        // Redraw on change only. The change itself draws one more frame; the next is idle.
+        // Redraw on change only: the change draws one more frame, the next is idle.
         app.world_mut()
             .resource_mut::<Ui>()
             .apply(Action::ToggleRedraw);
@@ -573,9 +530,7 @@ mod tests {
         app.update();
         assert_eq!(grid(&app).to_string(), drawn);
 
-        // The window shrinks and grows back while no contributor runs: Ratatui's buffer stays at
-        // the old size (lazy `autoresize`), and the grid shows what fits of the last frame, then
-        // all of it again, without blanking.
+        // An idle resize keeps Ratatui's buffer size and the last frame.
         resize(&mut app, 30, 6);
         app.update();
         assert_eq!(
@@ -591,7 +546,7 @@ mod tests {
         app.update();
         assert_eq!(grid(&app).to_string(), drawn);
 
-        // The next change draws at the size the grid has by then, and hiding the cursor clears it.
+        // The next change draws at the new size.
         resize(&mut app, 60, 10);
         {
             let mut ui = app.world_mut().resource_mut::<Ui>();
@@ -618,8 +573,7 @@ mod tests {
         #[cfg(feature = "windowed")]
         {
             use bevy_ratatui::windowed::{TerminalSystems, WindowedPlugin};
-            // `bevy_terminal` leaves its own two `Build` systems unordered (one for each kind
-            // of terminal it draws); that pair is not this example's to order.
+            // `bevy_terminal` leaves its own two `Build` systems unordered.
             app.add_plugins(WindowedPlugin).configure_sets(
                 PostUpdate,
                 TerminalSystems::Build.ambiguous_with(TerminalSystems::Build),
@@ -634,8 +588,7 @@ mod tests {
                     ..default()
                 });
             });
-            // Building the schedule reports ambiguities as an error, without running systems
-            // that need a terminal or a window.
+            // Build only: running would need a terminal or a window.
             let built = app.world_mut().schedule_scope(label, |world, schedule| {
                 schedule
                     .initialize(world)

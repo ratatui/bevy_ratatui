@@ -15,7 +15,6 @@ use bevy::{
 };
 use bevy_ratatui::{ContextSystems, RatatuiContext, RatatuiPlugins, windowed::*};
 
-/// An app with a 640×400 primary window.
 fn app() -> App {
     let mut app = App::new();
     app.add_plugins((
@@ -50,7 +49,6 @@ fn status(app: &mut App) -> TerminalStatus {
         .clone()
 }
 
-/// The geometry of a terminal that is drawn.
 fn ready(app: &mut App) -> TerminalGeometry {
     match status(app) {
         TerminalStatus::Ready(geometry) => geometry,
@@ -76,7 +74,6 @@ fn window(app: &mut App, change: impl FnOnce(&mut Window)) {
     change(&mut window);
 }
 
-/// Draws `text` and returns the first row of the grid.
 fn draw(app: &mut App, text: &str) -> String {
     let mut context = app.world_mut().resource_mut::<RatatuiContext>();
     context
@@ -176,8 +173,7 @@ fn configuration_set_at_startup_is_kept_and_a_change_while_running_is_drawn() {
     );
 }
 
-/// Enforces strict ambiguity detection on `PreStartup` and `Startup`, and configures automatic
-/// deferred command flushing.
+/// Strict ambiguity detection on `PreStartup` and `Startup`, with the given deferred flushing.
 fn strict_startup(app: &mut App, auto_insert_apply_deferred: bool) {
     let settings = ScheduleBuildSettings {
         auto_insert_apply_deferred,
@@ -199,8 +195,7 @@ struct Ran(bool);
 fn the_context_and_its_components_are_there_in_startup() {
     let mut app = app();
     strict_startup(&mut app, false);
-    // Unrelated systems in both schedules must stay ambiguity-free alongside `ContextSystems`,
-    // and an unannotated `Startup` consumer must see the context and renderer components.
+    // An unannotated `Startup` consumer sees the context and its components.
     app.init_resource::<Ran>()
         .add_systems(PreStartup, || {})
         .add_systems(
@@ -306,7 +301,6 @@ fn a_context_inserted_before_setup_is_kept() {
     );
 
     for mut app in [inserted, pre_startup_commands, pre_startup_world] {
-        // Kept and carrying its renderer components in plain `Startup`.
         app.init_resource::<Ran>().add_systems(
             Startup,
             |context: Res<RatatuiContext>,
@@ -411,7 +405,6 @@ fn a_fractional_scale_fills_every_column_that_fits() {
     assert_eq!(f32::from(geometry.grid().width), columns);
 }
 
-/// Whether the context was changed since the last frame.
 #[derive(Resource, Default)]
 struct Changed(bool);
 
@@ -512,8 +505,7 @@ fn an_inactive_camera_does_not_stand_in_for_one_that_draws() {
     let (.., camera) = view(&mut app);
     assert!(camera.is_some_and(|camera| camera != inactive));
 
-    // A bare `Camera` without `Camera2d` or `Camera3d` is not a UI camera, so `setup` spawns a
-    // `Camera2d` and binds the view to it.
+    // A bare `Camera` is not a UI camera, so a `Camera2d` is spawned.
     let mut bare = self::app();
     let bare_cam = bare
         .world_mut()
@@ -584,8 +576,7 @@ fn a_removed_context_is_no_longer_shown_and_a_new_one_is() {
     assert_eq!(view(&mut app).1, ImageNode::default().image);
 }
 
-/// Syncs each camera's `computed.target_info` from its window, standing in for Bevy's render
-/// `camera_system` in headless tests.
+/// Stands in for Bevy's render `camera_system`, which sets each camera's target info.
 fn sync_camera_targets(
     primary: Query<&Window, With<PrimaryWindow>>,
     windows: Query<&Window>,
@@ -605,8 +596,7 @@ fn sync_camera_targets(
     }
 }
 
-/// An app with a 640×400 primary window and real Bevy UI layout, visibility propagation, and
-/// input systems running headless.
+/// [`app`] with Bevy UI layout, visibility propagation and input.
 fn ui_app() -> App {
     let mut app = app();
     app.add_plugins((InputPlugin, MeshPlugin, VisibilityPlugin, UiPlugin))
@@ -615,8 +605,7 @@ fn ui_app() -> App {
     app
 }
 
-/// The laid-out physical rectangle of `TerminalView` in camera viewport coordinates.
-/// Assumes an axis-aligned transform (translation and positive scale only).
+/// The laid-out rectangle of the view in viewport pixels, for an axis-aligned transform.
 fn view_rect(app: &mut App) -> Rect {
     let (computed, transform) = app
         .world_mut()
@@ -701,8 +690,7 @@ fn the_cursor_is_mapped_to_the_cell_under_it() {
 #[test]
 fn cursor_follows_laid_out_view_under_rounding_scaling_and_viewport() {
     let mut app = ui_app();
-    // Fixed 16×16 cells in a 645×411 window guarantee an odd physical gutter on both axes at
-    // every scale factor below, so unrounded centering lands at `.5` while Taffy rounds edges.
+    // 16×16 cells in a 645×411 window leave an odd gutter on both axes at every scale below.
     let size = UVec2::new(645, 411);
     window(&mut app, |window| {
         window.resolution.set_physical_resolution(size.x, size.y);
@@ -747,14 +735,12 @@ fn cursor_follows_laid_out_view_under_rounding_scaling_and_viewport() {
         let min = viewport_offset.as_vec2() + rect.min;
         let max = viewport_offset.as_vec2() + rect.max;
 
-        // Verify odd-gutter rounding on the un-offset cases: unrounded origin ends in `.5` on
-        // both axes, while the laid-out rect snaps to whole pixels.
+        // The unrounded origin ends in `.5`; the laid-out rect snaps to whole pixels.
         if viewport_offset == UVec2::ZERO {
             let unrounded = (size.as_vec2() - geometry.size().as_vec2()) / 2.0;
             assert_eq!(unrounded.fract(), Vec2::splat(0.5));
             assert_eq!(rect.min.fract(), Vec2::ZERO);
-            // Probe midway between the unrounded origin and the rounded origin: old unrounded
-            // centering would map this inside cell (0, 0) or outside depending on rounding side.
+            // Midway between the unrounded and the rounded origin is outside.
             let outside_x = if rect.min.x > unrounded.x {
                 f64::from(min.x) - 0.25
             } else {
@@ -793,8 +779,7 @@ fn cursor_follows_laid_out_view_under_rounding_scaling_and_viewport() {
 
 #[test]
 fn cursor_maps_exact_seams_and_ui_transforms() {
-    // 1. Exact internal cell seam: multiply before dividing keeps `341 * 58 / 638 == 31` exact
-    //    (whereas `341.0 / 638.0 * 58.0` rounds to `30.999999999999996`).
+    // 1. Exact cell seam: `341 * 58 / 638 == 31`, but `341.0 / 638.0 * 58.0` rounds below 31.
     {
         let mut app = ui_app();
         window(&mut app, |window| {
@@ -826,9 +811,7 @@ fn cursor_maps_exact_seams_and_ui_transforms() {
         );
     }
 
-    // 2. Scaled exact internal cell seam: 560px content box (70 cols of 8×20) centered at x = 280
-    //    with `scale.x = 91 / 64`. Column 11 starts at local x = -192, which transforms to
-    //    viewport x = 7 exactly.
+    // 2. Scaled seam: with `scale.x = 91 / 64`, column 11 starts at viewport x = 7 exactly.
     {
         let mut app = ui_app();
         window(&mut app, |window| {
@@ -857,9 +840,7 @@ fn cursor_maps_exact_seams_and_ui_transforms() {
         );
     }
 
-    // 3. Non-representable local seam on an integer screen pixel: 60 columns in a 400 px content
-    //    box centered at x = 300 with `scale.x = 1.5` spans 600 px so column 1 starts at x = 10.
-    //    Dividing by `det` before subtracting `min` would drift to `0.9999999999999986` (col 0).
+    // 3. With `scale.x = 1.5`, column 1 starts at x = 10; dividing by `det` first would drift.
     {
         let mut app = ui_app();
         window(&mut app, |window| {
@@ -1006,9 +987,7 @@ fn cursor_respects_camera_viewport_and_clipping_ancestor() {
         "at viewport right edge"
     );
 
-    // A clipping ancestor (`Overflow::clip()`) populates `CalculatedClip` via Bevy's UI layout:
-    // keep the child unshrunk (`flex_shrink = 0.0`) so it genuinely overflows the 200px ancestor,
-    // then verify the *same* pixel hits under `Overflow::visible()` and clears under `Overflow::clip()`.
+    // The view overflows a 200px ancestor: the same pixel hits until the ancestor clips.
     let view_entity = app
         .world_mut()
         .query_filtered::<Entity, With<ImageNode>>()
@@ -1069,7 +1048,6 @@ fn cursor_respects_camera_viewport_and_clipping_ancestor() {
     );
 }
 
-/// Returns a `ui_app` with `WindowedCursor` hovering a valid cell.
 fn hovered_ui_app() -> App {
     let mut app = ui_app();
     frames(&mut app, 4);
@@ -1104,8 +1082,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
         );
     }
 
-    // 3. Despawning the primary window clears the cursor and keeps change detection quiet
-    //    (keep a non-primary window alive to verify it is not adopted as primary).
+    // 3. Despawning the primary window clears the cursor; another window is not adopted.
     {
         let mut app = hovered_ui_app();
         app.world_mut().spawn(Window::default());
@@ -1186,8 +1163,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .single_mut(app.world_mut())
             .expect("one view")
             .image = other_image;
-        // Inspect during `Update` right after `track_cursor` runs, before `PostUpdate`'s
-        // `present` restores the texture handle.
+        // Seen in `Update`, before `present` restores the handle.
         #[derive(Resource, Default)]
         struct SeenInUpdate(WindowedCursor);
         app.init_resource::<SeenInUpdate>().add_systems(
@@ -1212,8 +1188,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
         assert_eq!(app.world().resource::<WindowedCursor>().0, None);
     }
 
-    // 9. Inactive camera, non-2D/3D bare camera, or camera targeting a non-primary window clears
-    //    the cursor.
+    // 9. A camera that is inactive, not 2D/3D, or on another window clears the cursor.
     {
         let mut app = hovered_ui_app();
         app.world_mut()
@@ -1246,8 +1221,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
         assert_eq!(app.world().resource::<WindowedCursor>().0, None);
     }
 
-    // 10. A custom viewport whose `physical_position + physical_size` would overflow `u32` does
-    //     not panic (prior layout is still in place on the immediate `PreUpdate` frame).
+    // 10. A viewport whose position plus size overflows `u32` does not panic.
     {
         let mut app = hovered_ui_app();
         app.world_mut()
@@ -1259,16 +1233,13 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             physical_size: UVec2::new(u32::MAX, 400),
             ..default()
         });
-        // Disable `UiSystems::Focus` because Bevy's own focus system calls
-        // `Camera::physical_viewport_rect()`, which overflows `u32`.
+        // Bevy's own focus system would overflow first.
         app.configure_sets(PreUpdate, UiSystems::Focus.run_if(|| false));
         frames(&mut app, 1);
         assert!(app.world().resource::<WindowedCursor>().0.is_some());
     }
 
-    // 11. A singular `UiGlobalTransform` (determinant 0) clears to `None` without panicking.
-    //     `UiSystems::Focus` is disabled so Bevy's eager `UiGlobalTransform::try_inverse` does
-    //     not panic first when `bevy/glam_assert` is enabled.
+    // 11. A singular transform clears the cursor; Bevy's focus system would panic first.
     {
         let mut app = hovered_ui_app();
         app.configure_sets(PreUpdate, UiSystems::Focus.run_if(|| false));
@@ -1310,9 +1281,7 @@ fn windowed_systems_orders_after_input_without_ambiguities() {
             ..default()
         });
     });
-    // Include a `&mut Window` system after `UiSystems::Focus` (matching `bevy_ui_widgets`'s
-    // IME toggle system in `DefaultPlugins`) to verify `WindowedSystems.before(UiSystems::Focus)`
-    // stays ambiguity-free.
+    // A `&mut Window` system after `UiSystems::Focus`, as `DefaultPlugins` has, stays unambiguous.
     app.init_resource::<Observed>().add_systems(
         PreUpdate,
         (
@@ -1338,8 +1307,7 @@ fn windowed_systems_orders_after_input_without_ambiguities() {
         Some((0, 0))
     );
 
-    // Move cursor to the last cell AND send a left-button press in the same frame; a `PreUpdate`
-    // consumer ordered `.after(WindowedSystems)` must see both updates immediately.
+    // A cursor move and a button press in one frame are both seen `.after(WindowedSystems)`.
     let primary = app
         .world_mut()
         .query_filtered::<Entity, With<PrimaryWindow>>()
