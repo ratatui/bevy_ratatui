@@ -185,6 +185,9 @@ check(
     "stale drop wrote to the new session",
 )
 
+out, rc, *_ = scenario("stale_leak", sessions=8)
+check("stale_leak", rc in (0, ABORTED), f"stale drops leaked their buffers: {out!r}")
+
 read_fd, write_fd = os.pipe()
 os.close(read_fd)  # `EnterAlternateScreen` fails with EPIPE after raw mode is enabled
 # Strip `$TERM` and `PATH` so `tput` cannot hide a broken controlling-terminal size lookup.

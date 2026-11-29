@@ -11,6 +11,7 @@ use bevy::prelude::*;
 use ratatui::{
     Terminal, TerminalOptions, Viewport,
     backend::CrosstermBackend,
+    buffer::Buffer,
     crossterm::{
         ExecutableCommand, cursor,
         event::{
@@ -52,14 +53,19 @@ impl Session {
         let mut guard = active();
         let Some(session) = guard.take_if(|s| id.is_none_or(|id| id == s.id)) else {
             // A panic hook ended this session, so Ratatui's `Drop` would write `Show` into whichever
-            // session is live now. Only a `Show` clears that flag: leak the terminal instead.
+            // session is live now. Only a `Show` clears that flag: leak the terminal, less its cells.
             let options = TerminalOptions {
                 viewport: Viewport::Fixed(default()),
             };
             if let Some(terminal) = terminal
                 && let Ok(blank) = Terminal::with_options(CrosstermBackend::new(stdout()), options)
             {
-                mem::forget(mem::replace(terminal, blank));
+                let mut stale = mem::replace(terminal, blank);
+                for _ in 0..2 {
+                    *stale.current_buffer_mut() = Buffer::default();
+                    stale.swap_buffers();
+                }
+                mem::forget(stale);
             }
             return Ok(());
         };
