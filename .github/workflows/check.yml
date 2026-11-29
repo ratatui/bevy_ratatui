@@ -70,14 +70,28 @@ jobs:
         run: cargo clippy --locked --no-default-features --features windowed --all-targets -- -D warnings
       - name: clippy (all-features)
         run: cargo clippy --locked --all-features --all-targets -- -D warnings
-      # Not `--locked`: `bevy/system_font_discovery` is not a crate feature so its platform
-      # font dependencies are not recorded in `Cargo.lock`. Restore `Cargo.lock` afterwards so
-      # `rust-cache` sees a clean workspace.
-      - name: check windowed_system_fonts example
+      # `windowed_system_fonts` needs `bevy/system_font_discovery`, which no crate feature enables.
+      - name: check every example
         if: ${{ matrix.toolchain == 'stable' }}
-        run: |
-          cargo check --example windowed_system_fonts --no-default-features --features windowed,bevy/system_font_discovery
-          git checkout -- Cargo.lock
+        run: cargo check --locked --examples --features windowed,bevy/system_font_discovery
+
+  msrv:
+    name: msrv - 1.97.1
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: install rust 1.97.1
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+      - name: cache cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: cargo check (default)
+        run: cargo check --locked --all-targets
 
   doc:
     name: doc

@@ -25,6 +25,9 @@ jobs:
           - name: default
             toolchain: stable
             features: ""
+          - name: crossterm
+            toolchain: stable
+            features: "--no-default-features --features crossterm"
           - name: windowed
             toolchain: stable
             features: "--no-default-features --features windowed"
@@ -82,13 +85,19 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/pty-abort
         run: cargo test --locked --test pty
 
-  os-check:
+  os-test:
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.os }} - stable
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        include:
+          # macOS resets a PTY's termios when its session leader exits, so the PTY suite's exact
+          # restore check cannot run there.
+          - os: macos-latest
+            targets: --lib --examples --test keyboard_forwarding --test windowed
+          - os: windows-latest
+            targets: --all-targets
     steps:
       - name: checkout
         uses: actions/checkout@v4
@@ -99,11 +108,11 @@ jobs:
       - name: cache cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          key: os-check-${{ matrix.os }}
+          key: os-test-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: cargo check (default)
-        run: cargo check --locked --all-targets
+      - name: cargo test (default)
+        run: cargo test --locked ${{ matrix.targets }}
 
       - name: cargo test (all-features)
         run: cargo test --locked --all-features --all-targets
