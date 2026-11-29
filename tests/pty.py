@@ -87,6 +87,8 @@ def run(scenario, kitty=False, stdout=None, env=None):
     reports = re.findall(rb"<(returned|panicking):([^>]*)>", out)
     expected = b"returned" if rc == 0 else b"panicking"
     check(scenario, reports and reports[-1][0] == expected, "missing final termios report")
+    bad = [value for _, value in reports if value != before]
+    check(scenario, not bad, f"termios differs from {before!r}: {bad[:2]!r}")
     return out, rc, before, snaps, all(value == before for _, value in reports)
 
 
