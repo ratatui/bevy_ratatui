@@ -1,7 +1,4 @@
-//! Heads-up display and overlay widgets.
-//!
-//! The board renderer owns game cells. This module owns the text around the board: score/status,
-//! controls, pause and game-over overlays, and the small-terminal fallback.
+//! The text around the board: score, controls, overlays and the small-terminal fallback.
 
 use ratatui::{
     buffer::Buffer,
@@ -13,7 +10,6 @@ use ratatui::{
 
 use crate::game::{Game, GameStatus};
 
-/// Draws score, level, length, and state.
 pub fn render_hud(game: &Game, crash_grace_active: bool, area: Rect, buf: &mut Buffer) {
     let line = Line::from_iter([
         " Snake ".black().on_green(),
@@ -35,7 +31,6 @@ pub fn render_hud(game: &Game, crash_grace_active: bool, area: Rect, buf: &mut B
         .render(area, buf);
 }
 
-/// Draws the control strip below the board.
 pub fn render_controls(area: Rect, buf: &mut Buffer) {
     let controls = Line::from_iter([
         "Move: ".into(),
@@ -54,7 +49,6 @@ pub fn render_controls(area: Rect, buf: &mut Buffer) {
         .render(area, buf);
 }
 
-/// Draws the pause or game-over overlay.
 pub fn render_overlay(title: &str, message: &str, area: Rect, buf: &mut Buffer) {
     let overlay = centered_rect(34, 5, area);
     Clear.render(overlay, buf);
@@ -74,7 +68,6 @@ pub fn render_overlay(title: &str, message: &str, area: Rect, buf: &mut Buffer) 
         .render(overlay, buf);
 }
 
-/// Draws the fallback message when the terminal cannot fit the board.
 pub fn render_too_small(area: Rect, buf: &mut Buffer, min_width: u16, min_height: u16) {
     let text = Text::from_iter([
         Line::from("Terminal too small").bold().centered(),
@@ -88,14 +81,13 @@ pub fn render_too_small(area: Rect, buf: &mut Buffer, min_width: u16, min_height
         .render(area, buf);
 }
 
-/// Centers a requested overlay while clamping it to the available terminal area.
+/// Centers an overlay, clamped to the available area.
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     let width = width.min(area.width);
     let height = height.min(area.height);
     area.centered(Constraint::Length(width), Constraint::Length(height))
 }
 
-/// Maps lifecycle state to a compact HUD signal without affecting board colors.
 fn status_color(status: GameStatus) -> Color {
     match status {
         GameStatus::Playing => Color::Green,
@@ -104,7 +96,7 @@ fn status_color(status: GameStatus) -> Color {
     }
 }
 
-/// Gives crash grace precedence while playing because immediate input matters.
+/// Crash grace takes precedence while playing.
 fn status_label(game: &Game, crash_grace_active: bool) -> &'static str {
     if game.status() == GameStatus::Playing && crash_grace_active {
         "Turn now"

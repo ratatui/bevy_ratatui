@@ -1,71 +1,47 @@
-//! Terminal-derived playfield size and availability.
-//!
-//! [`Game`](crate::game::Game) stores the logical [`Board`] on which the current round was created.
-//! [`Playfield`] separately records whether the terminal can currently display that board. Sharing
-//! this environmental state as a Bevy resource lets update and draw systems follow the same policy
-//! without performing terminal I/O in the rule or rendering paths.
+//! Whether the terminal can display the board, shared by the update and draw systems.
 
 use bevy::prelude::*;
 use ratatui::layout::Size;
 
 use crate::{geometry::Board, terminal_cells::TERMINAL_COLUMNS_PER_CELL};
 
-/// Rows reserved above the playfield for score and round state.
+/// Rows reserved above and below the playfield.
 pub const HUD_HEIGHT: u16 = 3;
 
-/// Rows reserved below the playfield for controls.
 pub const CONTROLS_HEIGHT: u16 = 3;
 
-/// Combined horizontal or vertical space consumed by both sides of the board border.
 const BOARD_BORDER: u16 = 2;
 
-/// Smallest logical width that leaves steering room and enough columns for the fixed UI.
-///
-/// Thirty double-width cells plus the border produce 62 terminal columns; the controls need 61.
+/// Thirty double-width cells plus the border are 62 terminal columns; the controls need 61.
 const MIN_BOARD_WIDTH: u16 = 30;
 
-/// Smallest logical height that leaves useful room to steer the starting snake.
 const MIN_BOARD_HEIGHT: u16 = 20;
 
-/// Smallest terminal width that fits both the logical board and fixed surrounding UI.
+/// Smallest terminal that fits the board and the fixed UI.
 pub const MIN_TERMINAL_WIDTH: u16 = MIN_BOARD_WIDTH * TERMINAL_COLUMNS_PER_CELL + BOARD_BORDER;
 
-/// Smallest terminal height after accounting for fixed UI rows, borders, and the board.
 pub const MIN_TERMINAL_HEIGHT: u16 = HUD_HEIGHT + CONTROLS_HEIGHT + BOARD_BORDER + MIN_BOARD_HEIGHT;
 
-/// Playable logical grid currently available from the terminal.
-///
-/// A temporary resize below the minimum records `None` instead of changing the player's pause
-/// state or killing the snake behind the fallback message. The current round can therefore resume
-/// when a usable terminal area returns.
+/// The board the terminal can show, or `None` while it is too small or unavailable. This is
+/// separate from the player's pause state, so the round resumes when the terminal grows back.
 #[derive(Debug, Default, Resource)]
 pub struct Playfield {
-    /// Board dimensions available from the terminal, or `None` while it is too small or
-    /// unavailable.
     current: Option<Board>,
 }
 
 impl Playfield {
-    /// Updates availability from the terminal size observed this frame.
-    ///
-    /// `None` also represents a failed terminal size query. Returning the resulting board lets the
-    /// coordinating system restart the round only when playable dimensions actually changed.
+    /// Updates availability from the terminal size; `None` is a failed size query.
     pub fn update_for_size(&mut self, size: Option<Size>) -> Option<Board> {
         self.current = size.and_then(|size| board_for_terminal_size(size.width, size.height));
         self.current
     }
 
-    /// Returns whether the terminal can currently display and advance the round.
     pub fn is_available(&self) -> bool {
         self.current.is_some()
     }
 }
 
-/// Returns the logical board that fits inside the terminal.
-///
-/// Each logical board cell is rendered as two terminal columns and one terminal row. This keeps the
-/// board smaller than half-block mode while making horizontal and vertical movement closer in
-/// physical size.
+/// The board that fits the terminal: two columns and one row per cell.
 fn board_for_terminal_size(width: u16, height: u16) -> Option<Board> {
     if width < MIN_TERMINAL_WIDTH || height < MIN_TERMINAL_HEIGHT {
         return None;

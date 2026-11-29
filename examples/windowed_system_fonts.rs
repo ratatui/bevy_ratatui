@@ -1,13 +1,7 @@
-//! Opt-in OS system font discovery showcase for the windowed backend.
+//! OS font discovery for the windowed backend: generic and named monospace families and
+//! automatic script fallback, with no bundled fonts (compare `windowed_fonts`).
 //!
-//! Unlike `windowed_fonts` (which bundles font files and needs no system fonts),
-//! this example enables `bevy/system_font_discovery` directly via Cargo's additive features so
-//! the OS font catalog resolves generic monospace families, named installed monospace families,
-//! and automatic cross-script fallbacks (CJK, Emoji, RTL, Indic, Thai) with no bundled font
-//! assets required.
-//!
-//! In a downstream crate, enable `features = ["system_font_discovery"]` on your own `bevy`
-//! dependency alongside `bevy_ratatui = { features = ["windowed"] }`.
+//! A downstream crate enables `system_font_discovery` on its own `bevy` dependency.
 //!
 //! Run with:
 //! ```sh

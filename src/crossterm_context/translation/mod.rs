@@ -1,27 +1,18 @@
-//! Forward terminal keyboard input with [`RatatuiPlugins::enable_input_forwarding`](crate::RatatuiPlugins::enable_input_forwarding).
-//! In 0.14, both physical and logical [`ButtonInput`](bevy::input::ButtonInput) are ready in
-//! [`InputSet::Post`] and `Update` on the frame the terminal reports a press. Read
-//! [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) for individual transitions and repeats.
-//! Raw [`KeyMessage`](crate::event::KeyMessage)s remain available.
+//! Forwards terminal keys to Bevy's keyboard input when
+//! [`RatatuiPlugins::enable_input_forwarding`](crate::RatatuiPlugins::enable_input_forwarding) is
+//! set. Physical and logical [`ButtonInput`](bevy::input::ButtonInput) are ready in
+//! [`InputSet::Post`] and `Update` on the frame the terminal reports a press;
+//! [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) carries each transition and repeat.
 //!
-//! A terminal tap received in one poll normally spans two updates so state-based consumers
-//! see the key down. Focus loss flushes deferred taps, then releases all held keys, including
-//! emulated modifiers. Kitty sessions start with native key releases enabled. Other sessions
-//! learn from input. The session's capabilities are seeded, and focus reporting requested, in
-//! `PostStartup`, so Kitty enabled on the context during `Startup` is seen.
+//! A tap received in one poll spans two updates, so state-based readers see the key down. Focus
+//! loss releases every held key. Capabilities are seeded in `PostStartup`, so Kitty enabled on
+//! the context during `Startup` is seen.
 //!
-//! Under [`ReleaseKey::Immediate`], legacy terminals report a held key only as OS autorepeat
-//! presses, so it toggles up and down between repeat ticks. Use a [`ReleaseKey::Duration`]
-//! longer than the repeat delay for a sustained hold. Crossterm key events carry no scan codes,
-//! so physical positions are inferred from a US layout and shifted symbols on other layouts may
-//! map to the wrong [`KeyCode`].
-//!
-//! # Migrating to 0.14
-//!
-//! Emulated releases now default to [`ReleaseKey::Immediate`]. Insert
-//! `ReleaseKey::Duration(Duration::from_secs(1))` to restore the previous timeout.
-//! Replace checks for the former marker resource with `!policy.emulate_capabilities(&detected).is_empty()`.
-//! Move systems that depended on the old detection phase to [`InputSet::Post`].
+//! Terminals without key releases report a held key only as autorepeat presses: under
+//! [`ReleaseKey::Immediate`] it toggles between repeats, so use a [`ReleaseKey::Duration`] longer
+//! than the repeat delay for a sustained hold. Crossterm carries no scan codes, so physical
+//! positions are inferred from a US layout and shifted symbols on other layouts may map to the
+//! wrong [`KeyCode`].
 
 mod keyboard_translation;
 mod mapping;
@@ -102,10 +93,8 @@ pub struct Detected(pub Capability);
 /// Selects the keyboard capabilities to emulate.
 #[derive(Debug, Default, Resource, Clone, Copy, PartialEq, Eq)]
 pub enum EmulationPolicy {
-    /// Emulate any capability not yet detected, while still supplementing
-    /// flag-only modifier chords when no matching native modifier key is held.
-    /// That chord synthesis continues even once [`Detected`] is
-    /// [`Capability::ALL`] and [`Self::emulate_capabilities`] reports nothing.
+    /// Emulate any capability not yet detected. Flag-only modifier chords are synthesized even
+    /// once [`Detected`] is [`Capability::ALL`].
     #[default]
     Automatic,
     /// Emulate the selected capabilities.
@@ -127,9 +116,6 @@ impl EmulationPolicy {
     }
 
     /// Whether chord modifier flags may synthesize missing left-hand modifiers.
-    /// Under [`Self::Automatic`], this stays enabled even after native modifier
-    /// keys have been seen so flag-only chords still work without duplicating
-    /// any currently held native modifier.
     pub(super) fn emulate_modifiers(self) -> bool {
         match self {
             Self::Automatic => true,

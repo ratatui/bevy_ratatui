@@ -1,13 +1,4 @@
-//! Terminal controls for the snake example.
-//!
-//! [`bevy_ratatui::RatatuiPlugins`] publishes terminal input as messages such as [`KeyMessage`]. A
-//! useful application boundary is to translate those transport-specific events once into a small
-//! application message such as [`GameCommand`]. Downstream systems can then express intent without
-//! depending on Crossterm key codes, and another input source can emit the same commands later.
-//!
-//! The repeat policy remains application-specific. Snake accepts repeats for directions so held
-//! keys stay responsive, but accepts pause and restart only on the initial press because repeating
-//! those commands would produce several state changes for one physical key hold.
+//! Translates [`KeyMessage`]s into [`GameCommand`]s, so the game rules never see key codes.
 
 use bevy::prelude::*;
 use bevy_ratatui::event::KeyMessage;
@@ -15,24 +6,14 @@ use ratatui::crossterm::event::{KeyCode, KeyEventKind};
 
 use crate::geometry::Direction;
 
-/// Player intent after terminal-specific input has been translated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Message)]
 pub enum GameCommand {
-    /// Queue a turn for the next snake step.
     Turn(Direction),
-    /// Pause or resume the current round.
     TogglePause,
-    /// Start a fresh round on the current board.
     Restart,
-    /// Exit the example.
     Quit,
 }
 
-/// Translates `bevy_ratatui` key messages into application-level commands.
-///
-/// `MessageReader` and `MessageWriter` keep this system independent from the
-/// [`Game`](crate::game::Game) resource. That separation is useful when input mapping and
-/// application behavior need different tests or schedule placement.
 pub fn translate_keyboard_input(
     mut key_messages: MessageReader<KeyMessage>,
     mut game_commands: MessageWriter<GameCommand>,
@@ -44,10 +25,7 @@ pub fn translate_keyboard_input(
     }
 }
 
-/// Maps one terminal key event to player intent.
-///
-/// Movement is the only repeatable intent. One-shot commands reject both repeat and release events
-/// so terminal repeat settings cannot make pause state or round initialization nondeterministic.
+/// Only turns repeat: pause and restart ignore key-repeat events.
 fn command_for_key(code: KeyCode, kind: KeyEventKind) -> Option<GameCommand> {
     if kind == KeyEventKind::Release {
         return None;

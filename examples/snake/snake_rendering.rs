@@ -1,9 +1,4 @@
-//! Complete terminal rendering for the snake.
-//!
-//! Game rules move the snake in whole [`Point`] cells. This module paints stable middle segments
-//! and draws the head and tail partway between logical cells. Keeping those choices together makes
-//! the growth exception and moving-end underlay policy visible without teaching terminal layout
-//! about the representation of [`Snake`].
+//! Draws the snake: stable middle segments, and a head and tail drawn partway between cells.
 
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
@@ -17,12 +12,8 @@ use crate::{
     },
 };
 
-/// Renders stable body cells and independently interpolated head and tail cells.
-///
-/// Growth leaves the previous and current paths at different lengths, so the new tail remains a
-/// stable full cell for that interval instead of interpolating between segments that do not
-/// correspond. Middle segments always remain stable because independently rounding every corner
-/// makes turns shimmer between frames.
+/// Middle segments stay on whole cells, as rounding each through a corner makes turns shimmer.
+/// On growth the tail did not move, so it is drawn as a stable cell too.
 pub fn render_snake(snake: &Snake, movement_progress: f32, board: Rect, buf: &mut Buffer) {
     let movement = snake.movement();
     let segments = snake.segments();
@@ -51,11 +42,6 @@ pub fn render_snake(snake: &Snake, movement_progress: f32, board: Rect, buf: &mu
     }
 }
 
-/// Renders the snake head between two logical board cells.
-///
-/// The head is a two-column by one-row logical cell. During a movement tick this function computes
-/// the fractional terminal cells covered by that rectangle and paints them with eighth-block
-/// glyphs. The body is not drawn here because rounded body interpolation makes turns shimmer.
 fn render_moving_snake_head(
     buf: &mut Buffer,
     board_x: u16,
@@ -68,11 +54,7 @@ fn render_moving_snake_head(
     render_moving_segment(buf, board_x, board_y, motion);
 }
 
-/// Renders the snake tail between two logical board cells.
-///
-/// The tail uses the same coverage projection as the head. Its old cell reveals the board
-/// background as it contracts, while its current cell keeps a body underlay so the tail stays
-/// visually connected to the stable body.
+/// The tail's old cell reveals the board; its current cell keeps a body underlay.
 fn render_moving_snake_tail(
     buf: &mut Buffer,
     board_x: u16,
@@ -85,31 +67,18 @@ fn render_moving_snake_tail(
     render_moving_segment(buf, board_x, board_y, motion);
 }
 
-/// Logical movement being projected between two rendered snake positions.
-///
-/// Grouping geometry with its complete paint policy keeps the horizontal and vertical renderers
-/// focused on axis-specific coverage. Head and tail constructors make their different underlays
-/// visible once instead of routing each paint decision through another enum. Terminal origins and
-/// buffer access remain function arguments because they are rendering effects, not properties of a
-/// snake's movement.
+/// One end of the snake moving between two cells, with what lies under each.
 #[derive(Clone, Copy, Debug)]
 struct EndMotion {
-    /// Snake cell occupied before the latest logical step.
     previous: Point,
-    /// Snake cell occupied after the latest logical step.
     current: Point,
-    /// Fraction of the logical step visible in this frame.
     progress: f32,
-    /// Color painted by full and partial cells.
     color: Color,
-    /// Surface revealed in the cell this end leaves.
     previous_underlay: Underlay,
-    /// Surface already present in the cell this end enters.
     current_underlay: Underlay,
 }
 
 impl EndMotion {
-    /// Creates head motion over body in the old cell and board in the new cell.
     fn head(previous: Point, current: Point, progress: f32) -> Self {
         Self {
             previous,
@@ -121,7 +90,6 @@ impl EndMotion {
         }
     }
 
-    /// Creates tail motion that reveals board while staying connected to the body ahead.
     fn tail(previous: Point, current: Point, progress: f32) -> Self {
         Self {
             previous,
@@ -134,22 +102,15 @@ impl EndMotion {
     }
 }
 
-/// Coverage of one terminal cell along either movement axis.
-///
-/// The axis-specific renderer decides whether leading and trailing mean left and right or top and
-/// bottom. Keeping that distinction at the paint boundary lets the interpolation math stay shared.
+/// How much of one terminal cell a moving segment covers, in eighths, along the movement axis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Coverage {
-    /// The moving segment covers the whole terminal cell.
     Full,
-    /// The segment covers the start of the axis by this many eighths.
     Leading(u8),
-    /// The segment covers the end of the axis by this many eighths.
     Trailing(u8),
 }
 
 impl Coverage {
-    /// Computes the visible portion of one unit cell touched by a moving span.
     fn for_span(start: f32, end: f32, cell_start: f32) -> Self {
         let cell_end = cell_start + 1.0;
         let covered_start = start.max(cell_start);
@@ -170,28 +131,24 @@ impl Coverage {
     }
 }
 
-/// Returns the unit terminal cells touched by a span along either axis.
+/// The terminal cells touched by a span.
 fn covered_cells(start: f32, end: f32) -> std::ops::RangeInclusive<i16> {
     let start = start.floor() as i16;
     let end = (end.ceil() as i16 - 1).max(start);
     start..=end
 }
 
-/// Returns whether one unit terminal cell overlaps a covered span.
 fn cell_overlaps(cell_start: f32, span_start: f32, span_end: f32) -> bool {
     let cell_end = cell_start + 1.0;
     cell_start < span_end && cell_end > span_start
 }
 
-/// Quantizes fractional terminal-cell coverage to the available eighth-block resolution.
+/// Rounds coverage to eighth blocks.
 fn eighths(amount: f32) -> u8 {
     (amount.clamp(0.0, 1.0) * 8.0).round() as u8
 }
 
-/// Draws one moving end after establishing both cells' complete underlay surfaces.
-///
-/// Non-adjacent or unchanged points fall back to one stable cell. This covers initial frames and
-/// avoids applying fractional geometry to malformed interpolation pairs.
+/// Draws one moving end. Points that are not adjacent fall back to one stable cell.
 fn render_moving_segment(buf: &mut Buffer, board_x: u16, board_y: u16, motion: EndMotion) {
     render_moving_underlays(buf, board_x, board_y, motion);
 
@@ -205,10 +162,7 @@ fn render_moving_segment(buf: &mut Buffer, board_x: u16, board_y: u16, motion: E
     }
 }
 
-/// Restores both logical cells before partial glyphs overwrite the moving rectangle.
-///
-/// Ratatui uses frame diffs, so repainting complete underlays prevents stale glyphs or colors from
-/// a wider previous fraction from surviving into the next frame.
+/// Repaints both cells' underlays, so no glyph of a wider previous fraction survives the diff.
 fn render_moving_underlays(buf: &mut Buffer, board_x: u16, board_y: u16, motion: EndMotion) {
     render_underlay_cell(
         buf,
@@ -226,7 +180,6 @@ fn render_moving_underlays(buf: &mut Buffer, board_x: u16, board_y: u16, motion:
     );
 }
 
-/// Converts horizontal interpolation into terminal-column coverage and underlays.
 fn render_horizontal_segment(buf: &mut Buffer, board_x: u16, board_y: u16, motion: EndMotion) {
     let cell_width = f32::from(TERMINAL_COLUMNS_PER_CELL);
     let previous_left = motion.previous.x as f32 * cell_width;
@@ -255,7 +208,6 @@ fn render_horizontal_segment(buf: &mut Buffer, board_x: u16, board_y: u16, motio
     }
 }
 
-/// Converts vertical interpolation into terminal-row coverage for both wide-cell columns.
 fn render_vertical_segment(buf: &mut Buffer, board_x: u16, board_y: u16, motion: EndMotion) {
     let previous_top = motion.previous.y as f32;
     let current_top = motion.current.y as f32;
@@ -278,7 +230,6 @@ fn render_vertical_segment(buf: &mut Buffer, board_x: u16, board_y: u16, motion:
     }
 }
 
-/// Maps axis-neutral leading and trailing coverage to left and right block glyphs.
 fn render_horizontal_coverage(
     buf: &mut Buffer,
     x: u16,
@@ -294,7 +245,6 @@ fn render_horizontal_coverage(
     }
 }
 
-/// Paints one vertical coverage case into one of the logical cell's two terminal columns.
 fn render_vertical_coverage(
     buf: &mut Buffer,
     x: u16,

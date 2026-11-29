@@ -1,21 +1,14 @@
-//! Ways to give the windowed terminal its fonts, using bundled monospace fonts (no system font
-//! discovery; see the licenses under `assets/fonts/`).
+//! Ways to give the windowed terminal its fonts, using the bundled fonts under `assets/fonts/`.
+//! For OS font discovery, see `examples/windowed_system_fonts.rs`.
 //!
-//! Each preset loads its fonts a different way:
 //! - **JetBrains Mono** (4 faces): loaded by the `AssetServer`, with a `FontSource::list` of
 //!   fallback fonts for symbols, RTL scripts, CJK, color emoji and Nerd Fonts icons
-//! - **Hack** (4 faces): embedded with `include_bytes!` and `Font::from_bytes`, so it needs no
-//!   asset files at run time, and given no fallback list
+//! - **Hack** (4 faces): embedded with `include_bytes!`, no fallback list
 //! - **DejaVu Sans Mono** (regular only): one face for every style, with the fallbacks
-//! - **Bevy's default font** (an ASCII subset of Fira Mono): what a terminal uses unconfigured
+//! - **Bevy's default font**: what a terminal uses unconfigured
 //!
-//! A preset without a fallback list may still show scripts its font lacks: Bevy can find them
-//! in other fonts already loaded, here the other presets' fallbacks. Only a list says which
-//! fonts are tried, and in which order.
-//!
-//! The renderer's own test scene (every modifier combination, the color cube, box drawing) is
-//! `bevy_terminal`'s `render_test` example. For OS font discovery (`FontSource::monospace()`,
-//! named system families, and automatic OS fallback), see `examples/windowed_system_fonts.rs`.
+//! A preset without a fallback list may still show scripts its font lacks, since Bevy can find
+//! them in other loaded fonts. Only a list says which fonts are tried, and in which order.
 //!
 //! Run with:
 //! ```sh
@@ -51,7 +44,6 @@ use ratatui::{
     widgets::{Block, Paragraph},
 };
 
-// The embedded preset: the bytes are in the binary, so it needs no asset files at run time.
 const HACK_REGULAR: &[u8] = include_bytes!("../assets/fonts/hack/Hack-Regular.ttf");
 const HACK_BOLD: &[u8] = include_bytes!("../assets/fonts/hack/Hack-Bold.ttf");
 const HACK_ITALIC: &[u8] = include_bytes!("../assets/fonts/hack/Hack-Italic.ttf");
@@ -68,7 +60,7 @@ const FACES: [(&str, Modifier); 4] = [
     ("Bold+Italic", Modifier::BOLD.union(Modifier::ITALIC)),
 ];
 
-/// The presets, in the order `Tab` cycles them, with the label the header shows.
+/// The presets' labels, in the order `Tab` cycles them.
 const PRESETS: [&str; 4] = [
     "JetBrains Mono (4 faces, AssetServer + FontSource::list fallbacks)",
     "Hack (4 faces, embedded with include_bytes!, no fallback list)",
@@ -76,13 +68,11 @@ const PRESETS: [&str; 4] = [
     "Bevy default font (Fira Mono ASCII subset, no fallback list)",
 ];
 
-/// The fonts of each preset, loaded once.
 #[derive(Resource)]
 struct FontLibrary([FontFaces; PRESETS.len()]);
 
 #[derive(Resource)]
 struct DemoState {
-    /// An index into [`PRESETS`].
     preset: usize,
     font_size: f32,
     cursor_style: CursorStyle,
@@ -105,7 +95,6 @@ impl Default for DemoState {
     }
 }
 
-/// The lines shown, which never change, and the line the cursor sits on.
 #[derive(Resource)]
 struct Showcase {
     lines: Vec<Line<'static>>,
@@ -133,13 +122,11 @@ fn main() -> AppExit {
         ))
         .init_resource::<DemoState>()
         .insert_resource(showcase())
-        // `RatatuiContext` is created in `PreStartup`, so `Startup` can configure it directly.
         .add_systems(Startup, setup_fonts)
         .add_systems(Update, (handle_input, draw_showcase).chain())
         .run()
 }
 
-/// Loads each preset's fonts and applies the first.
 fn setup_fonts(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
@@ -180,7 +167,6 @@ fn setup_fonts(
     // One face: bold and italic text is drawn with it too.
     let dejavu = FontFaces::regular(with_fallbacks(dejavu, &fallbacks[1..]));
 
-    // What `TerminalRenderConfig::default()` already has.
     let bevy_default = FontFaces::default();
 
     let library = FontLibrary([jetbrains, hack, dejavu, bevy_default]);
@@ -202,8 +188,7 @@ fn handle_input(
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     let page = i32::from(state.page_height.max(1));
 
-    // A wheel reports lines and a touchpad pixels, often a fraction of a line at a time: the
-    // fraction is kept for the next event.
+    // A touchpad scrolls a fraction of a line at a time; the fraction is kept.
     for event in wheel.read() {
         state.wheel_lines -= match event.unit {
             MouseScrollUnit::Line => event.y,
@@ -287,7 +272,6 @@ fn label(text: &str) -> Span<'static> {
     Span::styled(text.to_owned(), Style::new().fg(Color::DarkGray))
 }
 
-/// The lines of the showcase, built once: nothing in them depends on the font chosen.
 fn showcase() -> Showcase {
     let mut lines: Vec<Line<'static>> = Vec::new();
 

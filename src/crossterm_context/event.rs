@@ -1,38 +1,14 @@
-//! Event handling.
-//!
-//! This module provides a plugin for handling events, and a wrapper around
-//! `crossterm::event::KeyEvent`.
-//!
-//! # Example
-//!
-//! ```rust
-//! use bevy::{app::AppExit, prelude::*};
-//! use bevy_ratatui::event::KeyMessage;
-//! use ratatui::crossterm::event::KeyCode;
-//!
-//! fn keyboard_input_system(mut messages: MessageReader<KeyMessage>, mut exit: MessageWriter<AppExit>) {
-//!     for message in messages.read() {
-//!         match message.code {
-//!             KeyCode::Char('q') | KeyCode::Esc => {
-//!                 exit.write_default();
-//!             }
-//!             _ => {}
-//!         }
-//!     }
-//! }
-//! ```
+//! Terminal events, read from crossterm and sent as Bevy messages.
 use std::time::Duration;
 
 use bevy::{app::AppExit, prelude::*};
 use ratatui::crossterm::event::{self, Event::Key, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::Size;
 
-/// A plugin for handling events.
-///
-/// This plugin reads events from the terminal environment and forwards them as Bevy messages using the
-/// `KeyMessage` message.
+/// Reads terminal events in `PreUpdate` and sends each as a [`CrosstermMessage`] and as the
+/// message for its kind.
 pub struct EventPlugin {
-    /// Adds an input handler that signals bevy to exit when an interrupt keypress (control+c) is read.
+    /// Exit the app when Ctrl+C is read.
     pub control_c_interrupt: bool,
 }
 
@@ -65,7 +41,6 @@ impl Plugin for EventPlugin {
     }
 }
 
-/// Orders the public input extension points in the schedule that emits terminal messages.
 fn configure_input_sets(app: &mut App) {
     app.configure_sets(
         PreUpdate,
@@ -79,18 +54,8 @@ fn configure_input_sets(app: &mut App) {
     );
 }
 
-/// Input-processing phases ordered within [`PreUpdate`].
-///
-/// Bevy configures system-set ordering separately for each schedule. Systems using these extension
-/// points must therefore be added to `PreUpdate` for the ordering below to apply:
-///
-/// ```
-/// # use bevy::prelude::*;
-/// # use bevy_ratatui::event::{InputSet, KeyMessage};
-/// # fn handle_keys(_: MessageReader<KeyMessage>) {}
-/// # let mut app = App::new();
-/// app.add_systems(PreUpdate, handle_keys.in_set(InputSet::Post));
-/// ```
+/// Input phases, in this order. They are configured in [`PreUpdate`] only, so add systems that
+/// use them to that schedule.
 #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
 pub enum InputSet {
     /// Run before any input messages are emitted.
@@ -103,41 +68,37 @@ pub enum InputSet {
     Post,
 }
 
-/// A message that is sent whenever an event is read from crossterm.
+/// Any crossterm event.
 #[derive(Message, Deref, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct CrosstermMessage(pub event::Event);
 
-/// A message that is sent whenever a key event is read from crossterm.
+/// A key event.
 #[derive(Message, Deref, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct KeyMessage(pub event::KeyEvent);
 
-/// A message that is sent whenever a mouse event is read from crossterm.
+/// A mouse event.
 #[derive(Message, Deref, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct MouseMessage(pub event::MouseEvent);
 
-/// A message that is sent when the terminal gains or loses focus.
-///
-/// Requires focus reporting, which `TranslationPlugin` enables, as does
-/// [`CrosstermContext::enable_focus_reporting`](crate::context::CrosstermContext::enable_focus_reporting).
-/// Each poll batch of terminal events ends at a focus change.
+/// The terminal gained or lost focus. Requires focus reporting, which `TranslationPlugin` and
+/// [`CrosstermContext::enable_focus_reporting`](crate::context::CrosstermContext::enable_focus_reporting)
+/// enable.
 #[derive(Message, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum FocusMessage {
     Gained,
     Lost,
 }
 
-/// An event that is sent when the terminal is resized.
+/// The terminal was resized.
 #[derive(Message, Deref, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ResizeMessage(pub Size);
 
-/// An event that is sent when text is pasted into the terminal.
+/// Text was pasted into the terminal.
 #[derive(Message, Deref, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct PasteMessage(pub String);
 
-/// System that reads events from crossterm and forwards them as Bevy messages.
-///
-/// A batch ends after a `FocusLost` or `FocusGained` event, so input on either side of a
-/// focus change is handled on separate frames.
+/// Reads pending crossterm events and sends them as Bevy messages. A batch ends after a focus
+/// change, so input on either side of it is handled on separate frames.
 pub fn crossterm_event_system(
     mut messages: MessageWriter<CrosstermMessage>,
     mut keys: MessageWriter<KeyMessage>,
@@ -177,7 +138,6 @@ pub fn crossterm_event_system(
     Ok(())
 }
 
-/// System that sends an `AppExit` message when `Ctrl+C` is pressed.
 fn control_c_interrupt_system(
     mut key_messages: MessageReader<KeyMessage>,
     mut exit: MessageWriter<AppExit>,
@@ -196,7 +156,6 @@ fn control_c_interrupt_system(
 mod tests {
     use super::*;
 
-    /// Execution trace used to verify the schedule contract exposed by [`InputSet`].
     #[derive(Default, Resource)]
     struct InputOrder(Vec<InputSet>);
 

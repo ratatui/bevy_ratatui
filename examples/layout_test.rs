@@ -1,23 +1,8 @@
-//! A layout stress test: layouts nested inside layouts, every constraint and flex mode next to
-//! each other, and every widget Ratatui ships positioned by a layout.
+//! A layout stress test, drawn by one draw system. It opens on the `widgets` page.
 //!
-//! Where the `layout` example shows the pattern to reach for in an app, this one leans on the
-//! layout engine as hard as it can from a Bevy app:
-//!
-//! - The `nesting` page splits recursively, changing direction and constraint mix at every level,
-//!   so one frame can end up holding hundreds of nested regions. The depth is adjustable at
-//!   runtime.
-//! - The `constraints` and `flex` pages put every `Constraint` variant, every `Flex` mode, both
-//!   kinds of `Spacing` and a margin side by side, each region labelled with the size it was
-//!   given.
-//! - The `widgets` page positions every widget in the Ratatui library with nested layouts, down to
-//!   a popup centered by a layout and punched out with `Clear`. Only two are left out: the
-//!   calendar, which sits behind a Ratatui feature flag, and `Fill`, which is newer than the
-//!   Ratatui this crate asks for.
-//!
-//! Every page is drawn by the same single draw system, from data that ordinary Bevy systems keep
-//! in resources. The footer reports how many regions the page's layouts produced. It opens on the
-//! `widgets` page; Tab walks through the rest.
+//! - `nesting`: recursive splits, changing direction and constraints at every level.
+//! - `constraints` and `flex`: every `Constraint`, `Flex` mode and `Spacing`, side by side.
+//! - `widgets`: every Ratatui widget (except the calendar and `Fill`) placed by nested layouts.
 //!
 //! Keys:
 //! - Tab & BackTab, or Left & Right: change page
@@ -69,7 +54,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Which page is on screen. The tab bar is a layout region like any other.
+/// Which page is on screen.
 #[derive(Resource)]
 struct Pages {
     selected: usize,
@@ -81,7 +66,6 @@ impl Pages {
     const NESTING: usize = 0;
     const CONSTRAINTS: usize = 1;
     const FLEX: usize = 2;
-    /// The page the app opens on.
     const WIDGETS: usize = 3;
 
     fn step(&mut self, delta: isize) {
@@ -114,14 +98,12 @@ impl Default for Nesting {
     }
 }
 
-/// Data for the widgets that show something moving, fed by a normal system rather than by the
-/// draw system.
+/// Data for the animated widgets.
 #[derive(Resource)]
 struct Animation {
     elapsed: f32,
     /// Rolling window used by the sparkline and the bar charts.
     samples: Vec<u64>,
-    /// Points for the chart.
     points: Vec<(f64, f64)>,
 }
 
@@ -144,7 +126,7 @@ impl Default for Animation {
     }
 }
 
-/// The state of the stateful widgets lives in the ECS, not in the draw system.
+/// The state of the stateful widgets.
 #[derive(Resource)]
 struct Widgets {
     list: ListState,
@@ -165,7 +147,7 @@ impl Default for Widgets {
 }
 
 impl Widgets {
-    /// Move every selection at once, so one pair of keys drives the whole page.
+    /// Move every selection at once.
     fn step(&mut self, delta: isize) {
         self.list.select(Some(step_index(
             self.list.selected(),
@@ -234,8 +216,7 @@ fn input_system(
     }
 }
 
-/// The only system that draws: it splits the frame, dispatches the body to the selected page, and
-/// puts the popup on top.
+/// The only system that draws.
 fn draw_system(
     mut context: ResMut<RatatuiContext>,
     pages: Res<Pages>,
@@ -304,18 +285,16 @@ fn render_footer(
         format!("{}x{}  {regions} regions", terminal.width, terminal.height)
     };
 
-    // Two widgets share this row, so check there is room for both before drawing the second one.
+    // Two widgets share this row: draw the second only if both fit.
     if area.width as usize >= keys.len() + status.len() + 2 {
         frame.render_widget(Line::raw(status).right_aligned(), area);
     }
 }
 
-/// Split the area again and again, changing direction and constraint mix at every level, and
-/// return the number of leaves drawn.
+/// Splits the area recursively and returns the number of leaves drawn.
 ///
-/// This uses `Layout::split` rather than `Layout::areas` because the number of regions is decided
-/// at runtime. The `Rc<[Rect]>` it hands back is fine as long as it stays inside the frame; only
-/// holding on to it, in a resource or a component, is a problem.
+/// `Layout::split` is used because the number of regions is decided at runtime; its `Rc<[Rect]>`
+/// is fine as long as it is not stored.
 fn render_nesting(frame: &mut Frame, area: Rect, depth: usize, path: &str) -> usize {
     // Stop splitting once a region can no longer hold a border and a label.
     if depth == 0 || area.width < 10 || area.height < 4 {
@@ -460,7 +439,6 @@ fn render_flex(frame: &mut Frame, area: Rect) -> usize {
         ),
     ];
 
-    // Two levels before the demos even start: the page is halved, then each half holds its rows.
     let [left, right] = Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)])
         .spacing(Spacing::Space(1))
         .areas(area);
@@ -469,11 +447,9 @@ fn render_flex(frame: &mut Frame, area: Rect) -> usize {
     render_demo_rows(frame, left, first) + render_demo_rows(frame, right, second)
 }
 
-/// Draw one row per layout: a label on the left, then the regions that layout produces, each
-/// showing the width it was given.
+/// Draws one row per layout: a label, then the regions it produces with their widths.
 fn render_demo_rows(frame: &mut Frame, area: Rect, rows: &[(&str, Layout)]) -> usize {
-    // Rows are three high when the page can afford it and two high when it cannot, so the demo
-    // adapts to the terminal instead of dropping rows off the bottom.
+    // Rows shrink from three high to two when the page is short.
     let row_height = if area.height >= rows.len() as u16 * 3 {
         3
     } else {
@@ -535,7 +511,6 @@ const PROSE: [&str; 13] = [
     "Press p for a popup centered by a layout and cleared out of the frame below it.",
 ];
 
-/// Every widget Ratatui ships, placed by nested layouts.
 fn render_widgets(
     frame: &mut Frame,
     area: Rect,
@@ -790,8 +765,7 @@ fn render_logos(frame: &mut Frame, area: Rect) -> usize {
     2
 }
 
-/// Centering with layouts: one `Flex::Center` split per axis, then `Clear` to punch a hole in
-/// whatever the page already drew.
+/// Centered with one `Flex::Center` split per axis, then `Clear`ed.
 fn render_popup(frame: &mut Frame, area: Rect) -> usize {
     let [area] = Layout::horizontal([Constraint::Percentage(60)])
         .flex(Flex::Center)

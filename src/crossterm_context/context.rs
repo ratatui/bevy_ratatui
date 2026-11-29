@@ -88,12 +88,8 @@ impl Session {
     }
 }
 
-/// Ratatui context that draws to the terminal using crossterm and restores it at most once.
-///
-/// It dereferences to the Ratatui [`Terminal`]. Call [`draw`](Terminal::draw) on it once per
-/// frame, from one system in `Update`: a second `draw` in the same frame starts from a cleared
-/// buffer and erases what the first one drew. To let several systems draw parts of one frame,
-/// see [Drawing a frame](crate#drawing-a-frame).
+/// The context of the crossterm backend: a Ratatui [`Terminal`] that restores the terminal at
+/// most once. See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
 #[derive(Resource, Deref, DerefMut, Debug)]
 pub struct CrosstermContext {
     #[deref]

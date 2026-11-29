@@ -1,12 +1,6 @@
-//! Framework-independent snake rules and state.
+//! The snake rules and state, independent of Bevy systems and the terminal.
 //!
-//! This module deliberately avoids terminal and Bevy system concerns. The rest of the example can
-//! resize the board, send commands, and render frames, but this module owns the rules that decide
-//! whether the snake moved, ate food, collided, paused, or restarted.
-//!
-//! A collision is reported to [`crate::game_loop`], which owns the real-time correction window.
-//! Keeping that timer out of this module lets rule tests advance one logical cell at a time without
-//! constructing a Bevy app or Ratatui buffer.
+//! A collision is only reported: [`crate::game_loop`] owns the real-time correction window.
 
 use std::time::Duration;
 
@@ -22,79 +16,50 @@ use crate::{
     snake::Snake,
 };
 
-/// Fallback board width before the first terminal-size sync.
+/// Fallback board size before the first terminal-size sync.
 pub const DEFAULT_BOARD_WIDTH: i16 = 48;
-/// Fallback board height before the first terminal-size sync.
 pub const DEFAULT_BOARD_HEIGHT: i16 = 48;
-/// Initial delay between logical movement steps.
 pub const BASE_STEP_DURATION: Duration = Duration::from_millis(140);
-/// Per-level reduction in delay between movement steps.
 const LEVEL_STEP_REDUCTION: Duration = Duration::from_millis(15);
-/// Fastest movement cadence, preventing high levels from becoming unrenderable.
+/// Fastest movement cadence.
 const MIN_STEP_DURATION: Duration = Duration::from_millis(60);
-/// Base score awarded for food before applying the current level multiplier.
 const POINTS_PER_FOOD: u32 = 10;
-/// Score interval at which movement advances to the next level.
 const POINTS_PER_LEVEL: u32 = 50;
 
-/// Current round state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GameStatus {
-    /// The movement timer can advance the snake.
     Playing,
 
-    /// The round is suspended until the player resumes.
     Paused,
 
-    /// The round ended through wall or self collision.
     GameOver,
 }
 
 /// Result of one whole-cell movement attempt.
-///
-/// The Bevy loop uses this result to apply real-time policy without exposing timers to the
-/// framework-independent rule model. In particular, [`Self::Collision`] lets the runtime decide
-/// whether to offer a short correction window before ending the round.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StepOutcome {
-    /// The snake moved without eating.
     Moved,
 
-    /// The snake ate food, grew, and scored.
     AteFood,
 
-    /// The proposed head position intersects a wall or surviving body segment.
     Collision,
 
-    /// The game was paused or already over.
     Noop,
 }
 
-/// Complete mutable state for one snake session.
-///
-/// The high score is session state and survives restarts. The score, snake, food, and status belong
-/// to the current round. Keeping both in one Bevy resource makes the example easy to inspect while
-/// still keeping rule updates local to this type. `bevy_ratatui` does not require one state
-/// resource; this example uses one because input, timing, and rendering systems all need a shared
-/// model and these methods keep Bevy scheduling out of the rules.
+/// The state of one session: the current round, and the high score, which survives restarts.
 #[derive(Debug, Resource)]
 pub struct Game {
-    /// Logical bounds used by movement, collision, and food placement.
     board: Board,
 
-    /// Logical snake geometry, latest movement snapshot, and accepted future turns.
     snake: Snake,
 
-    /// Unoccupied board cell containing food, or `None` after filling the board.
     food: Option<Point>,
 
-    /// Score accumulated during the current round.
     score: u32,
 
-    /// Highest score reached by any round in this process.
     high_score: u32,
 
-    /// Lifecycle state controlling whether logical movement can advance.
     status: GameStatus,
 }
 
@@ -105,7 +70,6 @@ impl Default for Game {
 }
 
 impl Game {
-    /// Creates a game using the fallback board size.
     pub fn new() -> Self {
         Self::new_with_board_and_high_score(
             Board::new(DEFAULT_BOARD_WIDTH, DEFAULT_BOARD_HEIGHT),
@@ -113,7 +77,6 @@ impl Game {
         )
     }
 
-    /// Creates a fresh round while carrying process-level score state across restarts.
     fn new_with_board_and_high_score(board: Board, high_score: u32) -> Self {
         let mut game = Self {
             board,
@@ -127,18 +90,12 @@ impl Game {
         game
     }
 
-    /// Starts a new round on the current board and keeps the session high score.
     pub fn restart(&mut self) {
         self.restart_on_board(self.board);
     }
 
-    /// Starts a new round when the terminal-sized board changes.
-    ///
-    /// The example chooses restart-on-resize instead of scaling active coordinates. That keeps the
-    /// game rules simple enough to study and avoids surprising partial snakes after a resize.
-    ///
-    /// Boards too narrow for [`Snake::new`] are ignored, as are unchanged boards. Returns whether
-    /// the current round was restarted on a different board.
+    /// Restarts the round on a different board and returns whether it did. Unchanged boards and
+    /// boards too narrow for [`Snake::new`] are ignored.
     pub fn resize_board(&mut self, board: Board) -> bool {
         if self.board != board && Snake::can_start_on(board) {
             self.restart_on_board(board);
@@ -148,15 +105,12 @@ impl Game {
         false
     }
 
-    /// Replaces all round state while preserving the session high score.
     fn restart_on_board(&mut self, board: Board) {
         let high_score = self.high_score;
         *self = Self::new_with_board_and_high_score(board, high_score);
     }
 
-    /// Toggles a live round between playing and paused.
-    ///
-    /// Game-over is intentionally stable: only an explicit restart creates another round.
+    /// Toggles between playing and paused; game over stays until a restart.
     pub fn toggle_pause(&mut self) {
         self.status = match self.status {
             GameStatus::Playing => GameStatus::Paused,
@@ -165,11 +119,7 @@ impl Game {
         };
     }
 
-    /// Queues a direction for the next movement step.
-    ///
-    /// The queue prevents dropped quick turns, while the reversal checks prevent the snake from
-    /// turning directly into itself between ticks. Reversal is checked against the last queued turn
-    /// when one exists, so `Right -> Up -> Left` is accepted but `Right -> Up -> Down` is rejected.
+    /// Queues a turn for the next step; see [`Snake::queue_turn`].
     pub fn queue_turn(&mut self, direction: Direction) -> bool {
         if self.status != GameStatus::Playing {
             return false;
@@ -179,10 +129,6 @@ impl Game {
     }
 
     /// Advances the snake by one logical step.
-    ///
-    /// This method is the framework-independent rule boundary used by the Bevy game loop. It
-    /// updates the current round and returns a small outcome that tests can assert without
-    /// inspecting rendering state.
     pub fn step(&mut self) -> StepOutcome {
         if self.status != GameStatus::Playing {
             return StepOutcome::Noop;
@@ -207,9 +153,7 @@ impl Game {
         }
     }
 
-    /// Returns the current movement cadence.
-    ///
-    /// Higher levels shorten the timer duration down to a fixed floor.
+    /// The movement cadence, which shortens with the level down to a floor.
     pub fn step_duration(&self) -> Duration {
         let reduction = LEVEL_STEP_REDUCTION * self.level().saturating_sub(1);
         BASE_STEP_DURATION
@@ -217,53 +161,44 @@ impl Game {
             .max(MIN_STEP_DURATION)
     }
 
-    /// Returns the one-based speed and scoring multiplier derived from the current score.
     pub fn level(&self) -> u32 {
         self.score / POINTS_PER_LEVEL + 1
     }
 
-    /// Returns whether the game is currently accepting movement steps.
     pub fn is_playing(&self) -> bool {
         self.status == GameStatus::Playing
     }
 
-    /// Returns the logical board used by the current round.
     pub fn board(&self) -> Board {
         self.board
     }
 
-    /// Returns the logical snake and its latest movement snapshot.
     pub fn snake(&self) -> &Snake {
         &self.snake
     }
 
-    /// Returns the current food cell, or `None` after filling the board.
+    /// The food cell, or `None` after filling the board.
     pub fn food(&self) -> Option<Point> {
         self.food
     }
 
-    /// Returns the score accumulated during the current round.
     pub fn score(&self) -> u32 {
         self.score
     }
 
-    /// Returns the highest score reached during this process.
     pub fn high_score(&self) -> u32 {
         self.high_score
     }
 
-    /// Returns the current round lifecycle state.
     pub fn status(&self) -> GameStatus {
         self.status
     }
 
-    /// Places food with process randomness after construction or growth.
     fn spawn_food(&mut self) {
         let mut rng = rand::rng();
         self.spawn_food_with_rng(&mut rng);
     }
 
-    /// Places food using an injected random source so placement policy remains testable.
     fn spawn_food_with_rng(&mut self, rng: &mut impl Rng) {
         let free_cells = self.free_cells();
         if free_cells.is_empty() {
@@ -276,10 +211,7 @@ impl Game {
         self.food = Some(free_cells[index]);
     }
 
-    /// Collects legal food positions in stable board order before random selection.
-    ///
-    /// Allocating here is acceptable for this example because food placement is infrequent and the
-    /// explicit list makes the occupied-cell rule easier to inspect than rejection sampling.
+    /// The cells not occupied by the snake.
     fn free_cells(&self) -> Vec<Point> {
         let mut cells = Vec::new();
         for y in 0..self.board.height() {
@@ -293,13 +225,12 @@ impl Game {
         cells
     }
 
-    /// Ends the current round and commits its score to session state.
     fn end_game(&mut self) {
         self.status = GameStatus::GameOver;
         self.high_score = self.high_score.max(self.score);
     }
 
-    /// Ends the current round after the runtime rejects or expires a collision correction.
+    /// Ends the round after a collision was not corrected.
     pub fn end_after_collision(&mut self) {
         self.end_game();
     }
@@ -307,12 +238,10 @@ impl Game {
 
 #[cfg(test)]
 impl Game {
-    /// Places deterministic food without invoking the random production policy.
     pub fn place_food_for_test(&mut self, point: Point) {
         self.food = Some(point);
     }
 
-    /// Replaces snake geometry while preserving the invariants expected by movement and rendering.
     pub fn replace_snake_for_test(&mut self, snake: VecDeque<Point>, direction: Direction) {
         self.snake.replace_segments_for_test(snake, direction);
     }
@@ -328,7 +257,6 @@ mod tests {
         snake::STARTING_LENGTH,
     };
 
-    /// Establishes score-dependent test scenarios without weakening production visibility.
     fn set_score(game: &mut Game, score: u32) {
         game.score = score;
         game.high_score = game.high_score.max(score);
