@@ -151,3 +151,32 @@ fn control_c_interrupt_system(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default, Resource)]
+    struct InputOrder(Vec<InputSet>);
+
+    #[test]
+    fn input_sets_run_in_order_during_pre_update() {
+        let order = [
+            InputSet::Pre,
+            InputSet::EmitCrossterm,
+            InputSet::EmitBevy,
+            InputSet::Post,
+        ];
+        let mut app = App::new();
+        configure_input_sets(&mut app);
+        app.init_resource::<InputOrder>();
+        // Added last set first, so the order comes from the sets and not from insertion.
+        for set in order.iter().rev().cloned() {
+            let ran = set.clone();
+            let record = move |mut order: ResMut<InputOrder>| order.0.push(ran.clone());
+            app.add_systems(PreUpdate, record.in_set(set));
+        }
+        app.update();
+        assert_eq!(app.world().resource::<InputOrder>().0, order);
+    }
+}

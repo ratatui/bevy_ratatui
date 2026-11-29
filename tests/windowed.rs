@@ -347,6 +347,23 @@ fn a_minimized_window_keeps_its_grid() {
 }
 
 #[test]
+fn a_grid_too_large_to_draw_is_fitted_on_the_next_frame() {
+    // The 80 columns the context starts with, in a font far too large for them.
+    let mut app = app();
+    app.add_systems(
+        PostStartup,
+        |mut config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>| {
+            config.sizing = TerminalSizing::font(200.0);
+        },
+    );
+    frames(&mut app, 1);
+    assert!(matches!(status(&mut app), TerminalStatus::Failed(_)));
+    frames(&mut app, 1);
+    let geometry = ready(&mut app);
+    assert!(geometry.grid().width < 80, "the grid was fitted");
+}
+
+#[test]
 fn a_fractional_scale_fills_every_column_that_fits() {
     let mut app = app();
     window(&mut app, |window| {
