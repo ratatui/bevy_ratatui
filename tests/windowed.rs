@@ -123,7 +123,17 @@ fn image(app: &mut App) -> Handle<Image> {
 #[cfg(feature = "crossterm")]
 #[test]
 fn groups_only_install_their_own_backend() {
-    use bevy_ratatui::{TerminalPlugins, event::EventPlugin, translation::TranslationPlugin};
+    use bevy_ratatui::{
+        TerminalContextPlugin, TerminalPlugins, WindowedContextPlugin, WindowedPlugins,
+        event::EventPlugin, translation::TranslationPlugin,
+    };
+    // Neither group names the other backend's plugins, not even disabled.
+    let group = WindowedPlugins.build();
+    assert!(!group.contains::<EventPlugin>() && !group.contains::<TranslationPlugin>());
+    assert!(!group.contains::<TerminalContextPlugin>());
+    let group = TerminalPlugins.build();
+    assert!(!group.contains::<WindowedPlugin>() && !group.contains::<WindowedContextPlugin>());
+
     let mut windowed = app();
     assert!(!windowed.is_plugin_added::<EventPlugin>());
     assert!(!windowed.is_plugin_added::<TranslationPlugin>());

@@ -2,6 +2,10 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use ratatui::{CompletedFrame, Frame};
 
 /// Draw with either group's concrete context, without owning a second session.
+///
+/// It borrows every compiled context type mutably, present or not, so a system that takes it
+/// cannot also take `Res` or `ResMut` of `CrosstermContext` or `WindowedContext`. For more of the
+/// `Terminal` API than [`draw`](Self::draw), use the concrete context instead.
 #[derive(SystemParam)]
 pub struct RatatuiContext<'w> {
     #[cfg(feature = "crossterm")]
@@ -11,11 +15,12 @@ pub struct RatatuiContext<'w> {
 }
 
 impl RatatuiContext<'_> {
-    /// Render one frame. Exactly one backend context must exist.
+    /// Render one frame. Exactly one backend context must exist. Errors are Bevy errors; for the
+    /// backend's own error type, draw through the concrete context.
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> Result<CompletedFrame<'_>> {
         #[cfg(all(feature = "crossterm", feature = "windowed"))]
         if self.terminal.is_some() && self.windowed.is_some() {
-            return Err("multiple Ratatui contexts".into());
+            return Err("multiple Ratatui contexts: use one backend per app".into());
         }
         #[cfg(feature = "crossterm")]
         if let Some(ctx) = &mut self.terminal {
