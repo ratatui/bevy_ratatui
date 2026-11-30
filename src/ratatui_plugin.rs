@@ -53,8 +53,8 @@ impl RatatuiContext<'_> {
 /// by an [`ApplyDeferred`] if `auto_insert_apply_deferred` is off). Initial `OnEnter` systems run
 /// before `PreStartup`, so they need a context inserted before `App::run`.
 ///
-/// In windowed builds, `TerminalRenderConfig` exists only if `WindowedPlugin` was added before the
-/// context was inserted, and `TerminalTexture` only if `Assets<Image>` also existed then (as with
-/// `DefaultPlugins`, or `AssetPlugin` plus `init_asset::<Image>()`).
+/// With the windowed backend, `TerminalRenderConfig` exists only if `WindowedPlugin` was added
+/// before the context was inserted, and `TerminalTexture` only if `Assets<Image>` also existed
+/// then (as with `DefaultPlugins`, or `AssetPlugin` plus `init_asset::<Image>()`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContextSystems;

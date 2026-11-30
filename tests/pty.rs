@@ -260,11 +260,15 @@ mod scenario {
                 let new = CrosstermContext::init().expect("resumed context");
                 assert!(new.enable_kitty_protocol().expect("kitty resumed"));
                 new.enable_mouse_capture().expect("mouse resumed");
-                // `TranslationPlugin` starts on a context that cannot report focus; the app then
-                // drops that stale context.
+                // `TranslationPlugin` starts on a context that cannot report focus, the neutral
+                // draw refuses it without rendering, and the app then drops that stale context.
                 App::new()
                     .insert_resource(old)
                     .add_plugins(TranslationPlugin)
+                    .add_systems(Update, |mut context: bevy_ratatui::RatatuiContext| {
+                        let drawn = context.draw(|_| panic!("drew with a stale context"));
+                        assert!(drawn.is_err(), "a stale context drew");
+                    })
                     .update();
                 eprint!("<STALE-DROPPED>");
                 assert!(new.kitty_enabled());

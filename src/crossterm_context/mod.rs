@@ -21,7 +21,9 @@ impl PluginGroup for TerminalPlugins {
     }
 }
 
-/// Create the terminal session in `PreStartup` and end it on `AppExit`.
+/// Create the terminal session in [`ContextSystems`] unless one exists, and end it in
+/// [`bevy::app::OnAppExitSystems`]: following Bevy's convention, write [`AppExit`] before that set.
+/// The flags apply only to a context this plugin creates, not to one the app inserted first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TerminalContextPlugin {
     /// Enable the Kitty keyboard protocol if the terminal supports it.

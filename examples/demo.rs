@@ -33,7 +33,7 @@ fn main() -> Result<()> {
     let mut app = App::new();
 
     let windowed = cfg!(feature = "windowed")
-        && (!cfg!(feature = "crossterm") || std::env::args().any(|arg| arg == "--windowed"));
+        && (!cfg!(feature = "crossterm") || std::env::args_os().any(|arg| arg == "--windowed"));
     #[cfg(feature = "crossterm")]
     if !windowed {
         app.add_plugins((
