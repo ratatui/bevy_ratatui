@@ -1,5 +1,3 @@
-use std::io;
-
 use bevy::prelude::*;
 use bevy_terminal_ratatui::RatatuiBackend;
 use ratatui::Terminal;
@@ -25,27 +23,5 @@ impl WindowedContext {
     /// [`WindowedPlugin`](crate::windowed::WindowedPlugin) fits it to the primary window.
     pub fn init() -> Result<Self> {
         Ok(Self(Terminal::new(RatatuiBackend::new(80, 24))?))
-    }
-
-    /// Always `Ok(false)`: the windowed renderer uses Bevy keyboard input.
-    pub fn enable_kitty_protocol(&self) -> io::Result<bool> {
-        Ok(false)
-    }
-
-    /// Always `false`: the windowed renderer uses Bevy keyboard input.
-    pub fn kitty_enabled(&self) -> bool {
-        false
-    }
-
-    /// No-op: the windowed renderer uses Bevy mouse input.
-    #[cfg(feature = "mouse")]
-    pub fn enable_mouse_capture(&self) -> io::Result<()> {
-        Ok(())
-    }
-
-    /// Always `false`: the windowed renderer uses Bevy mouse input.
-    #[cfg(feature = "mouse")]
-    pub fn mouse_enabled(&self) -> bool {
-        false
     }
 }

@@ -1,5 +1,5 @@
-//! A counter drawn with the `RatatuiContext`, with messages and states, in a terminal or (with
-//! the `windowed` feature) a window.
+//! A counter drawn with the same `RatatuiContext` system in either backend.
+//! With both features, pass `--windowed` to open a window instead of the terminal.
 //!
 //! Keys:
 //! - Left & Right: modify the counter
@@ -7,16 +7,16 @@
 //! - P: panic (tests the color_eyre panic hooks)
 
 use core::panic;
-#[cfg(not(feature = "windowed"))]
+#[cfg(feature = "crossterm")]
 use std::time::Duration;
 
 use bevy::{app::AppExit, diagnostic::FrameCount, prelude::*};
-#[cfg(not(feature = "windowed"))]
+#[cfg(feature = "crossterm")]
 use bevy::{app::ScheduleRunnerPlugin, state::app::StatesPlugin};
-#[cfg(not(feature = "windowed"))]
+use bevy_ratatui::RatatuiContext;
+#[cfg(feature = "crossterm")]
 use bevy_ratatui::event::KeyMessage;
-use bevy_ratatui::{RatatuiContext, RatatuiPlugins};
-#[cfg(not(feature = "windowed"))]
+#[cfg(feature = "crossterm")]
 use ratatui::crossterm::event::KeyEventKind;
 use ratatui::widgets::{FrameExt, Widget};
 use ratatui::{
@@ -32,28 +32,28 @@ fn main() -> Result<()> {
 
     let mut app = App::new();
 
-    #[cfg(not(feature = "windowed"))]
-    app.add_plugins((
-        MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f32(
-            1. / 60.,
-        ))),
-        StatesPlugin,
-        RatatuiPlugins::default(),
-    ))
-    .add_systems(Update, keyboard_input_system.before(update_counter_system));
+    let windowed = cfg!(feature = "windowed")
+        && (!cfg!(feature = "crossterm") || std::env::args().any(|arg| arg == "--windowed"));
+    #[cfg(feature = "crossterm")]
+    if !windowed {
+        app.add_plugins((
+            MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f32(
+                1. / 60.,
+            ))),
+            StatesPlugin,
+            bevy_ratatui::TerminalPlugins,
+        ))
+        .add_systems(Update, keyboard_input_system.before(update_counter_system));
+    }
 
     #[cfg(feature = "windowed")]
-    app.add_plugins((
-        DefaultPlugins,
-        RatatuiPlugins {
-            enable_input_forwarding: true,
-            ..default()
-        },
-    ))
-    .add_systems(
-        Update,
-        keyboard_input_system_windowed.before(update_counter_system),
-    );
+    if windowed {
+        app.add_plugins((DefaultPlugins, bevy_ratatui::WindowedPlugins))
+            .add_systems(
+                Update,
+                keyboard_input_system_windowed.before(update_counter_system),
+            );
+    }
 
     app.init_resource::<BackgroundColor>()
         .init_resource::<Counter>()
@@ -71,7 +71,7 @@ fn main() -> Result<()> {
 }
 
 fn ui_system(
-    mut context: ResMut<RatatuiContext>,
+    mut context: RatatuiContext,
     frame_count: Res<FrameCount>,
     counter: Res<Counter>,
     app_state: Res<State<AppState>>,
@@ -89,7 +89,7 @@ fn ui_system(
     Ok(())
 }
 
-#[cfg(not(feature = "windowed"))]
+#[cfg(feature = "crossterm")]
 fn keyboard_input_system(
     mut key_messages: MessageReader<KeyMessage>,
     mut app_exit: MessageWriter<AppExit>,

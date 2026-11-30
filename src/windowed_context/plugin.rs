@@ -10,13 +10,13 @@ use bevy::{
 use bevy_terminal_ratatui::prelude::*;
 use ratatui::layout::Position;
 
-use crate::RatatuiContext;
+use crate::WindowedContext;
 
-/// Renders the [`RatatuiContext`] to a texture with `bevy_terminal` and shows it in the primary
+/// Renders the [`WindowedContext`] to a texture with `bevy_terminal` and shows it in the primary
 /// window. The grid follows the window's size and `TerminalRenderConfig::raster.scale` its scale
 /// factor and [`UiScale`]; both are overwritten every frame.
 ///
-/// Add it before the context is inserted, as [`RatatuiPlugins`](crate::RatatuiPlugins) does: a
+/// Add it before the context is inserted, as [`WindowedPlugins`](crate::WindowedPlugins) does: a
 /// context that exists first is never drawn. Draw in `Update`, or in `PostUpdate` before
 /// [`TerminalSystems::Sync`], which reads the grid; a draw in `Last` shows one frame late.
 ///
@@ -31,7 +31,7 @@ pub struct WindowedPlugin;
 /// [`WindowedPlugin`]'s per-frame `PreUpdate` systems, after Bevy's
 /// [`InputSystems`](bevy::input::InputSystems) and before
 /// [`UiSystems::Focus`](bevy::ui::UiSystems::Focus). A `PreUpdate` system `.after(WindowedSystems)`
-/// sees this frame's input, [`WindowedCursor`] and resized [`RatatuiContext`].
+/// sees this frame's input, [`WindowedCursor`] and resized [`WindowedContext`].
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WindowedSystems;
 
@@ -44,7 +44,7 @@ pub struct WindowedCursor(pub Option<Position>);
 
 impl Plugin for WindowedPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(RatatuiSourcePlugin::<RatatuiContext>::default())
+        app.add_plugins(RatatuiSourcePlugin::<WindowedContext>::default())
             .init_resource::<WindowedCursor>()
             .configure_sets(
                 PreUpdate,
@@ -67,13 +67,13 @@ impl Plugin for WindowedPlugin {
     }
 }
 
-impl TerminalSource for RatatuiContext {
+impl TerminalSource for WindowedContext {
     fn grid(&self) -> &TerminalGrid {
         self.backend().grid()
     }
 }
 
-impl RatatuiSource for RatatuiContext {
+impl RatatuiSource for WindowedContext {
     fn backend_mut(&mut self) -> &mut RatatuiBackend {
         ratatui::Terminal::backend_mut(self)
     }
@@ -139,7 +139,7 @@ fn ui_scale_factor(window: &Window, ui_scale: Option<&UiScale>) -> f32 {
 fn follow_window_scale(
     window: Single<&Window, With<PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
-    config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>,
+    config: Single<&mut TerminalRenderConfig, With<WindowedContext>>,
 ) {
     let scale = ui_scale_factor(&window, ui_scale.as_deref());
     config
@@ -152,8 +152,8 @@ fn follow_window_scale(
 fn fit_to_window(
     window: Single<&Window, With<PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
-    texture: Single<&TerminalTexture, With<RatatuiContext>>,
-    mut context: ResMut<RatatuiContext>,
+    texture: Single<&TerminalTexture, With<WindowedContext>>,
+    mut context: ResMut<WindowedContext>,
 ) {
     let window_size = window.resolution.physical_size().as_vec2();
     // A minimized window has no size; keep the grid, and what is drawn in it, until it returns.
@@ -186,7 +186,7 @@ struct TerminalViewLayout {
 /// Sets [`WindowedCursor`] to the cell under the cursor in the last UI layout, or `None`.
 fn track_cursor(
     window: Option<Single<(Entity, &Window), With<PrimaryWindow>>>,
-    texture: Option<Single<&TerminalTexture, With<RatatuiContext>>>,
+    texture: Option<Single<&TerminalTexture, With<WindowedContext>>>,
     view: Option<Single<TerminalViewLayout, With<TerminalView>>>,
     cameras: Query<(&Camera, &RenderTarget), UiCameraFilter>,
     mut cursor: ResMut<WindowedCursor>,
@@ -285,7 +285,7 @@ fn track_cursor(
 
 /// Shows the rendered texture at its measured size, and nothing once the context is removed.
 fn present(
-    texture: Option<Single<&TerminalTexture, With<RatatuiContext>>>,
+    texture: Option<Single<&TerminalTexture, With<WindowedContext>>>,
     view: Single<(&mut Node, &mut ImageNode), With<TerminalView>>,
 ) {
     let (width, height, shown) = match &texture {

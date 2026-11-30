@@ -15,15 +15,12 @@ use ratatui::{
     crossterm::{
         ExecutableCommand, cursor,
         event::{
-            DisableFocusChange, EnableFocusChange, KeyboardEnhancementFlags,
-            PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+            DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
+            KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
         },
         terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
     },
 };
-
-#[cfg(feature = "mouse")]
-use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 
 static ACTIVE: Mutex<Option<Session>> = Mutex::new(None);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -39,7 +36,6 @@ struct Session {
     raw: bool,
     focus: bool,
     kitty: bool,
-    #[cfg(feature = "mouse")]
     mouse: bool,
 }
 
@@ -83,7 +79,6 @@ impl Session {
         if session.kitty {
             record(out.execute(PopKeyboardEnhancementFlags).map(drop));
         }
-        #[cfg(feature = "mouse")]
         if session.mouse {
             record(out.execute(DisableMouseCapture).map(drop));
         }
@@ -144,7 +139,6 @@ impl CrosstermContext {
             raw,
             kitty: false,
             focus: false,
-            #[cfg(feature = "mouse")]
             mouse: false,
         });
         Ok(Self { terminal, id })
@@ -203,7 +197,6 @@ impl CrosstermContext {
     }
 
     /// Enable mouse capture for this session.
-    #[cfg(feature = "mouse")]
     pub fn enable_mouse_capture(&self) -> io::Result<()> {
         self.session(|session| {
             if !session.mouse {
@@ -215,7 +208,6 @@ impl CrosstermContext {
     }
 
     /// Whether this session captures mouse input.
-    #[cfg(feature = "mouse")]
     pub fn mouse_enabled(&self) -> bool {
         self.session(|s| Ok(s.mouse)).unwrap_or(false)
     }

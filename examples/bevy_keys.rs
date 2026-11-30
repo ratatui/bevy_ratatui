@@ -6,10 +6,11 @@ use bevy::{
     },
     prelude::*,
 };
-use bevy_ratatui::{RatatuiContext, RatatuiPlugins};
 use bevy_ratatui::{
+    TerminalPlugins,
+    context::CrosstermContext,
     event::KeyMessage,
-    translation::{Detected, ReleaseKey},
+    translation::{Detected, ReleaseKey, TranslationPlugin},
 };
 use ratatui::crossterm::event::KeyEventKind;
 use ratatui::text::Text;
@@ -21,10 +22,7 @@ fn main() -> Result<()> {
     App::new()
         .add_plugins((
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(wait_duration)),
-            RatatuiPlugins {
-                enable_input_forwarding: true,
-                ..default()
-            },
+            TerminalPlugins.build().enable::<TranslationPlugin>(),
         ))
         .add_systems(Update, draw_scene_system)
         .add_systems(Update, hotkeys)
@@ -35,7 +33,7 @@ fn main() -> Result<()> {
 
 #[allow(clippy::too_many_arguments)]
 fn draw_scene_system(
-    mut context: ResMut<RatatuiContext>,
+    mut context: ResMut<CrosstermContext>,
     mut keys: MessageReader<KeyMessage>,
     mut forwarded: MessageReader<KeyboardInput>,
     mut last_keypress: Local<Option<KeyMessage>>,

@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 
 use bevy::{app::AppExit, prelude::*};
-use bevy_ratatui::{RatatuiContext, RatatuiPlugins, windowed::WindowedCursor};
+use bevy_ratatui::{WindowedContext, WindowedPlugins, windowed::WindowedCursor};
 use ratatui::{
     layout::Position,
     style::{Color, Style},
@@ -33,7 +33,7 @@ fn main() -> AppExit {
                 }),
                 ..default()
             }),
-            RatatuiPlugins::default(),
+            WindowedPlugins,
         ))
         .init_resource::<Canvas>()
         .add_systems(Update, (paint, draw).chain())
@@ -67,7 +67,7 @@ fn paint(
 fn draw(
     cursor: Res<WindowedCursor>,
     canvas: Res<Canvas>,
-    mut context: ResMut<RatatuiContext>,
+    mut context: ResMut<WindowedContext>,
 ) -> Result {
     let title = match cursor.0 {
         Some(cell) => format!(" column {}, row {} ", cell.x, cell.y),

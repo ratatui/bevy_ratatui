@@ -1,5 +1,68 @@
 pub mod context;
 pub mod event;
-
-#[cfg(feature = "keyboard")]
 pub mod translation;
+
+pub use ratatui::crossterm;
+
+use bevy::{app::PluginGroupBuilder, prelude::*};
+
+use crate::{ContextSystems, CrosstermContext, event::EventPlugin, translation::TranslationPlugin};
+
+/// Install the terminal backend; opt into Bevy input with `.build().enable::<TranslationPlugin>()`.
+pub struct TerminalPlugins;
+
+impl PluginGroup for TerminalPlugins {
+    fn build(self) -> PluginGroupBuilder {
+        PluginGroupBuilder::start::<Self>()
+            .add(EventPlugin::default())
+            .add(TranslationPlugin)
+            .disable::<TranslationPlugin>()
+            .add(TerminalContextPlugin::default())
+    }
+}
+
+/// Create the terminal session in `PreStartup` and end it on `AppExit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerminalContextPlugin {
+    /// Enable the Kitty keyboard protocol if the terminal supports it.
+    pub enable_kitty_protocol: bool,
+    /// Capture the mouse.
+    pub enable_mouse_capture: bool,
+}
+
+impl Default for TerminalContextPlugin {
+    fn default() -> Self {
+        Self {
+            enable_kitty_protocol: true,
+            enable_mouse_capture: false,
+        }
+    }
+}
+
+impl Plugin for TerminalContextPlugin {
+    fn build(&self, app: &mut App) {
+        let settings = *self;
+        app.add_systems(
+            PreStartup,
+            (move |mut commands: Commands| -> Result {
+                let context = CrosstermContext::init()?;
+                if settings.enable_kitty_protocol {
+                    let _ = context.enable_kitty_protocol();
+                }
+                if settings.enable_mouse_capture {
+                    context.enable_mouse_capture()?;
+                }
+                commands.insert_resource(context);
+                Ok(())
+            })
+            .run_if(not(resource_exists::<CrosstermContext>))
+            .in_set(ContextSystems),
+        );
+        app.add_systems(
+            Last,
+            (|mut commands: Commands| commands.remove_resource::<CrosstermContext>())
+                .run_if(on_message::<AppExit>)
+                .in_set(bevy::app::OnAppExitSystems),
+        );
+    }
+}

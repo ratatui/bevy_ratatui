@@ -2,7 +2,11 @@ use bevy::{
     app::{AppExit, ScheduleRunnerPlugin},
     prelude::*,
 };
-use bevy_ratatui::{RatatuiContext, RatatuiPlugins, event::KeyMessage, event::MouseMessage};
+use bevy_ratatui::{
+    CrosstermContext, TerminalPlugins,
+    context::TerminalContextPlugin,
+    event::{KeyMessage, MouseMessage},
+};
 use rand::prelude::*;
 use ratatui::crossterm::event::MouseEventKind;
 
@@ -13,10 +17,10 @@ fn main() -> Result<()> {
     App::new()
         .add_plugins((
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(wait_duration)),
-            RatatuiPlugins {
+            TerminalPlugins.set(TerminalContextPlugin {
                 enable_mouse_capture: true,
                 ..default()
-            },
+            }),
         ))
         .add_systems(Update, keyboard_input_system)
         .add_systems(Update, mouse_input_system)
@@ -115,7 +119,7 @@ fn bounce_balls(mut query: Query<(&Ball, &mut Position, &mut Velocity)>) {
     }
 }
 
-fn draw_balls(mut context: ResMut<RatatuiContext>, query: Query<(&Ball, &Position, &Color)>) {
+fn draw_balls(mut context: ResMut<CrosstermContext>, query: Query<(&Ball, &Position, &Color)>) {
     let _ = context.draw(|frame| {
         let area = frame.area();
         let buf = frame.buffer_mut();
@@ -132,7 +136,7 @@ fn draw_balls(mut context: ResMut<RatatuiContext>, query: Query<(&Ball, &Positio
 fn mouse_input_system(
     mut messages: MessageReader<MouseMessage>,
     mut commands: Commands,
-    context: Res<RatatuiContext>,
+    context: Res<CrosstermContext>,
 ) {
     for message in messages.read() {
         let ratatui::crossterm::event::MouseEvent {

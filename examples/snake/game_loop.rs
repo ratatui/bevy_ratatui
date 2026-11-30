@@ -121,7 +121,7 @@ pub fn apply_game_commands(
 /// Matches the board to the terminal. A resize restarts the round; a terminal that is too small or
 /// unavailable suspends it without changing the player's pause state.
 pub fn sync_playfield(
-    context: Res<bevy_ratatui::RatatuiContext>,
+    context: Res<bevy_ratatui::CrosstermContext>,
     mut playfield: ResMut<Playfield>,
     mut game: ResMut<Game>,
     mut timing: ResMut<GameTiming>,

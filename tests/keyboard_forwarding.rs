@@ -1,4 +1,4 @@
-#![cfg(all(feature = "crossterm", feature = "keyboard"))]
+#![cfg(feature = "crossterm")]
 
 use std::time::Duration;
 
@@ -25,6 +25,14 @@ fn app() -> App {
     let mut app = App::new();
     app.add_plugins(TranslationPlugin);
     app
+}
+
+#[test]
+fn forwarding_is_in_the_group_but_off_by_default() {
+    let group = bevy_ratatui::TerminalPlugins.build();
+    assert!(group.contains::<TranslationPlugin>() && !group.enabled::<TranslationPlugin>());
+    assert!(group.contains::<bevy_ratatui::event::EventPlugin>());
+    assert!(group.enabled::<bevy_ratatui::event::EventPlugin>());
 }
 
 fn kitty() -> App {
@@ -277,10 +285,7 @@ fn focus_loss_flushes_pending_releases_every_hold_and_allows_future_input() {
         ]
     );
     assert_empty(&app);
-    assert_eq!(
-        lost.read(app.world().resource()).count(),
-        usize::from(!cfg!(feature = "windowed"))
-    );
+    assert_eq!(lost.read(app.world().resource()).count(), 1);
     step(&mut app, &[key('c', Press)]);
     assert!(physical(&app).pressed(KeyCode::KeyC));
     assert_eq!(lost.read(app.world().resource()).count(), 0);
