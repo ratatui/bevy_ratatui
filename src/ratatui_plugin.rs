@@ -18,9 +18,10 @@ impl RatatuiContext<'_> {
     /// Render one frame. Exactly one backend context must exist. Errors are Bevy errors; for the
     /// backend's own error type, draw through the concrete context.
     ///
-    /// A terminal session must be active when `draw` starts. Known limit: if a panic hook ends it
-    /// while `render` runs (another thread panics and the app catches it), this frame is still
-    /// written to the restored terminal, as terminal input polling can still read once.
+    /// With the terminal backend, the session must be active when `draw` starts. Known limit: the
+    /// check is not repeated after `render`, so if a panic hook ends the session while `render`
+    /// runs (another thread panics and the app catches it), this frame can still be written to
+    /// the restored terminal.
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> Result<CompletedFrame<'_>> {
         #[cfg(all(feature = "crossterm", feature = "windowed"))]
         if self.terminal.is_some() && self.windowed.is_some() {
