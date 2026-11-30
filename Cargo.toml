@@ -109,7 +109,7 @@ opt-level = 3
 debug-assertions = false
 
 [features]
-default = ["async_executor", "crossterm"]
+default = ["crossterm"]
 # One backend (`crossterm` or `windowed`) is required. Both enable `bevy/std` so
 # Bevy uses its standard-library clock rather than the non-std tick fallback.
 crossterm = ["ratatui/crossterm", "bevy/std", "bevy/keyboard", "bevy/mouse"]
@@ -153,4 +153,3 @@ scrolling-regions = [
   "ratatui/scrolling-regions",
   "bevy_terminal_ratatui?/scrolling-regions",
 ]
-async_executor = ["bevy/async_executor"]
