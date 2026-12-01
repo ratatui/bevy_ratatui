@@ -15,15 +15,13 @@ use ratatui::{
     crossterm::{
         ExecutableCommand, cursor,
         event::{
-            DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
-            KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+            DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+            EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags,
+            PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
         },
         terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
     },
 };
-
-#[cfg(not(windows))]
-use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 
 static ACTIVE: Mutex<Option<Session>> = Mutex::new(None);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -40,7 +38,6 @@ struct Session {
     focus: bool,
     kitty: bool,
     mouse: bool,
-    #[cfg(not(windows))]
     paste: bool,
 }
 
@@ -78,7 +75,6 @@ impl Session {
             }
         };
 
-        #[cfg(not(windows))]
         if session.paste {
             record(out.execute(DisableBracketedPaste).map(drop));
         }
@@ -149,7 +145,6 @@ impl CrosstermContext {
             kitty: false,
             focus: false,
             mouse: false,
-            #[cfg(not(windows))]
             paste: false,
         });
         Ok(Self { terminal, id })
@@ -195,11 +190,9 @@ impl CrosstermContext {
     /// [`PasteMessage`](crate::event::PasteMessage). On Windows, crossterm cannot read pastes: this
     /// returns [`io::ErrorKind::Unsupported`] without writing anything.
     pub fn enable_bracketed_paste(&self) -> io::Result<()> {
-        #[cfg(windows)]
-        {
-            Err(io::ErrorKind::Unsupported.into())
+        if cfg!(windows) {
+            return Err(io::ErrorKind::Unsupported.into());
         }
-        #[cfg(not(windows))]
         self.session(|session| {
             if !session.paste {
                 let mut out = stdout();
