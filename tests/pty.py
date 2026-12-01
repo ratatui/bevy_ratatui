@@ -110,8 +110,8 @@ def check(scenario, condition, what):
 def session(scenario, out, before, after, kitty, mouse, sessions):
     focus = scenario in ("forwarding", "forwarding_panic", "startup_kitty")
     check(scenario, out.count(FOCUS_ON) == out.count(FOCUS_OFF) == int(focus), "focus mismatch")
-    # Contexts created by hand (suspend's resume, and the scenarios without the plugin) do not
-    # enable paste; only `TerminalContextPlugin` does.
+    # Only `TerminalContextPlugin` enables paste automatically: these scenarios create their contexts
+    # by hand and never opt in (`stale` opts in by hand, so it keeps the session count).
     paste_sessions = {"suspend": 1, "stale_leak": 0, "race": 0,
                       "preexisting_insert": 0, "preexisting_pre_startup": 0}.get(scenario, sessions)
     check(scenario, out.count(PASTE_ON) == paste_sessions, "not one paste enable per configured session")
