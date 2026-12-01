@@ -1,157 +1,131 @@
+//! Mouse input with Bevy's input types, the same in a terminal or a window: `MouseCell` is the
+//! terminal cell under the mouse, read with `ButtonInput<MouseButton>`, `MouseButtonInput` and
+//! `MouseWheel`. With both features, pass `--windowed` to open a window instead of the terminal.
+//!
+//! - Move the mouse: the cell under it is highlighted and named in the title
+//! - Left button (hold to drag): paint cells; right button: erase them
+//! - Wheel: change the paint color
+//! - `C`: clear, `Q` / `Esc`: quit
+
+use std::collections::HashMap;
+
 use bevy::{
-    app::{AppExit, ScheduleRunnerPlugin},
+    app::AppExit,
+    input::{
+        ButtonState,
+        mouse::{MouseButtonInput, MouseWheel},
+    },
     prelude::*,
 };
-use bevy_ratatui::{
-    CrosstermContext, TerminalPlugins,
-    context::TerminalContextPlugin,
-    event::{KeyMessage, MouseMessage},
+use bevy_ratatui::{MouseCell, RatatuiContext};
+use ratatui::{
+    layout::Position,
+    style::{Color, Style},
+    widgets::Block,
 };
-use rand::prelude::*;
-use ratatui::crossterm::event::MouseEventKind;
 
-fn main() -> Result<()> {
-    color_eyre::install()?;
+const COLORS: [Color; 4] = [
+    Color::LightCyan,
+    Color::LightGreen,
+    Color::LightMagenta,
+    Color::LightRed,
+];
 
-    let wait_duration = std::time::Duration::from_secs_f64(1. / 60.); // 60 FPS
-    App::new()
-        .add_plugins((
-            MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(wait_duration)),
+#[derive(Resource, Default)]
+struct Canvas {
+    cells: HashMap<Position, Color>,
+    color: usize,
+    clicks: usize,
+}
+
+fn main() -> AppExit {
+    let mut app = App::new();
+
+    let windowed = cfg!(feature = "windowed")
+        && (!cfg!(feature = "crossterm") || std::env::args_os().any(|arg| arg == "--windowed"));
+    #[cfg(feature = "crossterm")]
+    if !windowed {
+        use bevy::app::ScheduleRunnerPlugin;
+        use bevy_ratatui::{TerminalContextPlugin, TerminalPlugins};
+        let frame = std::time::Duration::from_secs_f32(1. / 60.);
+        app.add_plugins((
+            MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(frame)),
+            // Terminals report the mouse only while it is captured.
             TerminalPlugins.set(TerminalContextPlugin {
                 enable_mouse_capture: true,
                 ..default()
             }),
-        ))
-        .add_systems(Update, keyboard_input_system)
-        .add_systems(Update, mouse_input_system)
-        .add_systems(Update, (move_balls, bounce_balls.chain()))
-        .add_systems(PostUpdate, draw_balls)
-        .run();
+        ));
+    }
+    #[cfg(feature = "windowed")]
+    if windowed {
+        app.add_plugins((DefaultPlugins, bevy_ratatui::WindowedPlugins));
+    }
 
-    Ok(())
+    app.init_resource::<Canvas>()
+        .add_systems(Update, (input, draw).chain())
+        .run()
 }
 
-fn keyboard_input_system(
-    mut key_messages: MessageReader<KeyMessage>,
+fn input(
+    cell: Res<MouseCell>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    mut clicks: MessageReader<MouseButtonInput>,
+    mut wheel: MessageReader<MouseWheel>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut canvas: ResMut<Canvas>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    use ratatui::crossterm::event::KeyCode;
-    for message in key_messages.read() {
-        match message.code {
-            KeyCode::Char('q') | KeyCode::Esc => {
-                exit.write_default();
+    if keys.any_just_pressed([KeyCode::KeyQ, KeyCode::Escape]) {
+        exit.write_default();
+    }
+    if keys.just_pressed(KeyCode::KeyC) {
+        canvas.cells.clear();
+    }
+    // Messages count every click, even two in one frame.
+    canvas.clicks += clicks
+        .read()
+        .filter(|click| click.state == ButtonState::Pressed)
+        .count();
+    for step in wheel.read() {
+        let steps = if step.y > 0.0 { 1 } else { COLORS.len() - 1 };
+        canvas.color = (canvas.color + steps) % COLORS.len();
+    }
+    // `None` while the mouse is over no cell.
+    let Some(cell) = cell.0 else {
+        return;
+    };
+    if buttons.pressed(MouseButton::Left) {
+        let color = COLORS[canvas.color % COLORS.len()];
+        canvas.cells.insert(cell, color);
+    } else if buttons.pressed(MouseButton::Right) {
+        canvas.cells.remove(&cell);
+    }
+}
+
+fn draw(cell: Res<MouseCell>, canvas: Res<Canvas>, mut context: RatatuiContext) -> Result {
+    let title = match cell.0 {
+        Some(cell) => format!(
+            " column {}, row {} | {} clicks ",
+            cell.x, cell.y, canvas.clicks
+        ),
+        None => " move the mouse over the terminal ".to_owned(),
+    };
+    context.draw(|frame| {
+        // ASCII only: the windowed backend's default font has nothing else.
+        let help = " left: paint | right: erase | wheel: color | C: clear | Q: quit ";
+        let block = Block::bordered().title(title).title_bottom(help);
+        frame.render_widget(block, frame.area());
+        let buffer = frame.buffer_mut();
+        // Cells outside the frame, after it shrank, are skipped.
+        for (position, color) in &canvas.cells {
+            if let Some(cell) = buffer.cell_mut(*position) {
+                cell.set_style(Style::new().bg(*color));
             }
-            _ => {}
         }
-    }
-}
-
-#[derive(Debug, Component)]
-struct Ball;
-
-#[derive(Debug, Component, Deref, DerefMut)]
-struct Color(ratatui::style::Color);
-
-impl Color {
-    fn random() -> Self {
-        let mut rng = rand::rng();
-        Self(ratatui::style::Color::Rgb(
-            rng.random_range(0..255),
-            rng.random_range(0..255),
-            rng.random_range(0..255),
-        ))
-    }
-}
-
-#[derive(Debug, Component)]
-struct Position {
-    x: f32,
-    y: f32,
-}
-
-impl Position {
-    fn new(x: f32, y: f32) -> Self {
-        Self { x, y }
-    }
-}
-
-#[derive(Debug, Component)]
-struct Velocity {
-    x: f32,
-    y: f32,
-}
-
-impl Velocity {
-    fn random() -> Self {
-        let mut rng = rand::rng();
-        Self {
-            x: rng.random_range(-1.0..1.0),
-            y: rng.random_range(-1.0..1.0),
+        if let Some(cell) = cell.0.and_then(|cell| buffer.cell_mut(cell)) {
+            cell.set_style(Style::new().bg(Color::Yellow));
         }
-    }
-}
-
-fn move_balls(mut query: Query<(&Ball, &mut Position, &Velocity)>) {
-    for (_, mut position, velocity) in query.iter_mut() {
-        position.x += velocity.x * 0.01;
-        position.y += velocity.y * 0.01;
-    }
-}
-
-fn bounce_balls(mut query: Query<(&Ball, &mut Position, &mut Velocity)>) {
-    for (_, mut position, mut velocity) in query.iter_mut() {
-        if position.x < 0.0 || position.x > 1.0 {
-            velocity.x *= -1.0;
-        }
-        if position.y < 0.0 || position.y > 1.0 {
-            velocity.y *= -1.0;
-        }
-        if position.x < 0.0 {
-            position.x = -position.x;
-        } else if position.x > 1.0 {
-            position.x = 2.0 - position.x;
-        }
-        if position.y < 0.0 {
-            position.y = -position.y;
-        } else if position.y > 1.0 {
-            position.y = 2.0 - position.y;
-        }
-    }
-}
-
-fn draw_balls(mut context: ResMut<CrosstermContext>, query: Query<(&Ball, &Position, &Color)>) {
-    let _ = context.draw(|frame| {
-        let area = frame.area();
-        let buf = frame.buffer_mut();
-        let count = query.iter().count();
-        for (_, position, color) in query.iter() {
-            let x = ((position.x * area.width as f32) as u16).min(area.width - 1);
-            let y = ((position.y * area.height as f32) as u16).min(area.height - 1);
-            buf[(x, y)].set_symbol("●").set_fg(**color);
-        }
-        frame.render_widget(format!("count: {count}"), area);
-    });
-}
-
-fn mouse_input_system(
-    mut messages: MessageReader<MouseMessage>,
-    mut commands: Commands,
-    context: Res<CrosstermContext>,
-) {
-    for message in messages.read() {
-        let ratatui::crossterm::event::MouseEvent {
-            kind, column, row, ..
-        } = message.0;
-        let size = context.size().unwrap(); // TODO: handle error properly
-        let column = column as f32 / size.width as f32;
-        let row = row as f32 / size.height as f32;
-        if let MouseEventKind::Moved = kind {
-            commands.spawn((
-                Ball,
-                Position::new(column, row),
-                Velocity::random(),
-                Color::random(),
-            ));
-        }
-    }
+    })?;
+    Ok(())
 }

@@ -40,11 +40,38 @@ fn draw_system(mut context: RatatuiContext) -> Result {
 }
 ```
 
-For input, read the crossterm messages in `bevy_ratatui::event` (see
-[hello_world](examples/hello_world.rs)), or enable `TranslationPlugin`
-(`TerminalPlugins.build().enable::<TranslationPlugin>()`) to use Bevy's own
-input types (see [bevy_keys](examples/bevy_keys.rs)). The [API docs][Docs]
-cover drawing and schedules.
+## input
+
+Read input with Bevy's own types in either backend: `ButtonInput<KeyCode>`,
+`KeyboardInput`, `ButtonInput<MouseButton>`, `MouseButtonInput` and
+`MouseWheel`, plus `bevy_ratatui::MouseCell`, the terminal cell under the mouse.
+A window gets these from Bevy; in a terminal, `TerminalPlugins` forwards them
+from crossterm by default (mouse reports need
+`TerminalContextPlugin { enable_mouse_capture: true, .. }`). Add
+`TerminalPlugins` after `MinimalPlugins`.
+
+```rust
+use bevy::prelude::*;
+use bevy_ratatui::MouseCell;
+
+fn input(keys: Res<ButtonInput<KeyCode>>, cell: Res<MouseCell>, mut exit: MessageWriter<AppExit>) {
+    if keys.just_pressed(KeyCode::KeyQ) {
+        exit.write_default();
+    }
+    if let Some(cell) = cell.0 {
+        println!("mouse over column {}, row {}", cell.x, cell.y);
+    }
+}
+```
+
+To count key presses, read `KeyboardInput` messages with
+`ButtonState::Pressed`: `ButtonInput::pressed` is true once per frame while a key
+is held, and misses a press released within its frame.
+
+To read only the raw crossterm messages in `bevy_ratatui::event`, opt out of
+forwarding with `TerminalPlugins.build().disable::<TranslationPlugin>()` (see
+[kitty](examples/kitty.rs)). The [API docs][Docs] cover drawing, schedules and
+how terminal input maps to Bevy's.
 
 ## examples
 
@@ -54,13 +81,16 @@ cover drawing and schedules.
   window.
 - [layout](examples/layout.rs): Ratatui layouts in Bevy systems.
 - [multi_draw](examples/multi_draw.rs): several systems drawing one frame.
-- [mouse](examples/mouse.rs) and [kitty](examples/kitty.rs): terminal mouse
-  capture and the Kitty keyboard protocol.
+- [mouse](examples/mouse.rs): painting with the mouse, in a terminal or a
+  window.
+- [bevy_keys](examples/bevy_keys.rs): the keyboard input forwarded from a
+  terminal.
+- [kitty](examples/kitty.rs): raw crossterm key messages and the Kitty keyboard
+  protocol.
 - [snake](examples/snake/README.md): a larger multi-file game.
-- [windowed_fonts](examples/windowed_fonts.rs),
-  [windowed_system_fonts](examples/windowed_system_fonts.rs) and
-  [windowed_mouse](examples/windowed_mouse.rs): fonts, sizing and the cell
-  under the mouse in the windowed backend.
+- [windowed_fonts](examples/windowed_fonts.rs) and
+  [windowed_system_fonts](examples/windowed_system_fonts.rs): fonts and sizing
+  in the windowed backend.
 
 ## features
 

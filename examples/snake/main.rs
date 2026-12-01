@@ -1,6 +1,6 @@
 //! A complete terminal game: `cargo run --example snake`. See the README beside this file.
 //!
-//! [`TerminalPlugins`] emits input messages, [`PreUpdate`] translates them into game commands
+//! [`TerminalPlugins`] forwards keys to Bevy's input, [`PreUpdate`] translates them into game commands
 //! ([`controls`]), chained [`Update`] systems mutate resources ([`game_loop`]), and
 //! [`PostUpdate`] draws the result ([`terminal`]).
 

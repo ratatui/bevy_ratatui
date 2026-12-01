@@ -8,7 +8,9 @@ use bevy::{app::PluginGroupBuilder, prelude::*};
 
 use crate::{ContextSystems, CrosstermContext, event::EventPlugin, translation::TranslationPlugin};
 
-/// Install the terminal backend; opt into Bevy input with `.build().enable::<TranslationPlugin>()`.
+/// Install the terminal backend, forwarding its input to Bevy's input types and
+/// [`MouseCell`](crate::MouseCell). Add it after `MinimalPlugins`; opt out of forwarding with
+/// `.build().disable::<TranslationPlugin>()`.
 pub struct TerminalPlugins;
 
 impl PluginGroup for TerminalPlugins {
@@ -16,7 +18,6 @@ impl PluginGroup for TerminalPlugins {
         PluginGroupBuilder::start::<Self>()
             .add(EventPlugin::default())
             .add(TranslationPlugin)
-            .disable::<TranslationPlugin>()
             .add(TerminalContextPlugin::default())
     }
 }

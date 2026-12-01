@@ -1,8 +1,9 @@
-//! Translates [`KeyMessage`]s into [`GameCommand`]s, so the game rules never see key codes.
+//! Translates [`KeyboardInput`]s into [`GameCommand`]s, so the game rules never see key codes.
 
-use bevy::prelude::*;
-use bevy_ratatui::event::KeyMessage;
-use ratatui::crossterm::event::{KeyCode, KeyEventKind};
+use bevy::{
+    input::{ButtonState, keyboard::KeyboardInput},
+    prelude::*,
+};
 
 use crate::geometry::Direction;
 
@@ -15,43 +16,33 @@ pub enum GameCommand {
 }
 
 pub fn translate_keyboard_input(
-    mut key_messages: MessageReader<KeyMessage>,
+    mut key_messages: MessageReader<KeyboardInput>,
     mut game_commands: MessageWriter<GameCommand>,
 ) {
     for message in key_messages.read() {
-        if let Some(command) = command_for_key(message.code, message.kind) {
+        if message.state == ButtonState::Released {
+            continue;
+        }
+        if let Some(command) = command_for_key(message.key_code, message.repeat) {
             game_commands.write(command);
         }
     }
 }
 
-/// Only turns repeat: pause, restart and quit ignore key-repeat events.
-fn command_for_key(code: KeyCode, kind: KeyEventKind) -> Option<GameCommand> {
-    if kind == KeyEventKind::Release {
-        return None;
-    }
-
+/// Only turns repeat: pause, restart and quit ignore key-repeat presses.
+fn command_for_key(code: KeyCode, repeat: bool) -> Option<GameCommand> {
     let command = match code {
-        KeyCode::Up => GameCommand::Turn(Direction::Up),
-        KeyCode::Down => GameCommand::Turn(Direction::Down),
-        KeyCode::Left => GameCommand::Turn(Direction::Left),
-        KeyCode::Right => GameCommand::Turn(Direction::Right),
-        KeyCode::Esc => GameCommand::Quit,
-        KeyCode::Char(' ') => GameCommand::TogglePause,
-        KeyCode::Char(character) => match character.to_ascii_lowercase() {
-            'w' => GameCommand::Turn(Direction::Up),
-            's' => GameCommand::Turn(Direction::Down),
-            'a' => GameCommand::Turn(Direction::Left),
-            'd' => GameCommand::Turn(Direction::Right),
-            'p' => GameCommand::TogglePause,
-            'r' => GameCommand::Restart,
-            'q' => GameCommand::Quit,
-            _ => return None,
-        },
+        KeyCode::ArrowUp | KeyCode::KeyW => GameCommand::Turn(Direction::Up),
+        KeyCode::ArrowDown | KeyCode::KeyS => GameCommand::Turn(Direction::Down),
+        KeyCode::ArrowLeft | KeyCode::KeyA => GameCommand::Turn(Direction::Left),
+        KeyCode::ArrowRight | KeyCode::KeyD => GameCommand::Turn(Direction::Right),
+        KeyCode::Escape | KeyCode::KeyQ => GameCommand::Quit,
+        KeyCode::Space | KeyCode::KeyP => GameCommand::TogglePause,
+        KeyCode::KeyR => GameCommand::Restart,
         _ => return None,
     };
 
-    if kind == KeyEventKind::Repeat && !matches!(command, GameCommand::Turn(_)) {
+    if repeat && !matches!(command, GameCommand::Turn(_)) {
         return None;
     }
 
@@ -65,35 +56,31 @@ mod tests {
     #[test]
     fn maps_movement_keys_to_turns() {
         assert_eq!(
-            command_for_key(KeyCode::Up, KeyEventKind::Press),
+            command_for_key(KeyCode::ArrowUp, false),
             Some(GameCommand::Turn(Direction::Up))
         );
         assert_eq!(
-            command_for_key(KeyCode::Char('a'), KeyEventKind::Press),
+            command_for_key(KeyCode::KeyA, false),
             Some(GameCommand::Turn(Direction::Left))
-        );
-        assert_eq!(
-            command_for_key(KeyCode::Char('D'), KeyEventKind::Press),
-            Some(GameCommand::Turn(Direction::Right))
         );
     }
 
     #[test]
     fn maps_control_keys_to_commands() {
         assert_eq!(
-            command_for_key(KeyCode::Char('p'), KeyEventKind::Press),
+            command_for_key(KeyCode::KeyP, false),
             Some(GameCommand::TogglePause)
         );
         assert_eq!(
-            command_for_key(KeyCode::Char(' '), KeyEventKind::Press),
+            command_for_key(KeyCode::Space, false),
             Some(GameCommand::TogglePause)
         );
         assert_eq!(
-            command_for_key(KeyCode::Char('r'), KeyEventKind::Press),
+            command_for_key(KeyCode::KeyR, false),
             Some(GameCommand::Restart)
         );
         assert_eq!(
-            command_for_key(KeyCode::Esc, KeyEventKind::Press),
+            command_for_key(KeyCode::Escape, false),
             Some(GameCommand::Quit)
         );
     }
@@ -101,17 +88,10 @@ mod tests {
     #[test]
     fn repeats_only_repeat_movement_intent() {
         assert_eq!(
-            command_for_key(KeyCode::Up, KeyEventKind::Repeat),
+            command_for_key(KeyCode::ArrowUp, true),
             Some(GameCommand::Turn(Direction::Up))
         );
-        assert_eq!(
-            command_for_key(KeyCode::Char('p'), KeyEventKind::Repeat),
-            None
-        );
-        assert_eq!(
-            command_for_key(KeyCode::Char('r'), KeyEventKind::Repeat),
-            None
-        );
-        assert_eq!(command_for_key(KeyCode::Up, KeyEventKind::Release), None);
+        assert_eq!(command_for_key(KeyCode::KeyP, true), None);
+        assert_eq!(command_for_key(KeyCode::KeyR, true), None);
     }
 }

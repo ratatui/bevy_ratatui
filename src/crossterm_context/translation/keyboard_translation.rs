@@ -10,12 +10,8 @@ use bevy::{
 };
 use ratatui::crossterm::event::{KeyCode as TermKey, KeyEvent, KeyEventKind, KeyModifiers as Mods};
 
-use super::{Detected, ReleaseKey, TerminalWindow, mapping};
+use super::{Detected, MAX_PENDING, ReleaseKey, TerminalWindow, mapping};
 use crate::event::{FocusMessage, KeyMessage};
-
-// Beyond this many queued events, publish the whole burst in wire order. This
-// bounds latency and storage at the cost of per-tap visibility for large pastes.
-const MAX_PENDING: usize = 32;
 
 #[derive(Clone, Copy)]
 struct Stamp(u64, Duration);

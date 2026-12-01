@@ -108,7 +108,8 @@ def check(scenario, condition, what):
 
 
 def session(scenario, out, before, after, kitty, mouse, sessions):
-    focus = scenario in ("forwarding", "forwarding_panic", "startup_kitty")
+    # `TerminalPlugins` forwards input by default, which turns focus reporting on in `PostStartup`.
+    focus = scenario not in ("suspend", "stale", "stale_leak", "race")
     check(scenario, out.count(FOCUS_ON) == out.count(FOCUS_OFF) == int(focus), "focus mismatch")
     # Only `TerminalContextPlugin` enables paste automatically: these scenarios create their contexts
     # by hand and never opt in (`stale` opts in by hand, so it keeps the session count).

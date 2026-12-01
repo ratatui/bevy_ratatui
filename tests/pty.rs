@@ -189,10 +189,7 @@ mod scenario {
                 use bevy_ratatui::translation::Detected;
 
                 let mut app = App::new();
-                app.add_plugins((
-                    MinimalPlugins,
-                    plugins(false, false).enable::<TranslationPlugin>(),
-                ));
+                app.add_plugins((MinimalPlugins, plugins(false, false)));
                 strict_startup(&mut app, false);
                 app.add_systems(Startup, |context: Res<CrosstermContext>| {
                     assert!(context.enable_kitty_protocol().expect("kitty"));
@@ -364,10 +361,7 @@ mod scenario {
         use std::time::{Duration, Instant};
 
         let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            plugins(true, false).enable::<TranslationPlugin>(),
-        ));
+        app.add_plugins((MinimalPlugins, plugins(true, false)));
         app.update();
         assert!(app.world().resource::<Detected>().key_release);
         let context = app.world().resource::<CrosstermContext>();

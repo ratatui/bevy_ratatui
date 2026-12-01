@@ -1,8 +1,11 @@
-//! Forwards terminal keys to Bevy's keyboard input once [`TranslationPlugin`] is enabled:
-//! `TerminalPlugins.build().enable::<TranslationPlugin>()`. Physical and logical
-//! [`ButtonInput`](bevy::input::ButtonInput) are ready in [`InputSet::Post`] and `Update` on the
-//! frame the terminal reports a press; [`KeyboardInput`](bevy::input::keyboard::KeyboardInput)
-//! carries each transition and repeat.
+//! Forwards terminal keys and mouse reports to Bevy's input and [`MouseCell`]. [`TranslationPlugin`]
+//! is on in [`TerminalPlugins`](crate::TerminalPlugins); opt out with
+//! `TerminalPlugins.build().disable::<TranslationPlugin>()`, which also drops [`MouseCell`] and
+//! focus reporting, but not the raw messages in [`event`](crate::event) or Ctrl+C handling.
+//!
+//! Physical and logical [`ButtonInput`](bevy::input::ButtonInput) are ready in [`InputSet::Post`]
+//! and `Update` on the frame the terminal reports a press;
+//! [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) carries each transition and repeat.
 //!
 //! A tap received in one poll normally spans two updates, so state-based readers see the key down;
 //! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
@@ -15,13 +18,32 @@
 //! than the repeat delay for a sustained hold. Crossterm carries no scan codes, so physical
 //! positions are inferred from a US layout and shifted symbols on other layouts may map to the
 //! wrong [`KeyCode`].
+//!
+//! # Mouse
+//!
+//! Mouse reports need [`enable_mouse_capture`](crate::TerminalContextPlugin::enable_mouse_capture).
+//! Each press, release and wheel step is written once, in report order, as
+//! [`MouseButtonInput`](bevy::input::mouse::MouseButtonInput) and
+//! [`MouseWheel`](bevy::input::mouse::MouseWheel) (one `MouseScrollUnit::Line` per step, with
+//! winit's signs), and [`MouseCell`] follows the reported cell. Like a key tap, a click read in
+//! one poll spans two updates: the press update has the button `pressed` and [`MouseCell`] on
+//! the click's cell, and the release and any later reports come in the next. Focus loss releases
+//! held buttons and clears [`MouseCell`].
+//!
+//! Where the terminal leaves the button unknown, recovery is best effort: a drag of a button not
+//! held presses it, a press of a held button (its release was missed) releases it first so
+//! `MouseButtonInput` stays paired, and plain motion releases every button. A legacy X10/RXVT
+//! release parses as `Up(Left)`: it releases Left while Left is held, else the one held button,
+//! and none when several are held.
 
 mod keyboard_translation;
 mod mapping;
+mod mouse_translation;
 
 use crate::{
+    MouseCell,
     context::CrosstermContext,
-    event::{FocusMessage, InputSet, KeyMessage},
+    event::{FocusMessage, InputSet, KeyMessage, MouseMessage},
 };
 use bevy::{
     input::{InputPlugin, InputSystems},
@@ -30,7 +52,13 @@ use bevy::{
 };
 use std::time::Duration;
 
-/// Translates terminal keys into Bevy keyboard input during `PreUpdate`.
+// Beyond this many queued events, publish the whole burst in wire order. This
+// bounds latency and storage at the cost of per-tap visibility for large pastes.
+const MAX_PENDING: usize = 32;
+
+/// Translates terminal keyboard and mouse input into Bevy input and [`MouseCell`] during
+/// `PreUpdate`. Add Bevy's plugins first: it adds `InputPlugin` and `TimePlugin` only if they are
+/// absent, so adding either afterwards panics as a duplicate.
 pub struct TranslationPlugin;
 
 #[derive(Resource)]
@@ -47,7 +75,9 @@ impl Plugin for TranslationPlugin {
         let window = app.world_mut().spawn_empty().id();
         app.insert_resource(TerminalWindow(window))
             .add_message::<KeyMessage>()
+            .add_message::<MouseMessage>()
             .add_message::<FocusMessage>()
+            .init_resource::<MouseCell>()
             .init_resource::<ReleaseKey>()
             .init_resource::<Detected>()
             .add_systems(PostStartup, configure_session)
@@ -60,7 +90,11 @@ impl Plugin for TranslationPlugin {
             )
             .add_systems(
                 PreUpdate,
-                keyboard_translation::forward_keys.in_set(InputSet::EmitBevy),
+                (
+                    keyboard_translation::forward_keys,
+                    mouse_translation::forward_mouse,
+                )
+                    .in_set(InputSet::EmitBevy),
             );
     }
 }

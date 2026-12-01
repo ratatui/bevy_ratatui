@@ -190,8 +190,10 @@ pub fn advance_game(
 mod tests {
     use std::collections::VecDeque;
 
-    use bevy_ratatui::event::KeyMessage;
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use bevy::input::{
+        ButtonState,
+        keyboard::{Key, KeyboardInput},
+    };
 
     use super::*;
     use crate::{
@@ -210,15 +212,21 @@ mod tests {
     #[test]
     fn terminal_key_message_reaches_the_game_as_a_buffered_turn() {
         let mut app = App::new();
-        app.add_message::<KeyMessage>()
+        app.add_message::<KeyboardInput>()
             .add_message::<GameCommand>()
             .add_message::<AppExit>()
             .init_resource::<Game>()
             .init_resource::<GameTiming>()
             .add_systems(PreUpdate, translate_keyboard_input)
             .add_systems(Update, apply_game_commands);
-        app.world_mut()
-            .write_message(KeyMessage(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)));
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::ArrowUp,
+            logical_key: Key::ArrowUp,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
 
         app.update();
 
