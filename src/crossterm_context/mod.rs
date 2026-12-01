@@ -23,8 +23,9 @@ impl PluginGroup for TerminalPlugins {
 
 /// Create the terminal session in [`ContextSystems`] unless one exists, and end it in
 /// [`bevy::app::OnAppExitSystems`]: following Bevy's convention, write [`AppExit`] before that set.
-/// Bracketed paste is enabled where supported. This and the flags apply only to a context this
-/// plugin creates, not to one the app inserted first.
+/// Bracketed paste is enabled where supported, so a paste arrives as one `PasteMessage`, not as
+/// key input (nor as Bevy `KeyboardInput` when forwarding). This and the flags apply only to a
+/// context this plugin creates, not to one the app inserted first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TerminalContextPlugin {
     /// Enable the Kitty keyboard protocol if the terminal supports it.

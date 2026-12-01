@@ -262,6 +262,7 @@ mod scenario {
                 assert!(!old.mouse_enabled());
                 let new = CrosstermContext::init().expect("resumed context");
                 assert!(old.enable_bracketed_paste().is_err());
+                eprint!("<STALE-PASTE>");
                 new.enable_bracketed_paste().expect("resumed paste");
                 assert!(new.enable_kitty_protocol().expect("kitty resumed"));
                 new.enable_mouse_capture().expect("mouse resumed");

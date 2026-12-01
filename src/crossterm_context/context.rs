@@ -191,7 +191,9 @@ impl CrosstermContext {
         self.session(|s| Ok(s.kitty)).unwrap_or(false)
     }
 
-    /// Enable bracketed paste for this session. Windows returns [`io::ErrorKind::Unsupported`].
+    /// Enable bracketed paste for this session, so a paste arrives as one
+    /// [`PasteMessage`](crate::event::PasteMessage). On Windows, crossterm cannot read pastes: this
+    /// returns [`io::ErrorKind::Unsupported`] without writing anything.
     pub fn enable_bracketed_paste(&self) -> io::Result<()> {
         #[cfg(windows)]
         {

@@ -110,6 +110,8 @@ def check(scenario, condition, what):
 def session(scenario, out, before, after, kitty, mouse, sessions):
     focus = scenario in ("forwarding", "forwarding_panic", "startup_kitty")
     check(scenario, out.count(FOCUS_ON) == out.count(FOCUS_OFF) == int(focus), "focus mismatch")
+    # Contexts created by hand (suspend's resume, and the scenarios without the plugin) do not
+    # enable paste; only `TerminalContextPlugin` does.
     paste_sessions = {"suspend": 1, "stale_leak": 0, "race": 0,
                       "preexisting_insert": 0, "preexisting_pre_startup": 0}.get(scenario, sessions)
     check(scenario, out.count(PASTE_ON) == paste_sessions, "not one paste enable per configured session")
@@ -124,7 +126,7 @@ def session(scenario, out, before, after, kitty, mouse, sessions):
     if paste_sessions:
         check(scenario, out.count(PASTE_OFF + teardown) == paste_sessions, "paste not disabled at teardown")
     if sessions == 1:
-        for setup in [PUSH] * kitty + [MOUSE_ON] * mouse + [FOCUS_ON] * focus:
+        for setup in [PUSH] * kitty + [MOUSE_ON] * mouse + [FOCUS_ON] * focus + [PASTE_ON] * bool(paste_sessions):
             check(scenario, out.find(ENTER) < out.find(setup), f"{setup!r} before enter")
         if PANIC in out:
             panic = out.index(PANIC)
@@ -192,6 +194,9 @@ stale = out.find(b"<STALE-DROPPED>")
 check("stale", out.find(ENTER) < out.find(b"<REFUSED>") < out.find(LEAVE), "second init not refused")
 check("stale", b"caught panic" in out, "the intended panic did not happen")
 check("stale", rc == ABORTED or (rc == 0 and second < stale), f"stale marker missing: {out!r}")
+stale_paste = out.find(b"<STALE-PASTE>")
+check("stale", rc == ABORTED or (second < stale_paste and PASTE_ON not in out[second:stale_paste]),
+      "a stale context enabled paste on the new session")
 check(
     "stale",
     rc == ABORTED or not any(off in out[second:stale] for off in (LEAVE, POP, MOUSE_OFF, PASTE_OFF, SHOW)),
