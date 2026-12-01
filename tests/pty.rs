@@ -213,8 +213,8 @@ mod scenario {
                     event::MouseMessage,
                 };
 
-                // In either plugin order, `MouseCell` exists exactly while the mouse is captured,
-                // and nothing of a session's mouse state outlives it.
+                // With `TerminalPlugins` added first, `MouseCell` exists exactly while the mouse is
+                // captured, and nothing of a session's mouse state outlives it.
                 let mut app = App::new();
                 app.add_plugins((plugins(false, true), MinimalPlugins));
                 finish(&mut app);
@@ -250,6 +250,19 @@ mod scenario {
                 context.enable_mouse_capture().expect("mouse");
                 app.update();
                 assert!(cell(&app).is_some(), "no cell with capture");
+                app.world_mut().write_message(MouseMessage(MouseEvent {
+                    kind: MouseEventKind::Down(Left),
+                    column: 5,
+                    row: 6,
+                    modifiers: KeyModifiers::NONE,
+                }));
+                app.update();
+                assert!(left(&app));
+                // A caught panic ends the session but leaves the context in the world.
+                let _ = std::thread::spawn(|| panic!("end the session")).join();
+                app.update();
+                assert!(!left(&app), "an ended session's button still held");
+                assert_eq!(cell(&app), None, "cell after the session ended");
                 app.world_mut().remove_resource::<CrosstermContext>();
                 app.update();
                 assert!(

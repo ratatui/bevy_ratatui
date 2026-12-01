@@ -136,11 +136,12 @@ def session(scenario, out, before, after, kitty, mouse, sessions):
             check(scenario, b"\x1b" not in out[panic:], f"escapes after panic: {out[panic:]!r}")
 
 
-def scenario(name, kitty=False, mouse=False, sessions=1, **run_args):
+def scenario(name, kitty=False, mouse=False, sessions=1, aborted_sessions=1, **run_args):
     out, rc, before, snaps, after = run(name, kitty, **run_args)
     if os.environ.get("PTY_VERBOSE"):
         print(f"--- {name} (exit {rc})\n{out!r}")
-    sessions = 1 if rc == ABORTED else sessions
+    # Under `-C panic=abort` a caught panic ends the run; count the sessions begun before it.
+    sessions = aborted_sessions if rc == ABORTED else sessions
     session(name, out, before, after, kitty, mouse, sessions)
     return out, rc, before, snaps
 
@@ -175,8 +176,13 @@ out, rc, *_ = scenario("forwarding", kitty=True)
 check("forwarding", rc == 0, f"unexpected exit {rc}: {out!r}")
 out, rc, *_ = scenario("forwarding_panic", kitty=True)
 check("forwarding_panic", rc in (101, ABORTED) and b"panic with focus reporting enabled" in out, "panic path")
-out, rc, *_ = scenario("mouse_cell", mouse=True, sessions=3)
-check("mouse_cell", rc == 0, f"unexpected exit {rc}: {out!r}")
+out, rc, *_ = scenario("mouse_cell", mouse=True, sessions=3, aborted_sessions=3)
+# The scenario ends a session with a caught panic, which aborts under `-C panic=abort`.
+check(
+    "mouse_cell",
+    b"end the session" in out and out.count(b"panicked at") == 1 and rc in (0, ABORTED),
+    f"unexpected exit {rc}: {out!r}",
+)
 
 # A context that exists before `ContextSystems` is kept: no Kitty or mouse modes.
 for name in ("preexisting_insert", "preexisting_pre_startup"):

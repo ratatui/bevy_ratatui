@@ -109,7 +109,9 @@ pub(super) fn forward_mouse(
 
     let mouse = &mut *mouse;
     let mut last = None;
-    let session = context.map(|context| context.id());
+    let session = context
+        .filter(|context| context.is_active())
+        .map(|context| context.id());
     if session != mouse.session {
         mouse.session = session;
         mouse.pending.clear();
