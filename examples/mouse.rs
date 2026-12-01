@@ -87,7 +87,8 @@ fn input(
         .read()
         .filter(|click| click.state == ButtonState::Pressed)
         .count();
-    for step in wheel.read() {
+    // Only vertical steps change the color.
+    for step in wheel.read().filter(|step| step.y != 0.0) {
         let steps = if step.y > 0.0 { 1 } else { COLORS.len() - 1 };
         canvas.color = (canvas.color + steps) % COLORS.len();
     }

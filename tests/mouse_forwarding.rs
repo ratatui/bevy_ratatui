@@ -117,13 +117,30 @@ fn a_click_is_pressed_for_an_update_on_its_cell_and_nothing_is_replayed() {
 }
 
 #[test]
+fn a_fast_drag_is_pressed_for_an_update_on_its_own_cell() {
+    let mut app = app();
+    let reports = [(Down(L), 4, 2), (Drag(L), 5, 2), (Up(L), 5, 2)];
+    assert_eq!(poll(&mut app, &reports), [(MouseButton::Left, Pressed)]);
+    assert_eq!(
+        (held(&app), cell(&app)),
+        (vec![MouseButton::Left], Some((4, 2)))
+    );
+    assert_eq!(poll(&mut app, &[]), [(MouseButton::Left, Released)]);
+    assert_eq!((held(&app), cell(&app)), (vec![], Some((5, 2))));
+    assert_eq!(poll(&mut app, &[]), []);
+}
+
+#[test]
 fn a_burst_is_forwarded_at_once() {
     let mut app = app();
     let taps: Vec<_> = (0..17)
         .flat_map(|x| [(Down(L), x, 0), (Up(L), x, 0)])
+        .take(33)
         .collect();
-    assert_eq!(poll(&mut app, &taps).len(), 34);
-    assert_eq!((held(&app), cell(&app)), (vec![], Some((16, 0))));
+    // One report over the cap of 32.
+    assert_eq!(poll(&mut app, &taps).len(), 33);
+    let expected = (vec![MouseButton::Left], Some((16, 0)));
+    assert_eq!((held(&app), cell(&app)), expected);
 }
 
 #[test]
@@ -209,13 +226,23 @@ fn a_press_of_a_held_button_releases_it_first() {
 fn focus_loss_forwards_staged_reports_then_releases_and_clears_the_cell() {
     let mut app = app();
     poll(&mut app, &[(Down(M), 5, 5)]);
+    // A release and a second click are staged.
+    let clicks = [
+        (Down(L), 3, 3),
+        (Up(L), 3, 3),
+        (Down(L), 3, 3),
+        (Up(L), 3, 3),
+    ];
+    assert_eq!(poll(&mut app, &clicks), [(MouseButton::Left, Pressed)]);
 
     // Synthetic: a real poll ends at each focus change. Three in one update test draining.
     for focus in [FocusMessage::Lost, FocusMessage::Gained, FocusMessage::Lost] {
         app.world_mut().write_message(focus);
     }
-    let seen = poll(&mut app, &[(Down(L), 3, 3), (Up(L), 3, 3), (Moved, 7, 7)]);
+    // A drag of the held button releases nothing, so only the loss releases Middle.
+    let seen = poll(&mut app, &[(Drag(M), 7, 7)]);
     let expected = [
+        (MouseButton::Left, Released),
         (MouseButton::Left, Pressed),
         (MouseButton::Left, Released),
         (MouseButton::Middle, Released),
@@ -223,7 +250,7 @@ fn focus_loss_forwards_staged_reports_then_releases_and_clears_the_cell() {
     assert_eq!(seen, expected);
     assert_eq!((held(&app), cell(&app)), (vec![], None));
 
-    // Nothing staged before the loss comes back after it.
+    // Nothing staged before the loss is replayed after it.
     assert_eq!(poll(&mut app, &[]), []);
     assert_eq!(cell(&app), None);
 

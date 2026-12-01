@@ -48,7 +48,8 @@ Read input with Bevy's own types in either backend: `ButtonInput<KeyCode>`,
 A window gets these from Bevy; in a terminal, `TerminalPlugins` forwards them
 from crossterm by default (mouse reports need
 `TerminalContextPlugin { enable_mouse_capture: true, .. }`). Add
-`TerminalPlugins` after `MinimalPlugins`.
+`TerminalPlugins` after `MinimalPlugins`: the other order panics as a duplicate
+`TimePlugin`/`InputPlugin`.
 
 ```rust
 use bevy::prelude::*;
@@ -65,8 +66,8 @@ fn input(keys: Res<ButtonInput<KeyCode>>, cell: Res<MouseCell>, mut exit: Messag
 ```
 
 To count key presses, read `KeyboardInput` messages with
-`ButtonState::Pressed`: `ButtonInput::pressed` is true once per frame while a key
-is held, and misses a press released within its frame.
+`ButtonState::Pressed`: `ButtonInput::pressed` stays true while a key is held,
+and misses a press released within its frame (`just_pressed` still sees it).
 
 To read only the raw crossterm messages in `bevy_ratatui::event`, opt out of
 forwarding with `TerminalPlugins.build().disable::<TranslationPlugin>()` (see

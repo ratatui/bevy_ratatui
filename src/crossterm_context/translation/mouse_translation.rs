@@ -82,9 +82,10 @@ fn write_buttons(
 /// `MouseWheel` and [`MouseCell`].
 ///
 /// Every report is forwarded once, in wire order. A report that would release a button pressed
-/// in this update is staged, with every report after it, for the next update: so a click read in
-/// one poll is `pressed` for an update with [`MouseCell`] on its cell. Focus loss and bursts of
-/// more than [`MAX_PENDING`] reports forward everything at once.
+/// in this update, or move off the cell of a press in it, is staged, with every report after it,
+/// for the next update: so a click or drag read in one poll is `pressed` for an update with
+/// [`MouseCell`] on its cell. Focus loss and bursts of more than [`MAX_PENDING`] reports forward
+/// everything at once.
 pub(super) fn forward_mouse(
     mut mouse: Local<Mouse>,
     mut reports: MessageReader<MouseMessage>,
@@ -106,10 +107,13 @@ pub(super) fn forward_mouse(
     let flush = lost || pending.len().saturating_add(reports.len()) > MAX_PENDING;
     let mut events = pending.into_iter().chain(reports.read().map(|m| m.0));
     let mut pressed_now = 0;
+    let mut down_at = None;
     let mut last = None;
     while let Some(event) = events.next() {
+        let at = Position::new(event.column, event.row);
         let released = mouse.releases(event.kind);
-        if !flush && released & pressed_now != 0 {
+        let moved_off = down_at.is_some_and(|down| down != at);
+        if !flush && (released & pressed_now != 0 || moved_off) {
             mouse.pending.push(event);
             mouse.pending.extend(events);
             break;
@@ -120,6 +124,9 @@ pub(super) fn forward_mouse(
         write_buttons(&mut buttons, pressed, ButtonState::Pressed, window);
         mouse.held |= pressed;
         pressed_now |= pressed;
+        if matches!(event.kind, MouseEventKind::Down(_)) {
+            down_at = Some(at);
+        }
         // Winit's signs: positive lines reveal content above and to the left.
         let (x, y) = match event.kind {
             MouseEventKind::ScrollUp => (0.0, 1.0),
@@ -137,7 +144,7 @@ pub(super) fn forward_mouse(
                 phase: TouchPhase::Moved,
             });
         }
-        last = Some(Some(Position::new(event.column, event.row)));
+        last = Some(Some(at));
     }
 
     if lost {

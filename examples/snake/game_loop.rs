@@ -210,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_key_message_reaches_the_game_as_a_buffered_turn() {
+    fn keyboard_input_reaches_the_game_as_a_buffered_turn() {
         let mut app = App::new();
         app.add_message::<KeyboardInput>()
             .add_message::<GameCommand>()

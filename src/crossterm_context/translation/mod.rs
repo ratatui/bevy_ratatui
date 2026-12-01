@@ -25,16 +25,17 @@
 //! Each press, release and wheel step is written once, in report order, as
 //! [`MouseButtonInput`](bevy::input::mouse::MouseButtonInput) and
 //! [`MouseWheel`](bevy::input::mouse::MouseWheel) (one `MouseScrollUnit::Line` per step, with
-//! winit's signs), and [`MouseCell`] follows the reported cell. Like a key tap, a click read in
-//! one poll spans two updates: the press update has the button `pressed` and [`MouseCell`] on
-//! the click's cell, and the release and any later reports come in the next. Focus loss releases
-//! held buttons and clears [`MouseCell`].
+//! winit's signs), and [`MouseCell`] follows the reported cell. Like a key tap, a click or drag
+//! read in one poll spans two updates: the press update has the button `pressed` and
+//! [`MouseCell`] on the press's cell, and the release, motion and any later reports come in the
+//! next. Focus loss releases held buttons and clears [`MouseCell`].
 //!
 //! Where the terminal leaves the button unknown, recovery is best effort: a drag of a button not
 //! held presses it, a press of a held button (its release was missed) releases it first so
 //! `MouseButtonInput` stays paired, and plain motion releases every button. A legacy X10/RXVT
 //! release parses as `Up(Left)`: it releases Left while Left is held, else the one held button,
-//! and none when several are held.
+//! and none when several are held. That legacy encoding is used only without SGR (1006) mode,
+//! which crossterm enables.
 
 mod keyboard_translation;
 mod mapping;
@@ -57,8 +58,9 @@ use std::time::Duration;
 const MAX_PENDING: usize = 32;
 
 /// Translates terminal keyboard and mouse input into Bevy input and [`MouseCell`] during
-/// `PreUpdate`. Add Bevy's plugins first: it adds `InputPlugin` and `TimePlugin` only if they are
-/// absent, so adding either afterwards panics as a duplicate.
+/// `PreUpdate`. Add it after `MinimalPlugins`, `DefaultPlugins`, `InputPlugin` and `TimePlugin`:
+/// it adds `InputPlugin` and `TimePlugin` when they are absent, so adding either afterwards
+/// panics as a duplicate plugin.
 pub struct TranslationPlugin;
 
 #[derive(Resource)]

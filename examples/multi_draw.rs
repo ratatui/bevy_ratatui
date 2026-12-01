@@ -310,7 +310,8 @@ impl Ui {
     }
 }
 
-/// The same system in either backend: Bevy's input, one action per press or auto-repeat.
+/// The same system in either backend: Bevy's input. Navigation acts on each press and
+/// auto-repeat; toggles act once per press.
 fn input(
     mut keys: MessageReader<KeyboardInput>,
     mut ui: ResMut<Ui>,
@@ -329,8 +330,8 @@ fn input(
             KeyCode::ArrowDown => Action::Next,
             KeyCode::ArrowLeft => Action::Left,
             KeyCode::ArrowRight => Action::Right,
-            KeyCode::KeyC => Action::ToggleCursor,
-            KeyCode::KeyP => Action::ToggleRedraw,
+            KeyCode::KeyC if !key.repeat => Action::ToggleCursor,
+            KeyCode::KeyP if !key.repeat => Action::ToggleRedraw,
             _ => continue,
         };
         ui.apply(action);
