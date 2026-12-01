@@ -203,6 +203,7 @@ mod scenario {
                 assert!(context.focus_reporting_enabled());
             }
             "forwarding" | "forwarding_panic" => forwarding(scenario == "forwarding_panic"),
+            "paste" => paste(),
             "suspend" => {
                 use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
                 use std::io::Read;
@@ -246,6 +247,8 @@ mod scenario {
                 if CrosstermContext::init().is_err() {
                     eprint!("<REFUSED>");
                 }
+                old.enable_bracketed_paste().expect("paste");
+                old.enable_bracketed_paste().expect("already enabled");
                 assert!(old.enable_kitty_protocol().expect("kitty"));
                 assert!(old.kitty_enabled());
                 old.enable_mouse_capture().expect("mouse");
@@ -258,6 +261,8 @@ mod scenario {
                 assert!(old.enable_focus_reporting().is_err());
                 assert!(!old.mouse_enabled());
                 let new = CrosstermContext::init().expect("resumed context");
+                assert!(old.enable_bracketed_paste().is_err());
+                new.enable_bracketed_paste().expect("resumed paste");
                 assert!(new.enable_kitty_protocol().expect("kitty resumed"));
                 new.enable_mouse_capture().expect("mouse resumed");
                 // `TranslationPlugin` starts on a context that cannot report focus, the neutral
@@ -325,6 +330,31 @@ mod scenario {
             }
             _ => panic!("unknown scenario {scenario}"),
         }
+    }
+
+    fn paste() {
+        use bevy_ratatui::{
+            crossterm::event,
+            event::{KeyMessage, PasteMessage},
+        };
+        use std::time::Duration;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, plugins(false, false)));
+        app.update();
+        eprint!("<SEND-PASTE>");
+        assert!(event::poll(Duration::from_secs(5)).expect("driver input"));
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(
+            world.resource_mut::<Messages<KeyMessage>>().drain().count(),
+            0
+        );
+        let pastes: Vec<_> = world
+            .resource_mut::<Messages<PasteMessage>>()
+            .drain()
+            .collect();
+        assert_eq!(pastes, [PasteMessage("héllo\nworld".into())]);
     }
 
     fn forwarding(panic_after_input: bool) {

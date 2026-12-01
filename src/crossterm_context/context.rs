@@ -22,6 +22,9 @@ use ratatui::{
     },
 };
 
+#[cfg(not(windows))]
+use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+
 static ACTIVE: Mutex<Option<Session>> = Mutex::new(None);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -37,6 +40,8 @@ struct Session {
     focus: bool,
     kitty: bool,
     mouse: bool,
+    #[cfg(not(windows))]
+    paste: bool,
 }
 
 impl Session {
@@ -73,6 +78,10 @@ impl Session {
             }
         };
 
+        #[cfg(not(windows))]
+        if session.paste {
+            record(out.execute(DisableBracketedPaste).map(drop));
+        }
         if session.focus {
             record(out.execute(DisableFocusChange).map(drop));
         }
@@ -99,8 +108,8 @@ impl Session {
 /// Dropping it restores the terminal (`commands.remove_resource` drops it). To suspend (to run
 /// `$EDITOR`, say), remove the `CrosstermContext`, then insert a fresh [`init`](Self::init) once
 /// the removal has been applied: `commands.remove_resource` is deferred, so `init` in the same
-/// system is refused. The new session starts with no Kitty, mouse or focus modes; enable them
-/// again. See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
+/// system is refused. Re-enable any Kitty, mouse, focus or bracketed paste modes on the new
+/// session. See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
 #[derive(Resource, Deref, DerefMut, Debug)]
 pub struct CrosstermContext {
     #[deref]
@@ -140,6 +149,8 @@ impl CrosstermContext {
             kitty: false,
             focus: false,
             mouse: false,
+            #[cfg(not(windows))]
+            paste: false,
         });
         Ok(Self { terminal, id })
     }
@@ -178,6 +189,27 @@ impl CrosstermContext {
     /// Whether this session has the Kitty keyboard protocol enabled.
     pub fn kitty_enabled(&self) -> bool {
         self.session(|s| Ok(s.kitty)).unwrap_or(false)
+    }
+
+    /// Enable bracketed paste for this session. Windows returns [`io::ErrorKind::Unsupported`].
+    pub fn enable_bracketed_paste(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        #[cfg(not(windows))]
+        self.session(|session| {
+            if !session.paste {
+                let mut out = stdout();
+                if let Err(err) = out.execute(EnableBracketedPaste) {
+                    // A failed flush may still have sent the escape.
+                    let _ = out.execute(DisableBracketedPaste);
+                    return Err(err);
+                }
+                session.paste = true;
+            }
+            Ok(())
+        })
     }
 
     /// Enable focus reporting for this session.
