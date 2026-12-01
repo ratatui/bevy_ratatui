@@ -23,7 +23,7 @@ use bevy::{
     prelude::*,
 };
 use bevy_ratatui::{
-    RatatuiContext, RatatuiPlugins,
+    WindowedContext, WindowedPlugins,
     windowed::{
         CursorStyle, FontFaces, FontSource, TerminalRenderConfig, TerminalSizing, TerminalTexture,
     },
@@ -135,7 +135,7 @@ fn main() -> AppExit {
                 }),
                 ..default()
             }),
-            RatatuiPlugins::default(),
+            WindowedPlugins,
         ))
         .init_resource::<DemoState>()
         .add_systems(Startup, configure_initial_font)
@@ -145,7 +145,7 @@ fn main() -> AppExit {
 
 fn configure_initial_font(
     state: Res<DemoState>,
-    mut config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>,
+    mut config: Single<&mut TerminalRenderConfig, With<WindowedContext>>,
 ) {
     config.font = state.preset.faces();
     config.sizing = TerminalSizing::font(state.font_size);
@@ -156,7 +156,7 @@ fn handle_input(
     mut key_events: MessageReader<KeyboardInput>,
     keys: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<DemoState>,
-    mut config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>,
+    mut config: Single<&mut TerminalRenderConfig, With<WindowedContext>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
@@ -209,8 +209,8 @@ fn handle_input(
 
 fn draw_demo(
     state: Res<DemoState>,
-    texture: Single<&TerminalTexture, With<RatatuiContext>>,
-    mut context: ResMut<RatatuiContext>,
+    texture: Single<&TerminalTexture, With<WindowedContext>>,
+    mut context: ResMut<WindowedContext>,
 ) -> Result {
     let metrics = match texture.measured() {
         Some(geometry) => format!(

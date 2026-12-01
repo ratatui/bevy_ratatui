@@ -15,7 +15,7 @@ use bevy::{
     app::{AppExit, ScheduleRunnerPlugin},
     prelude::*,
 };
-use bevy_ratatui::{RatatuiContext, RatatuiPlugins, event::KeyMessage};
+use bevy_ratatui::{CrosstermContext, TerminalPlugins, event::KeyMessage};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -34,7 +34,7 @@ fn main() -> Result<()> {
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(
                 std::time::Duration::from_secs_f32(1. / 60.),
             )),
-            RatatuiPlugins::default(),
+            TerminalPlugins,
         ))
         .init_resource::<AppLayout>()
         .init_resource::<Areas>()
@@ -205,7 +205,7 @@ fn input_system(
 
 /// The one system that draws.
 fn draw_system(
-    mut context: ResMut<RatatuiContext>,
+    mut context: ResMut<CrosstermContext>,
     layout: Res<AppLayout>,
     mut areas: ResMut<Areas>,
     mut selection: ResMut<Selection>,

@@ -9,13 +9,13 @@ cargo test --example snake
 
 ## Application pattern
 
-1. `RatatuiPlugins` initializes the terminal context and emits terminal events such as
+1. `TerminalPlugins` initializes the terminal context and emits terminal events such as
    `KeyMessage`.
 2. A `PreUpdate` system translates those messages into the application's own `GameCommand`
    messages.
 3. Chained `Update` systems sync terminal-dependent resources, apply commands and advance the
    game.
-4. A `PostUpdate` system calls `RatatuiContext::draw`, so rendering sees the state the update
+4. A `PostUpdate` system calls `CrosstermContext::draw`, so rendering sees the state the update
    produced and changes none of it.
 
 ## Module map

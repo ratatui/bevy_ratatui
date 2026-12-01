@@ -1,61 +1,48 @@
-use bevy::{app::PluginGroupBuilder, prelude::*};
+use bevy::{ecs::system::SystemParam, prelude::*};
+use ratatui::{CompletedFrame, Frame};
 
-use crate::RatatuiContext;
-
-/// This crate's plugins: [`ContextPlugin`] and the selected backend's event or window plugins.
+/// Draw with either group's concrete context, without owning a second session.
 ///
-/// ```rust
-/// use bevy::prelude::*;
-/// use bevy_ratatui::RatatuiPlugins;
-///
-/// App::new().add_plugins(RatatuiPlugins::default());
-/// ```
-///
-/// When the `windowed` feature is enabled anywhere in the build, the group adds only
-/// `WindowedPlugin` and [`ContextPlugin`], and the three flags below have no effect.
-pub struct RatatuiPlugins {
-    /// Enable the Kitty keyboard protocol if the terminal supports it.
-    pub enable_kitty_protocol: bool,
-    /// Capture the mouse (requires the `mouse` feature).
-    pub enable_mouse_capture: bool,
-    /// Forward terminal input to Bevy's input system (requires the `keyboard` feature).
-    pub enable_input_forwarding: bool,
+/// It borrows every compiled context type mutably, present or not, so a system that takes it
+/// cannot also take `Res` or `ResMut` of `CrosstermContext` or `WindowedContext`. For more of the
+/// `Terminal` API than [`draw`](Self::draw), use the concrete context instead.
+#[derive(SystemParam)]
+pub struct RatatuiContext<'w> {
+    #[cfg(feature = "crossterm")]
+    terminal: Option<ResMut<'w, crate::CrosstermContext>>,
+    #[cfg(feature = "windowed")]
+    windowed: Option<ResMut<'w, crate::WindowedContext>>,
 }
 
-impl Default for RatatuiPlugins {
-    fn default() -> Self {
-        Self {
-            enable_kitty_protocol: true,
-            enable_mouse_capture: false,
-            enable_input_forwarding: false,
+impl RatatuiContext<'_> {
+    /// Render one frame. Exactly one backend context must exist. Errors are Bevy errors; for the
+    /// backend's own error type, draw through the concrete context.
+    ///
+    /// With the terminal backend, the session must be active when `draw` starts. Known limit: the
+    /// check is not repeated after `render`, so if a panic hook ends the session while `render`
+    /// runs (another thread panics and the app catches it), this frame can still be written to
+    /// the restored terminal.
+    pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> Result<CompletedFrame<'_>> {
+        #[cfg(all(feature = "crossterm", feature = "windowed"))]
+        if self.terminal.is_some() && self.windowed.is_some() {
+            return Err("multiple Ratatui contexts: use one backend per app".into());
         }
-    }
-}
-
-impl PluginGroup for RatatuiPlugins {
-    fn build(self) -> PluginGroupBuilder {
-        let builder = PluginGroupBuilder::start::<Self>();
-        #[cfg(feature = "windowed")]
-        let builder = builder.add(crate::windowed::WindowedPlugin);
-        #[cfg(not(feature = "windowed"))]
-        let builder = builder.add(crate::event::EventPlugin::default());
-        #[cfg(all(feature = "keyboard", not(feature = "windowed")))]
-        let builder = {
-            let builder = builder.add(crate::translation::TranslationPlugin);
-            if self.enable_input_forwarding {
-                builder
-            } else {
-                builder.disable::<crate::translation::TranslationPlugin>()
+        #[cfg(feature = "crossterm")]
+        if let Some(ctx) = &mut self.terminal {
+            if !ctx.is_active() {
+                return Err("terminal session is not active".into());
             }
-        };
-        builder.add(ContextPlugin {
-            enable_kitty_protocol: self.enable_kitty_protocol,
-            enable_mouse_capture: self.enable_mouse_capture,
-        })
+            return Ok(ctx.draw(render)?);
+        }
+        #[cfg(feature = "windowed")]
+        if let Some(ctx) = &mut self.windowed {
+            return Ok(ctx.draw(render)?);
+        }
+        Err("no Ratatui context".into())
     }
 }
 
-/// The `PreStartup` set in which [`ContextPlugin`] creates the [`RatatuiContext`].
+/// The `PreStartup` set in which the selected plugin creates its context.
 ///
 /// The context is inserted with `Commands`, so after successful setup and `PreStartup`'s final
 /// deferred flush it is available from `Startup` on. With `auto_insert_apply_deferred` off, a
@@ -66,64 +53,8 @@ impl PluginGroup for RatatuiPlugins {
 /// by an [`ApplyDeferred`] if `auto_insert_apply_deferred` is off). Initial `OnEnter` systems run
 /// before `PreStartup`, so they need a context inserted before `App::run`.
 ///
-/// In windowed builds, `TerminalRenderConfig` exists only if `WindowedPlugin` was added before the
-/// context was inserted, and `TerminalTexture` only if `Assets<Image>` also existed then (as with
-/// `DefaultPlugins`, or `AssetPlugin` plus `init_asset::<Image>()`).
+/// With the windowed backend, `TerminalRenderConfig` exists only if `WindowedPlugin` was added
+/// before the context was inserted, and `TerminalTexture` only if `Assets<Image>` also existed
+/// then (as with `DefaultPlugins`, or `AssetPlugin` plus `init_asset::<Image>()`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContextSystems;
-
-/// Creates the [`RatatuiContext`] in [`ContextSystems`] unless one exists, and in terminal builds
-/// removes it, ending the session, in [`bevy::app::OnAppExitSystems`]: following Bevy's
-/// convention, write [`AppExit`] before that set. The flags apply only to a context it creates, in
-/// terminal builds.
-pub struct ContextPlugin {
-    /// Enable the Kitty keyboard protocol if the terminal supports it.
-    pub enable_kitty_protocol: bool,
-    /// Capture the mouse (requires the `mouse` feature).
-    pub enable_mouse_capture: bool,
-}
-
-impl Default for ContextPlugin {
-    fn default() -> Self {
-        Self {
-            enable_kitty_protocol: true,
-            enable_mouse_capture: false,
-        }
-    }
-}
-
-impl Plugin for ContextPlugin {
-    fn build(&self, app: &mut App) {
-        #[cfg(not(feature = "windowed"))]
-        let kitty = self.enable_kitty_protocol;
-        #[cfg(all(not(feature = "windowed"), feature = "mouse"))]
-        let mouse = self.enable_mouse_capture;
-
-        app.add_systems(
-            PreStartup,
-            (move |mut commands: Commands| -> Result {
-                let context = RatatuiContext::init()?;
-                #[cfg(not(feature = "windowed"))]
-                if kitty {
-                    let _ = context.enable_kitty_protocol();
-                }
-                #[cfg(all(not(feature = "windowed"), feature = "mouse"))]
-                if mouse {
-                    context.enable_mouse_capture()?;
-                }
-                commands.insert_resource(context);
-                Ok(())
-            })
-            .run_if(not(resource_exists::<RatatuiContext>))
-            .in_set(ContextSystems),
-        );
-
-        #[cfg(not(feature = "windowed"))]
-        app.add_systems(
-            Last,
-            (|mut commands: Commands| commands.remove_resource::<RatatuiContext>())
-                .run_if(on_message::<AppExit>)
-                .in_set(bevy::app::OnAppExitSystems),
-        );
-    }
-}

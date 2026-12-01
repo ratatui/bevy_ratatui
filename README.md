@@ -16,7 +16,7 @@ input events, draw to the buffer, etcetera.
 ```rust
 use bevy::prelude::*;
 use bevy::app::ScheduleRunnerPlugin;
-use bevy_ratatui::{RatatuiContext, RatatuiPlugins};
+use bevy_ratatui::{RatatuiContext, TerminalPlugins};
 
 fn main() {
     let frame_time = std::time::Duration::from_secs_f32(1. / 60.);
@@ -24,13 +24,13 @@ fn main() {
     App::new()
         .add_plugins((
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(frame_time)),
-            RatatuiPlugins::default(),
+            TerminalPlugins,
         ))
         .add_systems(Update, draw_system)
         .run();
 }
 
-fn draw_system(mut context: ResMut<RatatuiContext>) -> Result {
+fn draw_system(mut context: RatatuiContext) -> Result {
     context.draw(|frame| {
         let text = ratatui::text::Text::raw("hello world");
         frame.render_widget(text, frame.area());
@@ -41,10 +41,10 @@ fn draw_system(mut context: ResMut<RatatuiContext>) -> Result {
 ```
 
 For input, read the crossterm messages in `bevy_ratatui::event` (see
-[hello_world](examples/hello_world.rs)), or set `enable_input_forwarding` on
-`RatatuiPlugins` to use Bevy's own input types (see
-[bevy_keys](examples/bevy_keys.rs)). The [API docs][Docs] cover drawing and
-schedules.
+[hello_world](examples/hello_world.rs)), or enable `TranslationPlugin`
+(`TerminalPlugins.build().enable::<TranslationPlugin>()`) to use Bevy's own
+input types (see [bevy_keys](examples/bevy_keys.rs)). The [API docs][Docs]
+cover drawing and schedules.
 
 ## examples
 
@@ -64,15 +64,15 @@ schedules.
 
 ## features
 
+- `crossterm` (default): the terminal backend, with Bevy's keyboard and mouse
+  input types.
 - `windowed`: render in a window instead of the terminal, on the GPU via
   [bevy_terminal](https://github.com/gold-silver-copper/bevy_terminal). It
   enables the Bevy windowing, rendering, text and UI features it needs.
   Configure it through `bevy_ratatui::windowed`.
 
-  Cargo features are unified across the dependency graph, so enabling
-  `windowed` anywhere switches `RatatuiContext` and `RatatuiPlugins` to the
-  windowed backend for the whole build. Libraries should leave it to the
-  application.
+  Features only compile backends. Add `TerminalPlugins` with `MinimalPlugins` or
+  `WindowedPlugins` with `DefaultPlugins`. Try `cargo run --example demo --features windowed -- --windowed`, then omit `--windowed` to run the same binary in a terminal.
 - `scrolling-regions`: Ratatui's scrolling regions for every backend. Use this
   rather than `ratatui/scrolling-regions`, which leaves the windowed backend
   without the methods Ratatui then requires.

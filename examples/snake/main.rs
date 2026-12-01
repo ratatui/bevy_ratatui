@@ -1,6 +1,6 @@
 //! A complete terminal game: `cargo run --example snake`. See the README beside this file.
 //!
-//! [`RatatuiPlugins`] emits input messages, [`PreUpdate`] translates them into game commands
+//! [`TerminalPlugins`] emits input messages, [`PreUpdate`] translates them into game commands
 //! ([`controls`]), chained [`Update`] systems mutate resources ([`game_loop`]), and
 //! [`PostUpdate`] draws the result ([`terminal`]).
 
@@ -20,7 +20,7 @@ pub mod terminal_cells;
 use std::time::Duration;
 
 use bevy::{app::ScheduleRunnerPlugin, prelude::*};
-use bevy_ratatui::{RatatuiPlugins, event::InputSet};
+use bevy_ratatui::{TerminalPlugins, event::InputSet};
 use controls::{GameCommand, translate_keyboard_input};
 use game::Game;
 use game_loop::{GameTiming, advance_game, apply_game_commands, sync_playfield};
@@ -38,7 +38,7 @@ fn main() -> Result<()> {
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f32(
                 1. / 60.,
             ))),
-            RatatuiPlugins::default(),
+            TerminalPlugins,
         ))
         .init_resource::<Game>()
         .init_resource::<GameTiming>()

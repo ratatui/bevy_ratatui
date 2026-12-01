@@ -32,7 +32,7 @@ use bevy::{
     prelude::*,
 };
 use bevy_ratatui::{
-    RatatuiContext, RatatuiPlugins,
+    WindowedContext, WindowedPlugins,
     windowed::{
         CursorStyle, FontFaces, FontSource, TerminalRenderConfig, TerminalSizing, TerminalTexture,
     },
@@ -118,7 +118,7 @@ fn main() -> AppExit {
                 }),
                 ..default()
             }),
-            RatatuiPlugins::default(),
+            WindowedPlugins,
         ))
         .init_resource::<DemoState>()
         .insert_resource(showcase())
@@ -132,7 +132,7 @@ fn setup_fonts(
     asset_server: Res<AssetServer>,
     mut fonts: ResMut<Assets<Font>>,
     state: Res<DemoState>,
-    mut config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>,
+    mut config: Single<&mut TerminalRenderConfig, With<WindowedContext>>,
 ) {
     let dejavu: Handle<Font> = asset_server.load("fonts/dejavu-sans-mono/DejaVuSansMono.ttf");
     // Tried in order for a symbol the primary font lacks.
@@ -182,7 +182,7 @@ fn handle_input(
     mut wheel: MessageReader<MouseWheel>,
     library: Res<FontLibrary>,
     mut state: ResMut<DemoState>,
-    mut config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>,
+    mut config: Single<&mut TerminalRenderConfig, With<WindowedContext>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
@@ -356,8 +356,8 @@ fn showcase() -> Showcase {
 fn draw_showcase(
     mut state: ResMut<DemoState>,
     showcase: Res<Showcase>,
-    texture: Single<&TerminalTexture, With<RatatuiContext>>,
-    mut context: ResMut<RatatuiContext>,
+    texture: Single<&TerminalTexture, With<WindowedContext>>,
+    mut context: ResMut<WindowedContext>,
 ) -> Result {
     let metrics = match texture.measured() {
         Some(geometry) => format!(

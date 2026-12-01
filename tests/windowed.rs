@@ -13,7 +13,7 @@ use bevy::{
     ui::{UiPlugin, UiSystems},
     window::{PrimaryWindow, WindowRef},
 };
-use bevy_ratatui::{ContextSystems, RatatuiContext, RatatuiPlugins, windowed::*};
+use bevy_ratatui::{ContextSystems, WindowedContext, WindowedPlugins, windowed::*};
 
 fn app() -> App {
     let mut app = App::new();
@@ -21,7 +21,7 @@ fn app() -> App {
         MinimalPlugins,
         AssetPlugin::default(),
         TextPlugin,
-        RatatuiPlugins::default(),
+        WindowedPlugins,
     ))
     .init_asset::<Image>();
     app.world_mut().spawn((
@@ -42,7 +42,7 @@ fn frames(app: &mut App, count: usize) {
 
 fn status(app: &mut App) -> TerminalStatus {
     app.world_mut()
-        .query_filtered::<&TerminalTexture, With<RatatuiContext>>()
+        .query_filtered::<&TerminalTexture, With<WindowedContext>>()
         .single(app.world())
         .expect("the context has a texture")
         .status()
@@ -59,7 +59,7 @@ fn ready(app: &mut App) -> TerminalGeometry {
 fn configure(app: &mut App, change: impl FnOnce(&mut TerminalRenderConfig)) {
     let mut config = app
         .world_mut()
-        .query_filtered::<&mut TerminalRenderConfig, With<RatatuiContext>>()
+        .query_filtered::<&mut TerminalRenderConfig, With<WindowedContext>>()
         .single_mut(app.world_mut())
         .expect("the context has a configuration");
     change(&mut config);
@@ -75,15 +75,18 @@ fn window(app: &mut App, change: impl FnOnce(&mut Window)) {
 }
 
 fn draw(app: &mut App, text: &str) -> String {
-    let mut context = app.world_mut().resource_mut::<RatatuiContext>();
-    context
+    use bevy::ecs::system::SystemState;
+    let mut state = SystemState::<bevy_ratatui::RatatuiContext>::new(app.world_mut());
+    state
+        .get_mut(app.world_mut())
+        .expect("draw param")
         .draw(|frame| frame.render_widget(text, frame.area()))
         .expect("draw");
     first_row(app)
 }
 
 fn first_row(app: &App) -> String {
-    let context = app.world().resource::<RatatuiContext>();
+    let context = app.world().resource::<WindowedContext>();
     context.backend().grid().row_text(0)
 }
 
@@ -110,11 +113,43 @@ fn view(app: &mut App) -> (Node, Handle<Image>, Option<Entity>) {
 
 fn image(app: &mut App) -> Handle<Image> {
     app.world_mut()
-        .query_filtered::<&TerminalTexture, With<RatatuiContext>>()
+        .query_filtered::<&TerminalTexture, With<WindowedContext>>()
         .single(app.world())
         .expect("the context has a texture")
         .image()
         .clone()
+}
+
+#[cfg(feature = "crossterm")]
+#[test]
+fn groups_only_install_their_own_backend() {
+    use bevy_ratatui::{
+        TerminalContextPlugin, TerminalPlugins, WindowedContextPlugin, WindowedPlugins,
+        event::EventPlugin, translation::TranslationPlugin,
+    };
+    // Neither group names the other backend's plugins, not even disabled.
+    let group = WindowedPlugins.build();
+    assert!(!group.contains::<EventPlugin>() && !group.contains::<TranslationPlugin>());
+    assert!(!group.contains::<TerminalContextPlugin>());
+    let group = TerminalPlugins.build();
+    assert!(!group.contains::<WindowedPlugin>() && !group.contains::<WindowedContextPlugin>());
+
+    let mut windowed = app();
+    assert!(!windowed.is_plugin_added::<EventPlugin>());
+    assert!(!windowed.is_plugin_added::<TranslationPlugin>());
+    windowed.update();
+    assert!(windowed.world().contains_resource::<WindowedContext>());
+    assert!(
+        !windowed
+            .world()
+            .contains_resource::<bevy_ratatui::CrosstermContext>()
+    );
+
+    // The PTY suite runs this group's startup (also in both-feature builds).
+    let mut terminal = App::new();
+    terminal.add_plugins(TerminalPlugins);
+    assert!(terminal.is_plugin_added::<EventPlugin>());
+    assert!(!terminal.is_plugin_added::<WindowedPlugin>());
 }
 
 #[test]
@@ -153,7 +188,7 @@ fn configuration_set_at_startup_is_kept_and_a_change_while_running_is_drawn() {
     let font = at_startup.clone();
     app.add_systems(
         PostStartup,
-        move |mut config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>| {
+        move |mut config: Single<&mut TerminalRenderConfig, With<WindowedContext>>| {
             config.font = font.clone();
         },
     );
@@ -202,9 +237,9 @@ fn the_context_and_its_components_are_there_in_startup() {
             Startup,
             (
                 || {},
-                |_: Res<RatatuiContext>,
-                 mut config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>,
-                 _: Single<&TerminalTexture, With<RatatuiContext>>,
+                |_: Res<WindowedContext>,
+                 mut config: Single<&mut TerminalRenderConfig, With<WindowedContext>>,
+                 _: Single<&TerminalTexture, With<WindowedContext>>,
                  mut ran: ResMut<Ran>| {
                     config.sizing = TerminalSizing::font(24.0);
                     ran.0 = true;
@@ -219,7 +254,7 @@ fn the_context_and_its_components_are_there_in_startup() {
     let mut later = self::app();
     later.add_systems(
         PostStartup,
-        |mut config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>| {
+        |mut config: Single<&mut TerminalRenderConfig, With<WindowedContext>>| {
             config.sizing = TerminalSizing::font(24.0);
         },
     );
@@ -242,9 +277,9 @@ fn pre_startup_after_context_systems_sees_the_context_and_its_components() {
         PreStartup,
         (
             || {},
-            (|_: Res<RatatuiContext>,
-              mut config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>,
-              _: Single<&TerminalTexture, With<RatatuiContext>>,
+            (|_: Res<WindowedContext>,
+              mut config: Single<&mut TerminalRenderConfig, With<WindowedContext>>,
+              _: Single<&TerminalTexture, With<WindowedContext>>,
               mut ran: ResMut<Ran>| {
                 config.sizing = TerminalSizing::font(24.0);
                 ran.0 = true;
@@ -264,7 +299,7 @@ fn pre_startup_after_context_systems_sees_the_context_and_its_components() {
 #[test]
 fn a_context_inserted_before_setup_is_kept() {
     let kept = || {
-        let mut context = RatatuiContext::init().expect("a context");
+        let mut context = WindowedContext::init().expect("a context");
         context
             .draw(|frame| frame.render_widget("kept", frame.area()))
             .expect("draw");
@@ -303,9 +338,9 @@ fn a_context_inserted_before_setup_is_kept() {
     for mut app in [inserted, pre_startup_commands, pre_startup_world] {
         app.init_resource::<Ran>().add_systems(
             Startup,
-            |context: Res<RatatuiContext>,
-             _: Single<&TerminalRenderConfig, With<RatatuiContext>>,
-             _: Single<&TerminalTexture, With<RatatuiContext>>,
+            |context: Res<WindowedContext>,
+             _: Single<&TerminalRenderConfig, With<WindowedContext>>,
+             _: Single<&TerminalTexture, With<WindowedContext>>,
              mut ran: ResMut<Ran>| {
                 ran.0 = context.backend().grid().row_text(0).trim_end() == "kept";
             },
@@ -352,7 +387,7 @@ fn a_grid_too_large_to_draw_is_fitted_on_the_next_frame() {
     let mut app = app();
     app.add_systems(
         PostStartup,
-        |mut config: Single<&mut TerminalRenderConfig, With<RatatuiContext>>| {
+        |mut config: Single<&mut TerminalRenderConfig, With<WindowedContext>>| {
             config.sizing = TerminalSizing::font(200.0);
         },
     );
@@ -399,7 +434,7 @@ fn a_frame_drawn_once_survives_fitting_the_window() {
     let mut app = app();
     app.add_systems(
         Update,
-        |mut context: ResMut<RatatuiContext>,
+        |mut context: ResMut<WindowedContext>,
          mut drawn: Local<bool>,
          mut changed: ResMut<Changed>|
          -> Result {
@@ -537,20 +572,20 @@ fn a_removed_context_is_no_longer_shown_and_a_new_one_is() {
     let first = image(&mut app);
     assert_eq!(view(&mut app).1, first);
 
-    app.world_mut().remove_resource::<RatatuiContext>();
+    app.world_mut().remove_resource::<WindowedContext>();
     frames(&mut app, 2);
     let (node, shown, _) = view(&mut app);
     assert_eq!((node.width, shown), (Val::Auto, ImageNode::default().image));
 
-    let context = RatatuiContext::init().expect("a context");
+    let context = WindowedContext::init().expect("a context");
     app.world_mut().insert_resource(context);
     frames(&mut app, 3);
     ready(&mut app);
     assert_eq!(view(&mut app).1, image(&mut app));
 
     // One replaced within a frame by a context that cannot be drawn is not left on screen.
-    app.world_mut().remove_resource::<RatatuiContext>();
-    let context = RatatuiContext::init().expect("a context");
+    app.world_mut().remove_resource::<WindowedContext>();
+    let context = WindowedContext::init().expect("a context");
     app.world_mut().insert_resource(context);
     configure(&mut app, |config| {
         config.sizing = TerminalSizing::font(f32::NAN)
@@ -1127,10 +1162,10 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
         assert!(app.world().resource::<WindowedCursor>().0.is_some());
     }
 
-    // 6. Removing `RatatuiContext` clears the cursor.
+    // 6. Removing `WindowedContext` clears the cursor.
     {
         let mut app = hovered_ui_app();
-        app.world_mut().remove_resource::<RatatuiContext>();
+        app.world_mut().remove_resource::<WindowedContext>();
         frames(&mut app, 1);
         assert_eq!(app.world().resource::<WindowedCursor>().0, None);
     }

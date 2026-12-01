@@ -1,6 +1,6 @@
 use bevy::{app::AppExit, prelude::*};
 use bevy_ratatui::event::KeyMessage;
-use bevy_ratatui::{RatatuiContext, RatatuiPlugins};
+use bevy_ratatui::{CrosstermContext, TerminalPlugins};
 use ratatui::crossterm::event::KeyCode;
 use ratatui::text::Text;
 
@@ -12,7 +12,7 @@ fn main() -> Result<()> {
             MinimalPlugins.set(bevy::app::ScheduleRunnerPlugin::run_loop(
                 std::time::Duration::from_secs_f32(1. / 60.),
             )),
-            RatatuiPlugins::default(),
+            TerminalPlugins,
         ))
         .add_systems(Update, (input_system, draw_system).chain())
         .run();
@@ -20,7 +20,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn draw_system(mut context: ResMut<RatatuiContext>) -> Result {
+fn draw_system(mut context: ResMut<CrosstermContext>) -> Result {
     context.draw(|frame| {
         let text = Text::raw("hello world\npress 'q' to quit");
         frame.render_widget(text, frame.area());

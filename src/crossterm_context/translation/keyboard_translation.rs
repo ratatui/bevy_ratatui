@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-#[cfg(not(feature = "windowed"))]
 use bevy::input::keyboard::KeyboardFocusLost;
 use bevy::{
     input::{
@@ -286,7 +285,7 @@ pub(super) fn forward_keys(
     mut keys: MessageReader<KeyMessage>,
     mut focus: MessageReader<FocusMessage>,
     mut output: MessageWriter<KeyboardInput>,
-    #[cfg(not(feature = "windowed"))] mut focus_lost: MessageWriter<KeyboardFocusLost>,
+    mut focus_lost: MessageWriter<KeyboardFocusLost>,
     window: Res<TerminalWindow>,
     time: Res<Time<Real>>,
     timer: Res<ReleaseKey>,
@@ -365,7 +364,6 @@ pub(super) fn forward_keys(
         held.release(|_| true, &mut out);
     }
     output.write_batch(out);
-    #[cfg(not(feature = "windowed"))]
     if lost {
         focus_lost.write(KeyboardFocusLost);
     }

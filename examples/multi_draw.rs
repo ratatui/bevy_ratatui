@@ -28,7 +28,10 @@ use bevy::app::ScheduleRunnerPlugin;
 use bevy::{app::AppExit, prelude::*};
 #[cfg(not(feature = "windowed"))]
 use bevy_ratatui::event::KeyMessage;
-use bevy_ratatui::{RatatuiContext, RatatuiPlugins};
+#[cfg(not(feature = "windowed"))]
+use bevy_ratatui::{CrosstermContext as Context, TerminalPlugins};
+#[cfg(feature = "windowed")]
+use bevy_ratatui::{WindowedContext as Context, WindowedPlugins};
 use ratatui::{
     Terminal,
     backend::Backend,
@@ -49,11 +52,11 @@ fn main() -> Result {
         MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f32(
             1. / 60.,
         ))),
-        RatatuiPlugins::default(),
+        TerminalPlugins,
     ));
 
     #[cfg(feature = "windowed")]
-    app.add_plugins((DefaultPlugins, RatatuiPlugins::default()));
+    app.add_plugins((DefaultPlugins, WindowedPlugins));
 
     app.add_plugins(multi_draw).run();
 
@@ -120,7 +123,7 @@ fn present<B: Backend>(terminal: &mut Terminal<B>, pass: &mut FramePass) -> Resu
     Ok(())
 }
 
-fn present_frame(mut context: ResMut<RatatuiContext>, mut pass: ResMut<FramePass>) -> Result {
+fn present_frame(mut context: ResMut<Context>, mut pass: ResMut<FramePass>) -> Result {
     present(&mut context, &mut pass)?;
     Ok(())
 }
@@ -132,7 +135,7 @@ fn needs_redraw(ui: Res<Ui>) -> bool {
 }
 
 fn draw_chrome(
-    mut context: ResMut<RatatuiContext>,
+    mut context: ResMut<Context>,
     mut pass: ResMut<FramePass>,
     ui: Res<Ui>,
     mut frames: Local<u32>,
@@ -144,7 +147,7 @@ fn draw_chrome(
 }
 
 fn draw_sidebar(
-    mut context: ResMut<RatatuiContext>,
+    mut context: ResMut<Context>,
     mut pass: ResMut<FramePass>,
     ui: Res<Ui>,
     mut list: Local<ListState>,
@@ -154,11 +157,7 @@ fn draw_sidebar(
     Ok(())
 }
 
-fn draw_editor(
-    mut context: ResMut<RatatuiContext>,
-    mut pass: ResMut<FramePass>,
-    ui: Res<Ui>,
-) -> Result {
+fn draw_editor(mut context: ResMut<Context>, mut pass: ResMut<FramePass>, ui: Res<Ui>) -> Result {
     let panes = Panes::split(begin_frame(&mut context, &mut pass)?);
     let cursor = render_editor(&ui, panes.editor, context.current_buffer_mut());
     // Rule 4: only set, never cleared, so another contributor's request survives.
@@ -494,15 +493,15 @@ mod tests {
     #[test]
     fn an_idle_resize_keeps_the_frame_until_the_next_draw() -> Result {
         fn grid(app: &App) -> &bevy_ratatui::windowed::TerminalGrid {
-            app.world().resource::<RatatuiContext>().backend().grid()
+            app.world().resource::<Context>().backend().grid()
         }
         fn resize(app: &mut App, columns: u16, rows: u16) {
-            let mut context = app.world_mut().resource_mut::<RatatuiContext>();
+            let mut context = app.world_mut().resource_mut::<Context>();
             Terminal::backend_mut(&mut context).resize(columns, rows);
         }
 
         let mut app = App::new();
-        app.insert_resource(RatatuiContext::init()?)
+        app.insert_resource(Context::init()?)
             .init_resource::<ButtonInput<KeyCode>>()
             .add_plugins(multi_draw);
         app.update();
@@ -533,7 +532,7 @@ mod tests {
         app.update();
         assert_eq!(
             app.world_mut()
-                .resource_mut::<RatatuiContext>()
+                .resource_mut::<Context>()
                 .current_buffer_mut()
                 .area,
             Rect::new(0, 0, size.width, size.height)

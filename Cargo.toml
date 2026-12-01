@@ -37,7 +37,7 @@ ratatui = { version = "0.30.1", default-features = false, features = [
 [[example]]
 name = "bevy_keys"
 path = "examples/bevy_keys.rs"
-required-features = ["crossterm", "keyboard"]
+required-features = ["crossterm"]
 
 [[example]]
 name = "demo"
@@ -62,7 +62,7 @@ required-features = ["crossterm"]
 [[example]]
 name = "mouse"
 path = "examples/mouse.rs"
-required-features = ["crossterm", "mouse"]
+required-features = ["crossterm"]
 
 [[example]]
 name = "multi_draw"
@@ -109,10 +109,10 @@ opt-level = 3
 debug-assertions = false
 
 [features]
-default = ["async_executor", "crossterm", "keyboard", "mouse"]
+default = ["crossterm"]
 # One backend (`crossterm` or `windowed`) is required. Both enable `bevy/std` so
 # Bevy uses its standard-library clock rather than the non-std tick fallback.
-crossterm = ["ratatui/crossterm", "bevy/std"]
+crossterm = ["ratatui/crossterm", "bevy/std", "bevy/keyboard", "bevy/mouse"]
 # The windowed backend renders the Ratatui buffer into a texture on the GPU
 # with `bevy_terminal` and displays it in a window, using Bevy's built-in
 # default monospace font (ASCII coverage, paired with procedural box-drawing,
@@ -146,8 +146,6 @@ windowed = [
   "bevy/bevy_ui",
   "bevy/bevy_ui_render",
 ]
-keyboard = ["bevy/keyboard"]
-mouse = ["bevy/mouse"]
 # Ratatui's extended backend trait, whose scroll methods every backend in the
 # build must then implement: enabling `ratatui/scrolling-regions` directly would
 # leave the windowed backend without them.
@@ -155,4 +153,3 @@ scrolling-regions = [
   "ratatui/scrolling-regions",
   "bevy_terminal_ratatui?/scrolling-regions",
 ]
-async_executor = ["bevy/async_executor"]

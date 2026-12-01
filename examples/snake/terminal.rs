@@ -2,7 +2,7 @@
 //! game state.
 
 use bevy::prelude::*;
-use bevy_ratatui::RatatuiContext;
+use bevy_ratatui::CrosstermContext;
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Direction as LayoutDirection, Layout, Margin, Rect},
@@ -26,7 +26,7 @@ const WALL_COLOR: Color = Color::Rgb(66, 120, 91);
 
 /// Draws the game. It runs in `PostUpdate`, so it sees this frame's updates.
 pub fn draw_terminal(
-    mut context: ResMut<RatatuiContext>,
+    mut context: ResMut<CrosstermContext>,
     game: Res<Game>,
     timing: Res<GameTiming>,
     playfield: Res<Playfield>,
