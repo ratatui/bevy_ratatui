@@ -204,17 +204,52 @@ mod scenario {
             "forwarding" | "forwarding_panic" => forwarding(scenario == "forwarding_panic"),
             "paste" => paste(),
             "mouse_cell" => {
-                use bevy_ratatui::MouseCell;
+                use bevy::input::mouse::MouseButton;
+                use bevy_ratatui::{
+                    MouseCell,
+                    crossterm::event::{
+                        KeyModifiers, MouseButton::Left, MouseEvent, MouseEventKind,
+                    },
+                    event::MouseMessage,
+                };
 
-                // In either plugin order, `MouseCell` exists exactly while the mouse is captured.
+                // In either plugin order, `MouseCell` exists exactly while the mouse is captured,
+                // and nothing of a session's mouse state outlives it.
                 let mut app = App::new();
                 app.add_plugins((plugins(false, true), MinimalPlugins));
                 finish(&mut app);
+                app.world_mut().write_message(MouseMessage(MouseEvent {
+                    kind: MouseEventKind::Down(Left),
+                    column: 3,
+                    row: 4,
+                    modifiers: KeyModifiers::NONE,
+                }));
                 app.update();
-                assert!(
-                    app.world().contains_resource::<MouseCell>(),
-                    "no cell with capture"
-                );
+                let cell = |app: &App| app.world().get_resource::<MouseCell>().copied();
+                let left = |app: &App| {
+                    let buttons = app.world().resource::<ButtonInput<MouseButton>>();
+                    buttons.pressed(MouseButton::Left)
+                };
+                assert!(cell(&app).is_some_and(|cell| cell.0.is_some()) && left(&app));
+                let replace = |app: &mut App, capture: bool| {
+                    drop(app.world_mut().remove_resource::<CrosstermContext>());
+                    let context = CrosstermContext::init().expect("a fresh context");
+                    context.enable_focus_reporting().expect("focus");
+                    if capture {
+                        context.enable_mouse_capture().expect("mouse");
+                    }
+                    app.insert_resource(context);
+                    app.update();
+                };
+                replace(&mut app, true);
+                assert_eq!(cell(&app), Some(MouseCell(None)), "old session's cell");
+                assert!(!left(&app), "old session's button still held");
+                replace(&mut app, false);
+                assert_eq!(cell(&app), None, "cell without capture");
+                let context = app.world().resource::<CrosstermContext>();
+                context.enable_mouse_capture().expect("mouse");
+                app.update();
+                assert!(cell(&app).is_some(), "no cell with capture");
                 app.world_mut().remove_resource::<CrosstermContext>();
                 app.update();
                 assert!(

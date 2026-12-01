@@ -10,9 +10,10 @@
 //! A tap received in one poll normally spans two updates, so state-based readers see the key down;
 //! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
 //! every held key. Of several focus messages in one update only the last counts, so a loss
-//! followed by a gain neither flushes nor releases. In `PostStartup` the plugin requests focus
-//! reporting, including on a context the app inserted, and seeds capabilities, so Kitty enabled
-//! on the context during `Startup` is seen.
+//! followed by a gain neither flushes nor releases. A live terminal delivers at most one focus
+//! change per poll batch, so this matters only for focus messages the app writes itself. In
+//! `PostStartup` the plugin requests focus reporting, including on a context the app inserted, and
+//! seeds capabilities, so Kitty enabled on the context during `Startup` is seen.
 //!
 //! Terminals without key releases report a held key only as autorepeat presses: under
 //! [`ReleaseKey::Immediate`] it toggles between repeats, so use a [`ReleaseKey::Duration`] longer
@@ -67,6 +68,10 @@ const MAX_PENDING: usize = 32;
 /// `PreUpdate`. Plugin order does not matter: `InputPlugin` and `TimePlugin` are added in
 /// [`Plugin::finish`] if no other plugin added them, so an app that calls [`App::update`] itself
 /// must call [`App::finish`] first, as Bevy requires.
+///
+/// Migration: because they are added in `finish`, their resources (such as
+/// `ButtonInput<KeyCode>` or `Time`) do not exist while plugins build. A plugin that needs them
+/// during its own `build` must have the app add `InputPlugin` or `TimePlugin` explicitly before it.
 pub struct TranslationPlugin;
 
 /// The stand-in window entity for terminal input when there is no `PrimaryWindow`.

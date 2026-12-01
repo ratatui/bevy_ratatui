@@ -46,11 +46,15 @@ Read input with Bevy's own types in either backend: `ButtonInput<KeyCode>`,
 `KeyboardInput`, `ButtonInput<MouseButton>`, `MouseButtonInput` and
 `MouseWheel`, plus `bevy_ratatui::MouseCell`, the terminal cell under the mouse.
 A window gets these from Bevy; in a terminal, `TerminalPlugins` forwards them
-from crossterm by default, whatever the plugin order. Mouse reports need
+from crossterm by default, whatever the plugin order (a loop that calls
+`App::update` by hand calls `app.finish()` first). Mouse reports need
 `TerminalContextPlugin { enable_mouse_capture: true, .. }`, and in a terminal
 `MouseCell` exists only while the mouse is captured: `Res<MouseCell>` without
 capture fails with Bevy's missing-resource error, so read
-`Option<Res<MouseCell>>` where capture is optional.
+`Option<Res<MouseCell>>` where capture is optional. The cell is reconciled at
+the start of each update (`PreUpdate`): enabling capture or ending the session
+mid-frame shows from the next update, and an `App` kept after exit may still
+hold the cell.
 
 ```rust
 use bevy::prelude::*;

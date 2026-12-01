@@ -14,6 +14,7 @@ use ratatui::{
 use super::{InputWindow, MAX_PENDING};
 use crate::{
     MouseCell,
+    context::CrosstermContext,
     event::{FocusMessage, MouseMessage},
 };
 
@@ -33,6 +34,8 @@ pub(super) struct Mouse {
     held: u8,
     /// Reports staged for the next update, in wire order.
     pending: Vec<MouseEvent>,
+    /// The session these reports came from.
+    session: Option<u64>,
 }
 
 impl Mouse {
@@ -86,9 +89,13 @@ fn write_buttons(
 /// after it, for the next update: so a click or drag read in one poll is `pressed` for an update
 /// with [`MouseCell`] on its cell. Focus loss (the last focus message of the update) and bursts of
 /// more than [`MAX_PENDING`] reports forward everything at once. [`MouseCell`] is left alone while
-/// it is absent, that is, without mouse capture.
+/// it is absent, that is, without mouse capture. When the session ends or another replaces it,
+/// held buttons are released, as on focus loss, so `ButtonInput` is not left pressed by a session
+/// that can no longer report the release; its staged reports are dropped and the cell cleared.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn forward_mouse(
     mut mouse: Local<Mouse>,
+    context: Option<Res<CrosstermContext>>,
     mut reports: MessageReader<MouseMessage>,
     mut focus: MessageReader<FocusMessage>,
     mut buttons: MessageWriter<MouseButtonInput>,
@@ -101,12 +108,20 @@ pub(super) fn forward_mouse(
     let lost = focus.read().last() == Some(&FocusMessage::Lost);
 
     let mouse = &mut *mouse;
+    let mut last = None;
+    let session = context.map(|context| context.id());
+    if session != mouse.session {
+        mouse.session = session;
+        mouse.pending.clear();
+        write_buttons(&mut buttons, mouse.held, ButtonState::Released, window);
+        mouse.held = 0;
+        last = Some(None);
+    }
     let pending = std::mem::take(&mut mouse.pending);
     let flush = lost || pending.len().saturating_add(reports.len()) > MAX_PENDING;
     let mut events = pending.into_iter().chain(reports.read().map(|m| m.0));
     let mut pressed_now = 0;
     let mut down_at = None;
-    let mut last = None;
     while let Some(event) = events.next() {
         let at = Position::new(event.column, event.row);
         let released = mouse.releases(event.kind);

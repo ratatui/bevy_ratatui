@@ -108,12 +108,13 @@ def check(scenario, condition, what):
 
 
 def session(scenario, out, before, after, kitty, mouse, sessions):
-    # `TerminalPlugins` forwards input by default, which turns focus reporting on in `PostStartup`.
+    # `TerminalPlugins` forwards input by default, which turns focus reporting on in `PostStartup`;
+    # contexts a scenario inserts later turn it on themselves.
     focus = scenario not in ("suspend", "stale", "stale_leak", "race")
-    check(scenario, out.count(FOCUS_ON) == out.count(FOCUS_OFF) == int(focus), "focus mismatch")
+    check(scenario, out.count(FOCUS_ON) == out.count(FOCUS_OFF) == sessions * focus, "focus mismatch")
     # Only `TerminalContextPlugin` enables paste automatically: these scenarios create their contexts
     # by hand and never opt in (`stale` opts in by hand, so it keeps the session count).
-    paste_sessions = {"suspend": 1, "stale_leak": 0, "race": 0,
+    paste_sessions = {"suspend": 1, "stale_leak": 0, "race": 0, "mouse_cell": 1,
                       "preexisting_insert": 0, "preexisting_pre_startup": 0}.get(scenario, sessions)
     check(scenario, out.count(PASTE_ON) == paste_sessions, "not one paste enable per configured session")
     check(scenario, out.count(PASTE_OFF) == paste_sessions, "not one paste disable per configured session")
@@ -174,7 +175,7 @@ out, rc, *_ = scenario("forwarding", kitty=True)
 check("forwarding", rc == 0, f"unexpected exit {rc}: {out!r}")
 out, rc, *_ = scenario("forwarding_panic", kitty=True)
 check("forwarding_panic", rc in (101, ABORTED) and b"panic with focus reporting enabled" in out, "panic path")
-out, rc, *_ = scenario("mouse_cell", mouse=True)
+out, rc, *_ = scenario("mouse_cell", mouse=True, sessions=3)
 check("mouse_cell", rc == 0, f"unexpected exit {rc}: {out!r}")
 
 # A context that exists before `ContextSystems` is kept: no Kitty or mouse modes.

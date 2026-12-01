@@ -52,6 +52,23 @@ fn plugin_order_does_not_matter() {
     let mut input = App::new();
     input.add_plugins((terminal(), MinimalPlugins, InputPlugin));
     assert!(forwards(input));
+    // Nor are those that `DefaultPlugins` adds after it (headless: no window, no GPU).
+    #[cfg(feature = "windowed")]
+    {
+        use bevy::render::{RenderPlugin, settings::WgpuSettings};
+        let headless = RenderPlugin {
+            render_creation: WgpuSettings {
+                backends: None,
+                ..default()
+            }
+            .into(),
+            ..default()
+        };
+        let mut default = App::new();
+        let default_plugins = DefaultPlugins.build().disable::<bevy::winit::WinitPlugin>();
+        default.add_plugins((terminal(), default_plugins.set(headless)));
+        assert!(forwards(default));
+    }
 }
 
 fn kitty() -> App {

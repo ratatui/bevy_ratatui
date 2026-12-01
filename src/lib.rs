@@ -109,8 +109,13 @@ pub mod context {
 /// not during startup) and removes it when capture ends or the context is removed. So
 /// `Res<MouseCell>` without capture fails with Bevy's missing-resource error; read
 /// `Option<Res<MouseCell>>` where capture is optional. It holds the cell of the last mouse report
-/// and is cleared on focus loss. Terminals do not report the mouse leaving, so the cell can be
-/// stale.
+/// and is cleared on focus loss and when a new session replaces the context. Terminals do not
+/// report the mouse leaving, so the cell can be stale.
+///
+/// The cell is reconciled with the session at the start of each update, in `PreUpdate`: enabling
+/// capture or ending the session mid-frame shows from the next update, and an `App` kept after
+/// [`AppExit`](bevy::app::AppExit) may still hold the cell. With no context ever, as when the app
+/// writes `MouseMessage`s itself, the plugin leaves `MouseCell` to the app.
 ///
 /// A window click whose press and release land in one frame is only `just_pressed` in
 /// `ButtonInput<MouseButton>`, so act on `pressed || just_pressed` to see it, as the mouse example

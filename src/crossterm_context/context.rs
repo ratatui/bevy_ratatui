@@ -150,6 +150,11 @@ impl CrosstermContext {
         Ok(Self { terminal, id })
     }
 
+    /// This context's session, unique to each [`init`](Self::init).
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Whether this context still owns the active session; a caught panic can end it early.
     pub(crate) fn is_active(&self) -> bool {
         self.session(|_| Ok(())).is_ok()
