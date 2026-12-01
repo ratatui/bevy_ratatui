@@ -51,12 +51,12 @@
 //!
 //! Both backends feed Bevy's own input types: `ButtonInput<KeyCode>`, `ButtonInput<Key>`,
 //! `KeyboardInput`, `ButtonInput<MouseButton>`, `MouseButtonInput` and `MouseWheel`. They also
-//! feed [`MouseCell`], the terminal cell under the mouse. So one input system, read in `Update`,
-//! serves both backends. A window gets this from Bevy. In a terminal, `TerminalPlugins` forwards
-//! it with its `TranslationPlugin`, which is on by default. To keep only the raw crossterm
-//! messages of the `event` module, opt out with
-//! `TerminalPlugins.build().disable::<TranslationPlugin>()`. Add `TerminalPlugins` after
-//! `MinimalPlugins`. See the `translation` module for how terminal reports map to Bevy input.
+//! feed [`MouseCell`], the terminal cell under the mouse (in a terminal, it exists only while the
+//! mouse is captured). So one input system, read in `Update`, serves both backends. A window gets
+//! this from Bevy. In a terminal, `TerminalPlugins` forwards it with its `TranslationPlugin`,
+//! which is on by default. To keep only the raw crossterm messages of the `event` module, opt out
+//! with `TerminalPlugins.build().disable::<TranslationPlugin>()`. Plugin order does not matter.
+//! See the `translation` module for how terminal reports map to Bevy input.
 //!
 //! Messages carry transitions: count presses from `KeyboardInput` or `MouseButtonInput` with
 //! `ButtonState::Pressed`. `ButtonInput` is the state after this update, so a press and release
@@ -104,8 +104,16 @@ pub mod context {
 /// or off its camera, and when the pointer is outside the visible terminal. Occlusion by other UI
 /// nodes is not checked, and the view is assumed to keep its default image box and orientation.
 ///
-/// In a terminal, `TranslationPlugin` sets it to the cell of the last mouse report, which needs
-/// mouse capture, and clears it on focus loss. Terminals do not report the mouse leaving, so the
-/// cell can be stale.
+/// In a terminal, the resource exists only while the session captures the mouse:
+/// `TranslationPlugin` inserts it in `PreUpdate` once it sees capture on (from the first update,
+/// not during startup) and removes it when capture ends or the context is removed. So
+/// `Res<MouseCell>` without capture fails with Bevy's missing-resource error; read
+/// `Option<Res<MouseCell>>` where capture is optional. It holds the cell of the last mouse report
+/// and is cleared on focus loss. Terminals do not report the mouse leaving, so the cell can be
+/// stale.
+///
+/// A window click whose press and release land in one frame is only `just_pressed` in
+/// `ButtonInput<MouseButton>`, so act on `pressed || just_pressed` to see it, as the mouse example
+/// paints.
 #[derive(bevy::prelude::Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MouseCell(pub Option<ratatui::layout::Position>);

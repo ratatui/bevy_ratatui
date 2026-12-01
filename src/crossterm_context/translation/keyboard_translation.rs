@@ -10,7 +10,7 @@ use bevy::{
 };
 use ratatui::crossterm::event::{KeyCode as TermKey, KeyEvent, KeyEventKind, KeyModifiers as Mods};
 
-use super::{Detected, MAX_PENDING, ReleaseKey, TerminalWindow, mapping};
+use super::{Detected, InputWindow, MAX_PENDING, ReleaseKey, mapping};
 use crate::event::{FocusMessage, KeyMessage};
 
 #[derive(Clone, Copy)]
@@ -282,22 +282,20 @@ pub(super) fn forward_keys(
     mut focus: MessageReader<FocusMessage>,
     mut output: MessageWriter<KeyboardInput>,
     mut focus_lost: MessageWriter<KeyboardFocusLost>,
-    window: Res<TerminalWindow>,
+    window: InputWindow,
     time: Res<Time<Real>>,
     timer: Res<ReleaseKey>,
     mut detected: ResMut<Detected>,
 ) {
-    let mut lost = false;
-    for msg in focus.read() {
-        lost |= *msg == FocusMessage::Lost;
-    }
+    // Only the last focus change counts; reading it drains the rest.
+    let lost = focus.read().last() == Some(&FocusMessage::Lost);
 
     let keyboard = &mut *keyboard;
     keyboard.frame = keyboard.frame.wrapping_add(1);
     let stamp = Stamp(keyboard.frame, time.elapsed());
     let frame = Frame {
         stamp,
-        window: window.0,
+        window: window.entity(),
     };
     let held = &mut keyboard.held;
 

@@ -22,10 +22,14 @@ use bevy_ratatui::{
 };
 use ratatui::layout::Position;
 
-/// The terminal group as an app gets it, less the session, which needs a real terminal.
+/// The terminal group as an app gets it, less the session, which needs a real terminal. With no
+/// session the plugin leaves `MouseCell` to the app, so it is inserted here as if captured.
 fn app() -> App {
     let mut app = App::new();
     app.add_plugins(TerminalPlugins.build().disable::<TerminalContextPlugin>());
+    app.finish();
+    app.cleanup();
+    app.init_resource::<MouseCell>();
     app
 }
 
@@ -131,14 +135,18 @@ fn a_fast_drag_is_pressed_for_an_update_on_its_own_cell() {
 }
 
 #[test]
-fn a_burst_is_forwarded_at_once() {
+fn a_burst_over_the_cap_is_forwarded_at_once() {
+    let taps = |n| -> Vec<_> {
+        (0..17)
+            .flat_map(|x| [(Down(L), x, 0), (Up(L), x, 0)])
+            .take(n)
+            .collect()
+    };
+    // Exactly the cap of 32 still stages after the first press...
+    assert_eq!(poll(&mut app(), &taps(32)), [(MouseButton::Left, Pressed)]);
+    // ...and one report over it forwards everything.
     let mut app = app();
-    let taps: Vec<_> = (0..17)
-        .flat_map(|x| [(Down(L), x, 0), (Up(L), x, 0)])
-        .take(33)
-        .collect();
-    // One report over the cap of 32.
-    assert_eq!(poll(&mut app, &taps).len(), 33);
+    assert_eq!(poll(&mut app, &taps(33)).len(), 33);
     let expected = (vec![MouseButton::Left], Some((16, 0)));
     assert_eq!((held(&app), cell(&app)), expected);
 }
@@ -189,9 +197,15 @@ fn a_release_ends_only_the_button_it_can_identify() {
     );
     assert_eq!(held(&app), [MouseButton::Right]);
 
-    // A legacy X10/RXVT release arrives as `Up(Left)`: it ends the one held button...
+    // A release naming a button not held ends the one held button, as a legacy X10/RXVT release
+    // does, which names none and arrives as `Up(Left)`...
     assert_eq!(
         poll(&mut app, &[(Up(L), 1, 1)]),
+        [(MouseButton::Right, Released)]
+    );
+    poll(&mut app, &[(Down(R), 1, 1)]);
+    assert_eq!(
+        poll(&mut app, &[(Up(M), 1, 1)]),
         [(MouseButton::Right, Released)]
     );
     // ...and none of several.
@@ -260,6 +274,54 @@ fn focus_loss_forwards_staged_reports_then_releases_and_clears_the_cell() {
         [(MouseButton::Left, Pressed)]
     );
     assert_eq!(cell(&app), Some((3, 3)));
+}
+
+#[test]
+fn a_focus_loss_then_gain_in_one_update_neither_flushes_releases_nor_clears() {
+    let mut app = app();
+    poll(&mut app, &[(Down(M), 5, 5)]);
+    let click = [(Down(L), 3, 3), (Up(L), 3, 3)];
+    assert_eq!(poll(&mut app, &click), [(MouseButton::Left, Pressed)]);
+    for focus in [FocusMessage::Lost, FocusMessage::Gained] {
+        app.world_mut().write_message(focus);
+    }
+    // Only the staged release: Middle stays held and the cell stays set.
+    assert_eq!(poll(&mut app, &[]), [(MouseButton::Left, Released)]);
+    assert_eq!(
+        (held(&app), cell(&app)),
+        (vec![MouseButton::Middle], Some((3, 3)))
+    );
+}
+
+#[cfg(feature = "windowed")]
+#[test]
+fn input_names_the_primary_window_if_there_is_one() {
+    use bevy::window::PrimaryWindow;
+    use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
+
+    /// The windows named by the first button and key message of an update.
+    fn windows(app: &mut App, report: MouseEventKind) -> (Option<Entity>, Option<Entity>) {
+        let world = app.world();
+        let mut buttons = world
+            .resource::<Messages<MouseButtonInput>>()
+            .get_cursor_current();
+        let mut keys = world
+            .resource::<Messages<KeyboardInput>>()
+            .get_cursor_current();
+        app.world_mut()
+            .write_message(KeyMessage(KeyCode::Char('a').into()));
+        poll(app, &[(report, 1, 1)]);
+        let world = app.world();
+        let button = buttons.read(world.resource()).map(|m| m.window).next();
+        (button, keys.read(world.resource()).map(|m| m.window).next())
+    }
+
+    let mut app = app();
+    let (stand_in, key) = windows(&mut app, Down(L));
+    assert!(stand_in.is_some() && key == stand_in);
+    let primary = Some(app.world_mut().spawn(PrimaryWindow).id());
+    assert_ne!(stand_in, primary);
+    assert_eq!(windows(&mut app, Up(L)), (primary, primary));
 }
 
 #[test]

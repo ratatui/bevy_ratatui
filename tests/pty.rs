@@ -103,6 +103,7 @@ mod scenario {
                         })
                             .chain(),
                     );
+                finish(&mut app);
                 app.update();
                 eprint!("<APP-ALIVE>");
                 snapshot();
@@ -194,6 +195,7 @@ mod scenario {
                 app.add_systems(Startup, |context: Res<CrosstermContext>| {
                     assert!(context.enable_kitty_protocol().expect("kitty"));
                 });
+                finish(&mut app);
                 app.update();
                 assert!(app.world().resource::<Detected>().key_release);
                 let context = app.world().resource::<CrosstermContext>();
@@ -201,6 +203,25 @@ mod scenario {
             }
             "forwarding" | "forwarding_panic" => forwarding(scenario == "forwarding_panic"),
             "paste" => paste(),
+            "mouse_cell" => {
+                use bevy_ratatui::MouseCell;
+
+                // In either plugin order, `MouseCell` exists exactly while the mouse is captured.
+                let mut app = App::new();
+                app.add_plugins((plugins(false, true), MinimalPlugins));
+                finish(&mut app);
+                app.update();
+                assert!(
+                    app.world().contains_resource::<MouseCell>(),
+                    "no cell with capture"
+                );
+                app.world_mut().remove_resource::<CrosstermContext>();
+                app.update();
+                assert!(
+                    !app.world().contains_resource::<MouseCell>(),
+                    "cell outlived capture"
+                );
+            }
             "suspend" => {
                 use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
                 use std::io::Read;
@@ -218,6 +239,7 @@ mod scenario {
                         let mut tty = std::fs::File::open("/dev/tty").expect("the terminal");
                         tty.read_exact(&mut [0]).expect("driver line");
                     });
+                finish(&mut app);
                 app.update();
                 let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
                 assert_eq!(keys.drain().count(), 0, "polled without a context");
@@ -265,14 +287,16 @@ mod scenario {
                 new.enable_mouse_capture().expect("mouse resumed");
                 // `TranslationPlugin` starts on a context that cannot report focus, the neutral
                 // draw refuses it without rendering, and the app then drops that stale context.
-                App::new()
-                    .insert_resource(old)
+                let mut app = App::new();
+                app.insert_resource(old)
                     .add_plugins(TranslationPlugin)
                     .add_systems(Update, |mut context: bevy_ratatui::RatatuiContext| {
                         let drawn = context.draw(|_| panic!("drew with a stale context"));
                         assert!(drawn.is_err(), "a stale context drew");
-                    })
-                    .update();
+                    });
+                finish(&mut app);
+                app.update();
+                drop(app);
                 eprint!("<STALE-DROPPED>");
                 assert!(new.kitty_enabled());
             }
@@ -362,8 +386,11 @@ mod scenario {
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, plugins(true, false)));
+        finish(&mut app);
         app.update();
         assert!(app.world().resource::<Detected>().key_release);
+        let cell = app.world().contains_resource::<bevy_ratatui::MouseCell>();
+        assert!(!cell, "a cell without capture");
         let context = app.world().resource::<CrosstermContext>();
         assert!(context.focus_reporting_enabled());
         context.enable_focus_reporting().expect("already enabled");
@@ -393,6 +420,12 @@ mod scenario {
         if panic_after_input {
             panic!("panic with focus reporting enabled");
         }
+    }
+
+    /// What `App::run` does before the first update, for scenarios that update by hand.
+    fn finish(app: &mut App) {
+        app.finish();
+        app.cleanup();
     }
 
     fn plugins(kitty: bool, mouse: bool) -> PluginGroupBuilder {

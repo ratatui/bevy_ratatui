@@ -9,9 +9,10 @@
 //!
 //! A tap received in one poll normally spans two updates, so state-based readers see the key down;
 //! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
-//! every held key. In `PostStartup` the plugin requests focus reporting, including on a context
-//! the app inserted, and seeds capabilities, so Kitty enabled on the context during `Startup` is
-//! seen.
+//! every held key. Of several focus messages in one update only the last counts, so a loss
+//! followed by a gain neither flushes nor releases. In `PostStartup` the plugin requests focus
+//! reporting, including on a context the app inserted, and seeds capabilities, so Kitty enabled
+//! on the context during `Startup` is seen.
 //!
 //! Terminals without key releases report a held key only as autorepeat presses: under
 //! [`ReleaseKey::Immediate`] it toggles between repeats, so use a [`ReleaseKey::Duration`] longer
@@ -21,8 +22,9 @@
 //!
 //! # Mouse
 //!
-//! Mouse reports need [`enable_mouse_capture`](crate::TerminalContextPlugin::enable_mouse_capture).
-//! Each press, release and wheel step is written once, in report order, as
+//! Mouse reports need [`enable_mouse_capture`](crate::TerminalContextPlugin::enable_mouse_capture),
+//! and [`MouseCell`] exists only while the session captures the mouse. Each press, release and
+//! wheel step is written once, in report order, as
 //! [`MouseButtonInput`](bevy::input::mouse::MouseButtonInput) and
 //! [`MouseWheel`](bevy::input::mouse::MouseWheel) (one `MouseScrollUnit::Line` per step, with
 //! winit's signs), and [`MouseCell`] follows the reported cell. Like a key tap, a click or drag
@@ -32,10 +34,13 @@
 //!
 //! Where the terminal leaves the button unknown, recovery is best effort: a drag of a button not
 //! held presses it, a press of a held button (its release was missed) releases it first so
-//! `MouseButtonInput` stays paired, and plain motion releases every button. A legacy X10/RXVT
-//! release parses as `Up(Left)`: it releases Left while Left is held, else the one held button,
-//! and none when several are held. That legacy encoding is used only without SGR (1006) mode,
-//! which crossterm enables.
+//! `MouseButtonInput` stays paired, and plain motion releases every button. A release naming a
+//! button that is not held releases the one held button, and none when several are held. This
+//! covers a legacy X10/RXVT release, which names no button and parses as `Up(Left)`; that
+//! encoding is used only without SGR (1006) mode, which crossterm enables.
+//!
+//! Key and mouse messages name the entity of the `PrimaryWindow` when there is one (only builds
+//! with the `windowed` feature can see it), else a stand-in entity the plugin spawns.
 
 mod keyboard_translation;
 mod mapping;
@@ -47,6 +52,7 @@ use crate::{
     event::{FocusMessage, InputSet, KeyMessage, MouseMessage},
 };
 use bevy::{
+    ecs::system::SystemParam,
     input::{InputPlugin, InputSystems},
     prelude::*,
     time::TimePlugin,
@@ -58,28 +64,22 @@ use std::time::Duration;
 const MAX_PENDING: usize = 32;
 
 /// Translates terminal keyboard and mouse input into Bevy input and [`MouseCell`] during
-/// `PreUpdate`. Add it after `MinimalPlugins`, `DefaultPlugins`, `InputPlugin` and `TimePlugin`:
-/// it adds `InputPlugin` and `TimePlugin` when they are absent, so adding either afterwards
-/// panics as a duplicate plugin.
+/// `PreUpdate`. Plugin order does not matter: `InputPlugin` and `TimePlugin` are added in
+/// [`Plugin::finish`] if no other plugin added them, so an app that calls [`App::update`] itself
+/// must call [`App::finish`] first, as Bevy requires.
 pub struct TranslationPlugin;
 
+/// The stand-in window entity for terminal input when there is no `PrimaryWindow`.
 #[derive(Resource)]
 struct TerminalWindow(Entity);
 
 impl Plugin for TranslationPlugin {
     fn build(&self, app: &mut App) {
-        if !app.is_plugin_added::<InputPlugin>() {
-            app.add_plugins(InputPlugin);
-        }
-        if !app.is_plugin_added::<TimePlugin>() {
-            app.add_plugins(TimePlugin);
-        }
         let window = app.world_mut().spawn_empty().id();
         app.insert_resource(TerminalWindow(window))
             .add_message::<KeyMessage>()
             .add_message::<MouseMessage>()
             .add_message::<FocusMessage>()
-            .init_resource::<MouseCell>()
             .init_resource::<ReleaseKey>()
             .init_resource::<Detected>()
             .add_systems(PostStartup, configure_session)
@@ -94,10 +94,59 @@ impl Plugin for TranslationPlugin {
                 PreUpdate,
                 (
                     keyboard_translation::forward_keys,
-                    mouse_translation::forward_mouse,
+                    (track_capture, mouse_translation::forward_mouse).chain(),
                 )
                     .in_set(InputSet::EmitBevy),
             );
+    }
+
+    fn finish(&self, app: &mut App) {
+        // Here rather than in `build`, so the app may add either plugin after this one.
+        if !app.is_plugin_added::<InputPlugin>() {
+            app.add_plugins(InputPlugin);
+        }
+        if !app.is_plugin_added::<TimePlugin>() {
+            app.add_plugins(TimePlugin);
+        }
+    }
+}
+
+/// Keeps [`MouseCell`] present exactly while the context's session captures the mouse, and removes
+/// it with the context. With no context ever, as when the app feeds [`MouseMessage`]s itself,
+/// it leaves [`MouseCell`] to the app.
+fn track_capture(
+    mut commands: Commands,
+    context: Option<Res<CrosstermContext>>,
+    cell: Option<Res<MouseCell>>,
+    mut had_context: Local<bool>,
+) {
+    let capture = context.as_ref().map(|context| context.mouse_enabled());
+    match (capture, cell.is_some()) {
+        (Some(true), false) => commands.init_resource::<MouseCell>(),
+        (Some(false), true) => commands.remove_resource::<MouseCell>(),
+        (None, true) if *had_context => commands.remove_resource::<MouseCell>(),
+        _ => {}
+    }
+    *had_context = context.is_some();
+}
+
+/// The window entity terminal input names: the `PrimaryWindow` if there is one, else the stand-in.
+#[derive(SystemParam)]
+struct InputWindow<'w, 's> {
+    stand_in: Res<'w, TerminalWindow>,
+    #[cfg(feature = "windowed")]
+    primary: Query<'w, 's, Entity, With<bevy::window::PrimaryWindow>>,
+    #[cfg(not(feature = "windowed"))]
+    primary: std::marker::PhantomData<&'s ()>,
+}
+
+impl InputWindow<'_, '_> {
+    fn entity(&self) -> Entity {
+        #[cfg(feature = "windowed")]
+        if let Ok(primary) = self.primary.single() {
+            return primary;
+        }
+        self.stand_in.0
     }
 }
 

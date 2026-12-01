@@ -96,10 +96,12 @@ fn input(
     let Some(cell) = cell.0 else {
         return;
     };
-    if buttons.pressed(MouseButton::Left) {
+    // `just_pressed` too: a window click within one frame is never `pressed`.
+    let down = |button| buttons.pressed(button) || buttons.just_pressed(button);
+    if down(MouseButton::Left) {
         let color = COLORS[canvas.color % COLORS.len()];
         canvas.cells.insert(cell, color);
-    } else if buttons.pressed(MouseButton::Right) {
+    } else if down(MouseButton::Right) {
         canvas.cells.remove(&cell);
     }
 }

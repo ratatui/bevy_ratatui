@@ -174,6 +174,8 @@ out, rc, *_ = scenario("forwarding", kitty=True)
 check("forwarding", rc == 0, f"unexpected exit {rc}: {out!r}")
 out, rc, *_ = scenario("forwarding_panic", kitty=True)
 check("forwarding_panic", rc in (101, ABORTED) and b"panic with focus reporting enabled" in out, "panic path")
+out, rc, *_ = scenario("mouse_cell", mouse=True)
+check("mouse_cell", rc == 0, f"unexpected exit {rc}: {out!r}")
 
 # A context that exists before `ContextSystems` is kept: no Kitty or mouse modes.
 for name in ("preexisting_insert", "preexisting_pre_startup"):

@@ -11,7 +11,7 @@ use ratatui::{
     layout::Position,
 };
 
-use super::{MAX_PENDING, TerminalWindow};
+use super::{InputWindow, MAX_PENDING};
 use crate::{
     MouseCell,
     event::{FocusMessage, MouseMessage},
@@ -38,14 +38,14 @@ pub(super) struct Mouse {
 impl Mouse {
     /// The held buttons that `kind` releases. Where the terminal leaves the button unknown, this
     /// is best effort: a press of a held button means its release was missed, plain motion is
-    /// only reported with no button down, and a legacy X10/RXVT release names no button and
-    /// parses as `Up(Left)`. That is taken at its word while Left is held, else releases the one
-    /// held button, and none when several are held.
+    /// only reported with no button down, and a release naming a button not held (as a legacy
+    /// X10/RXVT release, which names none and parses as `Up(Left)`) releases the one held
+    /// button, and none when several are held.
     fn releases(&self, kind: MouseEventKind) -> u8 {
         match kind {
             MouseEventKind::Down(button) => self.held & bit(button),
             MouseEventKind::Up(button) if self.held & bit(button) != 0 => bit(button),
-            MouseEventKind::Up(TermButton::Left) if self.held.count_ones() == 1 => self.held,
+            MouseEventKind::Up(_) if self.held.count_ones() == 1 => self.held,
             MouseEventKind::Moved => self.held,
             _ => 0,
         }
@@ -82,25 +82,23 @@ fn write_buttons(
 /// `MouseWheel` and [`MouseCell`].
 ///
 /// Every report is forwarded once, in wire order. A report that would release a button pressed
-/// in this update, or move off the cell of a press in it, is staged, with every report after it,
-/// for the next update: so a click or drag read in one poll is `pressed` for an update with
-/// [`MouseCell`] on its cell. Focus loss and bursts of more than [`MAX_PENDING`] reports forward
-/// everything at once.
+/// in this update, or move off the cell of an explicit press in it, is staged, with every report
+/// after it, for the next update: so a click or drag read in one poll is `pressed` for an update
+/// with [`MouseCell`] on its cell. Focus loss (the last focus message of the update) and bursts of
+/// more than [`MAX_PENDING`] reports forward everything at once. [`MouseCell`] is left alone while
+/// it is absent, that is, without mouse capture.
 pub(super) fn forward_mouse(
     mut mouse: Local<Mouse>,
     mut reports: MessageReader<MouseMessage>,
     mut focus: MessageReader<FocusMessage>,
     mut buttons: MessageWriter<MouseButtonInput>,
     mut wheel: MessageWriter<MouseWheel>,
-    mut cell: ResMut<MouseCell>,
-    window: Res<TerminalWindow>,
+    cell: Option<ResMut<MouseCell>>,
+    window: InputWindow,
 ) {
-    let window = window.0;
-    // Drain every focus message, so a second `Lost` cannot leak into the next update.
-    let mut lost = false;
-    for message in focus.read() {
-        lost |= *message == FocusMessage::Lost;
-    }
+    let window = window.entity();
+    // Only the last focus change counts; reading it drains the rest.
+    let lost = focus.read().last() == Some(&FocusMessage::Lost);
 
     let mouse = &mut *mouse;
     let pending = std::mem::take(&mut mouse.pending);
@@ -152,7 +150,7 @@ pub(super) fn forward_mouse(
         mouse.held = 0;
         last = Some(None);
     }
-    if let Some(last) = last {
+    if let (Some(last), Some(mut cell)) = (last, cell) {
         cell.set_if_neq(MouseCell(last));
     }
 }

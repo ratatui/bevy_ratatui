@@ -46,20 +46,25 @@ Read input with Bevy's own types in either backend: `ButtonInput<KeyCode>`,
 `KeyboardInput`, `ButtonInput<MouseButton>`, `MouseButtonInput` and
 `MouseWheel`, plus `bevy_ratatui::MouseCell`, the terminal cell under the mouse.
 A window gets these from Bevy; in a terminal, `TerminalPlugins` forwards them
-from crossterm by default (mouse reports need
-`TerminalContextPlugin { enable_mouse_capture: true, .. }`). Add
-`TerminalPlugins` after `MinimalPlugins`: the other order panics as a duplicate
-`TimePlugin`/`InputPlugin`.
+from crossterm by default, whatever the plugin order. Mouse reports need
+`TerminalContextPlugin { enable_mouse_capture: true, .. }`, and in a terminal
+`MouseCell` exists only while the mouse is captured: `Res<MouseCell>` without
+capture fails with Bevy's missing-resource error, so read
+`Option<Res<MouseCell>>` where capture is optional.
 
 ```rust
 use bevy::prelude::*;
 use bevy_ratatui::MouseCell;
 
-fn input(keys: Res<ButtonInput<KeyCode>>, cell: Res<MouseCell>, mut exit: MessageWriter<AppExit>) {
+fn input(
+    keys: Res<ButtonInput<KeyCode>>,
+    cell: Option<Res<MouseCell>>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if keys.just_pressed(KeyCode::KeyQ) {
         exit.write_default();
     }
-    if let Some(cell) = cell.0 {
+    if let Some(cell) = cell.and_then(|cell| cell.0) {
         println!("mouse over column {}, row {}", cell.x, cell.y);
     }
 }
@@ -67,7 +72,8 @@ fn input(keys: Res<ButtonInput<KeyCode>>, cell: Res<MouseCell>, mut exit: Messag
 
 To count key presses, read `KeyboardInput` messages with
 `ButtonState::Pressed`: `ButtonInput::pressed` stays true while a key is held,
-and misses a press released within its frame (`just_pressed` still sees it).
+and misses a press released within its frame (`just_pressed` still sees it, so
+the [mouse](examples/mouse.rs) example paints on `pressed || just_pressed`).
 
 To read only the raw crossterm messages in `bevy_ratatui::event`, opt out of
 forwarding with `TerminalPlugins.build().disable::<TranslationPlugin>()` (see

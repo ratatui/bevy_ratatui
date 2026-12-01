@@ -5,12 +5,14 @@ use std::time::Duration;
 use bevy::{
     input::{
         ButtonState::{self, Pressed, Released},
+        InputPlugin,
         keyboard::{Key, KeyboardFocusLost, KeyboardInput, NativeKey, NativeKeyCode},
     },
     prelude::*,
     time::TimeUpdateStrategy,
 };
 use bevy_ratatui::{
+    TerminalContextPlugin, TerminalPlugins,
     crossterm::event::{
         KeyCode as C, KeyEvent,
         KeyEventKind::{self, Press, Release, Repeat},
@@ -24,7 +26,32 @@ use bevy_ratatui::{
 fn app() -> App {
     let mut app = App::new();
     app.add_plugins(TranslationPlugin);
+    app.finish();
+    app.cleanup();
     app
+}
+
+/// Whether the app, built and finished, forwards a key press.
+fn forwards(mut app: App) -> bool {
+    app.finish();
+    app.cleanup();
+    step(&mut app, &[key('a', Press)]);
+    physical(&app).pressed(KeyCode::KeyA)
+}
+
+#[test]
+fn plugin_order_does_not_matter() {
+    let terminal = || TerminalPlugins.build().disable::<TerminalContextPlugin>();
+    let mut first = App::new();
+    first.add_plugins((terminal(), MinimalPlugins));
+    assert!(forwards(first));
+    let mut last = App::new();
+    last.add_plugins((MinimalPlugins, terminal()));
+    assert!(forwards(last));
+    // An `InputPlugin` the app adds itself, even afterwards, is not added again.
+    let mut input = App::new();
+    input.add_plugins((terminal(), MinimalPlugins, InputPlugin));
+    assert!(forwards(input));
 }
 
 fn kitty() -> App {
@@ -280,6 +307,22 @@ fn focus_loss_flushes_pending_releases_every_hold_and_allows_future_input() {
     assert_eq!(lost.read(app.world().resource()).count(), 1);
     step(&mut app, &[key('c', Press)]);
     assert!(physical(&app).pressed(KeyCode::KeyC));
+    assert_eq!(lost.read(app.world().resource()).count(), 0);
+}
+
+#[test]
+fn only_the_last_focus_message_of_an_update_counts() {
+    let mut app = kitty();
+    step(&mut app, &[key('a', Press)]);
+    let mut lost = app
+        .world()
+        .resource::<Messages<KeyboardFocusLost>>()
+        .get_cursor_current();
+    for msg in [FocusMessage::Lost, FocusMessage::Gained] {
+        app.world_mut().write_message(msg);
+    }
+    assert!(step(&mut app, &[]).is_empty());
+    assert!(physical(&app).pressed(KeyCode::KeyA));
     assert_eq!(lost.read(app.world().resource()).count(), 0);
 }
 
