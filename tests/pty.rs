@@ -417,26 +417,39 @@ mod scenario {
             event::MouseMessage,
         };
 
-        // The mouse plugin first: plugin order does not matter.
+        // The mouse plugin first: plugin order does not matter. Without key forwarding, so the
+        // mouse plugin alone must turn focus reporting on for each session.
         let mut app = App::new();
-        app.add_plugins((TerminalMousePlugin, MinimalPlugins, plugins(false, false)));
+        app.add_plugins((
+            TerminalMousePlugin,
+            MinimalPlugins,
+            plugins(false, false).disable::<TranslationPlugin>(),
+        ));
         app.finish();
         let captured = |app: &App| app.world().resource::<CrosstermContext>().mouse_enabled();
         let cell = |app: &App| app.world().resource::<MouseCell>().0;
         let left = |app: &App| app.world().resource::<ButtonInput<MouseButton>>().clone();
+        // A press and a drag off its cell in one poll: the drag is staged for the next update, so
+        // a session change must drop it rather than replay it into the next session.
         let press = |app: &mut App| {
-            app.world_mut().write_message(MouseMessage(MouseEvent {
-                kind: MouseEventKind::Down(Left),
-                column: 3,
-                row: 4,
-                modifiers: KeyModifiers::NONE,
-            }));
+            for (kind, column) in [
+                (MouseEventKind::Down(Left), 3),
+                (MouseEventKind::Drag(Left), 5),
+            ] {
+                app.world_mut().write_message(MouseMessage(MouseEvent {
+                    kind,
+                    column,
+                    row: 4,
+                    modifiers: KeyModifiers::NONE,
+                }));
+            }
             app.update();
             assert!(left(app).pressed(MouseButton::Left) && cell(app).is_some());
         };
         let released = |app: &App, what: &str| {
+            let left = left(app);
             assert!(
-                left(app).just_released(MouseButton::Left),
+                left.just_released(MouseButton::Left) && !left.pressed(MouseButton::Left),
                 "{what}: still held"
             );
             assert_eq!(cell(app), None, "{what}: cell kept");
@@ -462,6 +475,7 @@ mod scenario {
         replace(&mut app);
         released(&app, "replaced");
         // A caught panic ends the session but leaves its context installed.
+        eprint!("<UNWIND:{}>", cfg!(panic = "unwind"));
         #[cfg(panic = "unwind")]
         {
             press(&mut app);

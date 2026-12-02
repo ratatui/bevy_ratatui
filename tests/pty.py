@@ -184,8 +184,10 @@ check("forwarding_panic", rc in (101, ABORTED) and b"panic with focus reporting 
 
 # Under `-C panic=abort` the scenario skips the caught panic that ends its last session.
 out, rc, *_ = scenario("mouse_sessions", mouse=True, sessions=3)
-ended = b"end the session" in out
-check("mouse_sessions", rc == 0 and out.count(PANIC) == ended, f"unexpected exit {rc}: {out!r}")
+unwind = b"<UNWIND:true>" in out
+check("mouse_sessions", unwind or b"<UNWIND:false>" in out, "the last step did not run")
+check("mouse_sessions", rc == 0 and out.count(PANIC) == unwind and (b"end the session" in out) == unwind,
+      f"unexpected exit {rc}: {out!r}")
 
 # A context that exists before `ContextSystems` is kept, so no Kitty mode, but `TerminalMousePlugin`
 # still captures the mouse for it.
