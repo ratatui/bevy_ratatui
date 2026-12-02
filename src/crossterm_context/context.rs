@@ -15,8 +15,9 @@ use ratatui::{
     crossterm::{
         ExecutableCommand, cursor,
         event::{
-            DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
-            KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+            DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+            EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags,
+            PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
         },
         terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
     },
@@ -37,6 +38,7 @@ struct Session {
     focus: bool,
     kitty: bool,
     mouse: bool,
+    paste: bool,
 }
 
 impl Session {
@@ -73,6 +75,9 @@ impl Session {
             }
         };
 
+        if session.paste {
+            record(out.execute(DisableBracketedPaste).map(drop));
+        }
         if session.focus {
             record(out.execute(DisableFocusChange).map(drop));
         }
@@ -99,8 +104,8 @@ impl Session {
 /// Dropping it restores the terminal (`commands.remove_resource` drops it). To suspend (to run
 /// `$EDITOR`, say), remove the `CrosstermContext`, then insert a fresh [`init`](Self::init) once
 /// the removal has been applied: `commands.remove_resource` is deferred, so `init` in the same
-/// system is refused. The new session starts with no Kitty, mouse or focus modes; enable them
-/// again. See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
+/// system is refused. Re-enable any Kitty, mouse, focus or bracketed paste modes on the new
+/// session. See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
 #[derive(Resource, Deref, DerefMut, Debug)]
 pub struct CrosstermContext {
     #[deref]
@@ -140,6 +145,7 @@ impl CrosstermContext {
             kitty: false,
             focus: false,
             mouse: false,
+            paste: false,
         });
         Ok(Self { terminal, id })
     }
@@ -178,6 +184,27 @@ impl CrosstermContext {
     /// Whether this session has the Kitty keyboard protocol enabled.
     pub fn kitty_enabled(&self) -> bool {
         self.session(|s| Ok(s.kitty)).unwrap_or(false)
+    }
+
+    /// Enable bracketed paste for this session, so a paste arrives as one
+    /// [`PasteMessage`](crate::event::PasteMessage). On Windows, crossterm cannot read pastes: this
+    /// returns [`io::ErrorKind::Unsupported`] without writing anything.
+    pub fn enable_bracketed_paste(&self) -> io::Result<()> {
+        if cfg!(windows) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.session(|session| {
+            if !session.paste {
+                let mut out = stdout();
+                if let Err(err) = out.execute(EnableBracketedPaste) {
+                    // A failed flush may still have sent the escape.
+                    let _ = out.execute(DisableBracketedPaste);
+                    return Err(err);
+                }
+                session.paste = true;
+            }
+            Ok(())
+        })
     }
 
     /// Enable focus reporting for this session.

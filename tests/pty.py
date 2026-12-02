@@ -21,6 +21,7 @@ PUSH, POP = b"\x1b[>15u", b"\x1b[<1u"
 MOUSE_ON = b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h"
 MOUSE_OFF = b"\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l"
 FOCUS_ON, FOCUS_OFF = b"\x1b[?1004h", b"\x1b[?1004l"
+PASTE_ON, PASTE_OFF = b"\x1b[?2004h", b"\x1b[?2004l"
 QUERY, PANIC = b"\x1b[?u\x1b[c", b"panicked at"
 ABORTED = -signal.SIGABRT
 failures = []
@@ -47,7 +48,7 @@ def run(scenario, kitty=False, stdout=None, env=None):
         preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
     )
     out, snaps, queries, deadline = b"", [], 0, time.monotonic() + 45
-    sent_keys = False
+    sent_keys = sent_paste = False
     pending = 0
     while time.monotonic() < deadline:
         if select.select([master], [], [], 0.05)[0]:
@@ -71,6 +72,11 @@ def run(scenario, kitty=False, stdout=None, env=None):
         if not sent_keys and b"<SEND-KEYS>" in out:
             os.write(master, b"a\x1b[Ob\x1b[Ic")
             sent_keys = True
+        if not sent_paste and b"<SEND-PASTE>" in out:
+            payload = "héllo\nworld".encode()
+            # Model what a terminal sends with bracketed paste on or off.
+            os.write(master, b"\x1b[200~" + payload + b"\x1b[201~" if PASTE_ON in out else payload)
+            sent_paste = True
         for _ in range(out.count(b"<PENDING>") - pending):
             os.write(master, b"!x\n")
             pending += 1
@@ -104,6 +110,12 @@ def check(scenario, condition, what):
 def session(scenario, out, before, after, kitty, mouse, sessions):
     focus = scenario in ("forwarding", "forwarding_panic", "startup_kitty")
     check(scenario, out.count(FOCUS_ON) == out.count(FOCUS_OFF) == int(focus), "focus mismatch")
+    # Only `TerminalContextPlugin` enables paste automatically: these scenarios create their contexts
+    # by hand and never opt in (`stale` opts in by hand, so it keeps the session count).
+    paste_sessions = {"suspend": 1, "stale_leak": 0, "race": 0,
+                      "preexisting_insert": 0, "preexisting_pre_startup": 0}.get(scenario, sessions)
+    check(scenario, out.count(PASTE_ON) == paste_sessions, "not one paste enable per configured session")
+    check(scenario, out.count(PASTE_OFF) == paste_sessions, "not one paste disable per configured session")
     teardown = (FOCUS_OFF if focus else b"") + (POP if kitty else b"") + (MOUSE_OFF if mouse else b"") + LEAVE + SHOW
     check(scenario, after, "termios not restored to exact baseline")
     check(scenario, out.count(ENTER) == out.count(LEAVE) == sessions, "not one leave per enter")
@@ -111,8 +123,10 @@ def session(scenario, out, before, after, kitty, mouse, sessions):
     check(scenario, out.count(SHOW) == sessions, f"{out.count(SHOW)} cursor shows for {sessions} sessions")
     check(scenario, out.count(PUSH) == out.count(POP) == (sessions if kitty else 0), "kitty mismatch")
     check(scenario, out.count(MOUSE_ON) == out.count(MOUSE_OFF) == (sessions if mouse else 0), "mouse mismatch")
+    if paste_sessions:
+        check(scenario, out.count(PASTE_OFF + teardown) == paste_sessions, "paste not disabled at teardown")
     if sessions == 1:
-        for setup in [PUSH] * kitty + [MOUSE_ON] * mouse + [FOCUS_ON] * focus:
+        for setup in [PUSH] * kitty + [MOUSE_ON] * mouse + [FOCUS_ON] * focus + [PASTE_ON] * bool(paste_sessions):
             check(scenario, out.find(ENTER) < out.find(setup), f"{setup!r} before enter")
         if PANIC in out:
             panic = out.index(PANIC)
@@ -152,6 +166,9 @@ check("abort", rc == ABORTED and out.find(LEAVE) < out.find(b"<USER-HOOK>"), "ho
 out, rc, *_ = scenario("hook_after")
 check("hook_after", b"<LATE-HOOK>" in out and PANIC in out, "late hook not preserved")
 
+out, rc, *_ = scenario("paste")
+check("paste", rc == 0, f"paste did not arrive as one message without keys: {out!r}")
+
 out, rc, *_ = scenario("forwarding", kitty=True)
 check("forwarding", rc == 0, f"unexpected exit {rc}: {out!r}")
 out, rc, *_ = scenario("forwarding_panic", kitty=True)
@@ -177,9 +194,12 @@ stale = out.find(b"<STALE-DROPPED>")
 check("stale", out.find(ENTER) < out.find(b"<REFUSED>") < out.find(LEAVE), "second init not refused")
 check("stale", b"caught panic" in out, "the intended panic did not happen")
 check("stale", rc == ABORTED or (rc == 0 and second < stale), f"stale marker missing: {out!r}")
+stale_paste = out.find(b"<STALE-PASTE>")
+check("stale", rc == ABORTED or (second < stale_paste and PASTE_ON not in out[second:stale_paste]),
+      "a stale context enabled paste on the new session")
 check(
     "stale",
-    rc == ABORTED or not any(off in out[second:stale] for off in (LEAVE, POP, MOUSE_OFF, SHOW)),
+    rc == ABORTED or not any(off in out[second:stale] for off in (LEAVE, POP, MOUSE_OFF, PASTE_OFF, SHOW)),
     "stale drop wrote to the new session",
 )
 
