@@ -411,6 +411,7 @@ mod scenario {
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, plugins(false, false)));
+        finish(&mut app);
         app.update();
         eprint!("<SEND-PASTE>");
         assert!(event::poll(Duration::from_secs(5)).expect("driver input"));
