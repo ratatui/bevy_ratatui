@@ -229,6 +229,16 @@ fn a_burst_over_the_cap_is_forwarded_at_once() {
     assert_eq!(poll(&mut capped, &taps(32)), [(MouseButton::Left, Pressed)]);
     let next = [(MouseButton::Left, Released), (MouseButton::Left, Pressed)];
     assert_eq!(poll(&mut capped, &[]), next);
+    // ...until all 32 reports arrive, none dropped, ending released.
+    let mut forwarded = 3;
+    for _ in 0..32 {
+        let seen = poll(&mut capped, &[]);
+        if seen.is_empty() {
+            break;
+        }
+        forwarded += seen.len();
+    }
+    assert_eq!((forwarded, held(&capped)), (32, vec![]));
     // ...and one report over it forwards everything.
     let mut app = app();
     assert_eq!(poll(&mut app, &taps(33)).len(), 33);

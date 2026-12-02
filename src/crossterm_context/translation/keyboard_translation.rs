@@ -312,7 +312,8 @@ pub(super) fn forward_keys(
     let held = &mut keyboard.held;
 
     // The state is per session, and an inactive context (ended by a caught panic) has none: a
-    // change releases every hold and drops staged keys, and keys read for no session are dropped.
+    // change releases every hold and drops staged keys, and keys read in the update it ends are
+    // dropped (a suspended app is not polled, so only keys it writes itself arrive later).
     let session = context.as_ref().and_then(|context| context.active_id());
     if session != keyboard.session {
         keyboard.session = session;

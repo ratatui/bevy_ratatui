@@ -120,7 +120,8 @@ pub(super) fn forward_mouse(
         mouse.pending.clear();
         mouse.release_all(&mut buttons, window);
         last = Some(None);
-        // Reports read for no session would latch a button and cell nothing will release.
+        // Reports read in the update the session ends would latch a button and cell nothing will
+        // release.
         if session.is_none() {
             reports.clear();
         }
