@@ -24,15 +24,16 @@ use bevy_ratatui::{
 fn app() -> App {
     let mut app = App::new();
     app.add_plugins(TranslationPlugin);
+    app.finish();
     app
 }
 
 #[test]
-fn forwarding_is_in_the_group_but_off_by_default() {
+fn key_forwarding_is_on_in_the_group_and_the_mouse_is_not() {
     let group = bevy_ratatui::TerminalPlugins.build();
-    assert!(group.contains::<TranslationPlugin>() && !group.enabled::<TranslationPlugin>());
-    assert!(group.contains::<bevy_ratatui::event::EventPlugin>());
+    assert!(group.enabled::<TranslationPlugin>());
     assert!(group.enabled::<bevy_ratatui::event::EventPlugin>());
+    assert!(!group.contains::<bevy_ratatui::TerminalMousePlugin>());
 }
 
 fn kitty() -> App {
@@ -288,6 +289,22 @@ fn focus_loss_flushes_pending_releases_every_hold_and_allows_future_input() {
     assert_eq!(lost.read(app.world().resource()).count(), 1);
     step(&mut app, &[key('c', Press)]);
     assert!(physical(&app).pressed(KeyCode::KeyC));
+    assert_eq!(lost.read(app.world().resource()).count(), 0);
+}
+
+#[test]
+fn only_the_last_focus_message_of_an_update_counts() {
+    let mut app = kitty();
+    step(&mut app, &[key('a', Press)]);
+    let mut lost = app
+        .world()
+        .resource::<Messages<KeyboardFocusLost>>()
+        .get_cursor_current();
+    for msg in [FocusMessage::Lost, FocusMessage::Gained] {
+        app.world_mut().write_message(msg);
+    }
+    assert!(step(&mut app, &[]).is_empty());
+    assert!(physical(&app).pressed(KeyCode::KeyA));
     assert_eq!(lost.read(app.world().resource()).count(), 0);
 }
 

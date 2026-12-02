@@ -108,21 +108,29 @@ def check(scenario, condition, what):
 
 
 def session(scenario, out, before, after, kitty, mouse, sessions):
-    focus = scenario in ("forwarding", "forwarding_panic", "startup_kitty")
-    check(scenario, out.count(FOCUS_ON) == out.count(FOCUS_OFF) == int(focus), "focus mismatch")
+    # `TerminalPlugins` forwards keys by default, which turns focus reporting on for each session
+    # that reaches an update: none of the hand-made sessions here, nor `suspend`'s first one.
+    focus_sessions = {"suspend": 1, "stale": 0, "stale_leak": 0, "race": 0}.get(scenario, sessions)
+    focus = focus_sessions == sessions
+    check(scenario, out.count(FOCUS_ON) == out.count(FOCUS_OFF) == focus_sessions, "focus mismatch")
     # Only `TerminalContextPlugin` enables paste automatically: these scenarios create their contexts
     # by hand and never opt in (`stale` opts in by hand, so it keeps the session count).
-    paste_sessions = {"suspend": 1, "stale_leak": 0, "race": 0,
+    paste_sessions = {"suspend": 1, "stale_leak": 0, "race": 0, "mouse_sessions": 1,
                       "preexisting_insert": 0, "preexisting_pre_startup": 0}.get(scenario, sessions)
     check(scenario, out.count(PASTE_ON) == paste_sessions, "not one paste enable per configured session")
     check(scenario, out.count(PASTE_OFF) == paste_sessions, "not one paste disable per configured session")
-    teardown = (FOCUS_OFF if focus else b"") + (POP if kitty else b"") + (MOUSE_OFF if mouse else b"") + LEAVE + SHOW
+    bare = (POP if kitty else b"") + (MOUSE_OFF if mouse else b"") + LEAVE + SHOW
+    teardown = (FOCUS_OFF if focus else b"") + bare
     check(scenario, after, "termios not restored to exact baseline")
     check(scenario, out.count(ENTER) == out.count(LEAVE) == sessions, "not one leave per enter")
     check(scenario, out.count(teardown) == sessions, f"teardown not {teardown!r} x{sessions}")
+    check(scenario, out.count(FOCUS_OFF + bare) == focus_sessions, "focus not disabled at teardown")
     check(scenario, out.count(SHOW) == sessions, f"{out.count(SHOW)} cursor shows for {sessions} sessions")
     check(scenario, out.count(PUSH) == out.count(POP) == (sessions if kitty else 0), "kitty mismatch")
     check(scenario, out.count(MOUSE_ON) == out.count(MOUSE_OFF) == (sessions if mouse else 0), "mouse mismatch")
+    # Sessions never overlap: each capturing one turns capture on once, after its own enter.
+    for setup in out.split(ENTER)[1:] if mouse else []:
+        check(scenario, setup[:setup.find(LEAVE)].count(MOUSE_ON) == 1, "not one capture per session")
     if paste_sessions:
         check(scenario, out.count(PASTE_OFF + teardown) == paste_sessions, "paste not disabled at teardown")
     if sessions == 1:
@@ -174,9 +182,15 @@ check("forwarding", rc == 0, f"unexpected exit {rc}: {out!r}")
 out, rc, *_ = scenario("forwarding_panic", kitty=True)
 check("forwarding_panic", rc in (101, ABORTED) and b"panic with focus reporting enabled" in out, "panic path")
 
-# A context that exists before `ContextSystems` is kept: no Kitty or mouse modes.
+# Under `-C panic=abort` the scenario skips the caught panic that ends its last session.
+out, rc, *_ = scenario("mouse_sessions", mouse=True, sessions=3)
+ended = b"end the session" in out
+check("mouse_sessions", rc == 0 and out.count(PANIC) == ended, f"unexpected exit {rc}: {out!r}")
+
+# A context that exists before `ContextSystems` is kept, so no Kitty mode, but `TerminalMousePlugin`
+# still captures the mouse for it.
 for name in ("preexisting_insert", "preexisting_pre_startup"):
-    out, rc, *_ = scenario(name, kitty=False, mouse=False)
+    out, rc, *_ = scenario(name, kitty=False, mouse=True)
     check(name, rc == 0 and QUERY not in out, f"unexpected exit {rc} or Kitty query: {out!r}")
 
 out, rc, *_ = scenario("startup_context", kitty=True, mouse=True)

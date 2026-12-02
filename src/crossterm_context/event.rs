@@ -66,7 +66,7 @@ pub enum InputSet {
     Pre,
     /// Emit the crossterm messages.
     EmitCrossterm,
-    /// Emit the bevy messages if `TranslationPlugin` has been added.
+    /// Emit the bevy messages if `TranslationPlugin` or `TerminalMousePlugin` has been added.
     EmitBevy,
     /// Run after all input messages are emitted.
     Post,
@@ -84,8 +84,8 @@ pub struct KeyMessage(pub event::KeyEvent);
 #[derive(Message, Deref, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct MouseMessage(pub event::MouseEvent);
 
-/// The terminal gained or lost focus. Requires focus reporting, which `TranslationPlugin` and
-/// [`CrosstermContext::enable_focus_reporting`] enable.
+/// The terminal gained or lost focus. Requires focus reporting, which `TranslationPlugin`,
+/// `TerminalMousePlugin` and [`CrosstermContext::enable_focus_reporting`] enable.
 #[derive(Message, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum FocusMessage {
     Gained,

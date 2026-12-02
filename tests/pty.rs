@@ -36,8 +36,8 @@ mod scenario {
         prelude::*,
     };
     use bevy_ratatui::{
-        ContextSystems, CrosstermContext, TerminalPlugins, context::TerminalContextPlugin,
-        translation::TranslationPlugin,
+        ContextSystems, CrosstermContext, TerminalMousePlugin, TerminalPlugins,
+        context::TerminalContextPlugin, translation::TranslationPlugin,
     };
 
     fn report(phase: &str) {
@@ -103,6 +103,7 @@ mod scenario {
                         })
                             .chain(),
                     );
+                app.finish();
                 app.update();
                 eprint!("<APP-ALIVE>");
                 snapshot();
@@ -173,30 +174,32 @@ mod scenario {
                         (
                             || {},
                             |mut context: ResMut<CrosstermContext>,
+                             _cell: Res<bevy_ratatui::MouseCell>,
                              mut exit: MessageWriter<AppExit>|
                              -> Result {
                                 assert!(context.kitty_enabled());
-                                assert!(context.mouse_enabled());
                                 context.draw(|frame| frame.render_widget("hello", frame.area()))?;
                                 exit.write_default();
                                 Ok(())
                             },
                         ),
                     )
+                    // Capture begins with the session's first update.
+                    .add_systems(Update, |context: Res<CrosstermContext>| {
+                        assert!(context.mouse_enabled());
+                    })
                     .run();
             }
             "startup_kitty" => {
                 use bevy_ratatui::translation::Detected;
 
                 let mut app = App::new();
-                app.add_plugins((
-                    MinimalPlugins,
-                    plugins(false, false).enable::<TranslationPlugin>(),
-                ));
+                app.add_plugins((MinimalPlugins, plugins(false, false)));
                 strict_startup(&mut app, false);
                 app.add_systems(Startup, |context: Res<CrosstermContext>| {
                     assert!(context.enable_kitty_protocol().expect("kitty"));
                 });
+                app.finish();
                 app.update();
                 assert!(app.world().resource::<Detected>().key_release);
                 let context = app.world().resource::<CrosstermContext>();
@@ -204,6 +207,7 @@ mod scenario {
             }
             "forwarding" | "forwarding_panic" => forwarding(scenario == "forwarding_panic"),
             "paste" => paste(),
+            "mouse_sessions" => mouse_sessions(),
             "suspend" => {
                 use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
                 use std::io::Read;
@@ -221,6 +225,7 @@ mod scenario {
                         let mut tty = std::fs::File::open("/dev/tty").expect("the terminal");
                         tty.read_exact(&mut [0]).expect("driver line");
                     });
+                app.finish();
                 app.update();
                 let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
                 assert_eq!(keys.drain().count(), 0, "polled without a context");
@@ -268,14 +273,16 @@ mod scenario {
                 new.enable_mouse_capture().expect("mouse resumed");
                 // `TranslationPlugin` starts on a context that cannot report focus, the neutral
                 // draw refuses it without rendering, and the app then drops that stale context.
-                App::new()
-                    .insert_resource(old)
+                let mut app = App::new();
+                app.insert_resource(old)
                     .add_plugins(TranslationPlugin)
                     .add_systems(Update, |mut context: bevy_ratatui::RatatuiContext| {
                         let drawn = context.draw(|_| panic!("drew with a stale context"));
                         assert!(drawn.is_err(), "a stale context drew");
                     })
-                    .update();
+                    .finish();
+                app.update();
+                drop(app);
                 eprint!("<STALE-DROPPED>");
                 assert!(new.kitty_enabled());
             }
@@ -342,6 +349,7 @@ mod scenario {
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, plugins(false, false)));
+        app.finish();
         app.update();
         eprint!("<SEND-PASTE>");
         assert!(event::poll(Duration::from_secs(5)).expect("driver input"));
@@ -364,10 +372,8 @@ mod scenario {
         use std::time::{Duration, Instant};
 
         let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            plugins(true, false).enable::<TranslationPlugin>(),
-        ));
+        app.add_plugins((MinimalPlugins, plugins(true, false)));
+        app.finish();
         app.update();
         assert!(app.world().resource::<Detected>().key_release);
         let context = app.world().resource::<CrosstermContext>();
@@ -401,11 +407,79 @@ mod scenario {
         }
     }
 
+    /// Capture follows every session while `TerminalMousePlugin` is added: suspended and resumed,
+    /// replaced, or ended by a caught panic, which must also release what that session held.
+    fn mouse_sessions() {
+        use bevy::input::mouse::MouseButton;
+        use bevy_ratatui::{
+            MouseCell,
+            crossterm::event::{KeyModifiers, MouseButton::Left, MouseEvent, MouseEventKind},
+            event::MouseMessage,
+        };
+
+        // The mouse plugin first: plugin order does not matter.
+        let mut app = App::new();
+        app.add_plugins((TerminalMousePlugin, MinimalPlugins, plugins(false, false)));
+        app.finish();
+        let captured = |app: &App| app.world().resource::<CrosstermContext>().mouse_enabled();
+        let cell = |app: &App| app.world().resource::<MouseCell>().0;
+        let left = |app: &App| app.world().resource::<ButtonInput<MouseButton>>().clone();
+        let press = |app: &mut App| {
+            app.world_mut().write_message(MouseMessage(MouseEvent {
+                kind: MouseEventKind::Down(Left),
+                column: 3,
+                row: 4,
+                modifiers: KeyModifiers::NONE,
+            }));
+            app.update();
+            assert!(left(app).pressed(MouseButton::Left) && cell(app).is_some());
+        };
+        let released = |app: &App, what: &str| {
+            assert!(
+                left(app).just_released(MouseButton::Left),
+                "{what}: still held"
+            );
+            assert_eq!(cell(app), None, "{what}: cell kept");
+        };
+        let replace = |app: &mut App| {
+            drop(app.world_mut().remove_resource::<CrosstermContext>());
+            app.insert_resource(CrosstermContext::init().expect("a new context"));
+            app.update();
+            assert!(captured(app), "no capture on a new session");
+        };
+
+        app.update();
+        assert!(captured(&app), "no capture on the first session");
+        press(&mut app);
+        // Suspended: no session, so the cell is cleared but stays.
+        drop(app.world_mut().remove_resource::<CrosstermContext>());
+        app.update();
+        released(&app, "suspended");
+        app.insert_resource(CrosstermContext::init().expect("a resumed context"));
+        app.update();
+        assert!(captured(&app), "no capture on resume");
+        press(&mut app);
+        replace(&mut app);
+        released(&app, "replaced");
+        // A caught panic ends the session but leaves its context installed.
+        #[cfg(panic = "unwind")]
+        {
+            press(&mut app);
+            let _ = thread::spawn(|| panic!("end the session")).join();
+            app.update();
+            released(&app, "ended");
+        }
+    }
+
     fn plugins(kitty: bool, mouse: bool) -> PluginGroupBuilder {
-        TerminalPlugins.set(TerminalContextPlugin {
+        let group = TerminalPlugins.set(TerminalContextPlugin {
             enable_kitty_protocol: kitty,
-            enable_mouse_capture: mouse,
-        })
+        });
+        if mouse {
+            group.add(TerminalMousePlugin)
+        } else {
+            group
+        }
     }
 
     /// Strict ambiguity detection on `PreStartup` and `Startup`, with the given deferred flushing.

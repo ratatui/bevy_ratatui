@@ -10,7 +10,7 @@ use bevy::{
 use bevy_terminal_ratatui::prelude::*;
 use ratatui::layout::Position;
 
-use crate::WindowedContext;
+use crate::{MouseCell, WindowedContext};
 
 /// Renders the [`WindowedContext`] to a texture with `bevy_terminal` and shows it in the primary
 /// window. The grid follows the window's size and `TerminalRenderConfig::raster.scale` its scale
@@ -31,21 +31,14 @@ pub struct WindowedPlugin;
 /// [`WindowedPlugin`]'s per-frame `PreUpdate` systems, after Bevy's
 /// [`InputSystems`](bevy::input::InputSystems) and before
 /// [`UiSystems::Focus`](bevy::ui::UiSystems::Focus). A `PreUpdate` system `.after(WindowedSystems)`
-/// sees this frame's input, [`WindowedCursor`] and resized [`WindowedContext`].
+/// sees this frame's input, [`MouseCell`] and resized [`WindowedContext`].
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WindowedSystems;
-
-/// The terminal cell under the mouse cursor, or `None` when it is over no visible cell. Updated
-/// in [`WindowedSystems`] from the last completed UI layout, assuming the view keeps its default
-/// image box and orientation; occlusion by other UI nodes is not checked. Windowed mode emits no
-/// mouse messages of its own: read this with Bevy's `ButtonInput<MouseButton>` and `MouseWheel`.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WindowedCursor(pub Option<Position>);
 
 impl Plugin for WindowedPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(RatatuiSourcePlugin::<WindowedContext>::default())
-            .init_resource::<WindowedCursor>()
+            .init_resource::<MouseCell>()
             .configure_sets(
                 PreUpdate,
                 WindowedSystems.after(InputSystems).before(UiSystems::Focus),
@@ -183,13 +176,13 @@ struct TerminalViewLayout {
     clip: Option<&'static CalculatedClip>,
 }
 
-/// Sets [`WindowedCursor`] to the cell under the cursor in the last UI layout, or `None`.
+/// Sets [`MouseCell`] to the cell under the cursor in the last UI layout, or `None`.
 fn track_cursor(
     window: Option<Single<(Entity, &Window), With<PrimaryWindow>>>,
     texture: Option<Single<&TerminalTexture, With<WindowedContext>>>,
     view: Option<Single<TerminalViewLayout, With<TerminalView>>>,
     cameras: Query<(&Camera, &RenderTarget), UiCameraFilter>,
-    mut cursor: ResMut<WindowedCursor>,
+    mut cursor: ResMut<MouseCell>,
 ) {
     let cell = || {
         let &(window_entity, window) = window.as_deref()?;
@@ -280,7 +273,7 @@ fn track_cursor(
         (cell.cmpge(DVec2::ZERO).all() && cell.cmplt(dimensions).all())
             .then(|| Position::new(cell.x as u16, cell.y as u16))
     };
-    cursor.set_if_neq(WindowedCursor(cell()));
+    cursor.set_if_neq(MouseCell(cell()));
 }
 
 /// Shows the rendered texture at its measured size, and nothing once the context is removed.

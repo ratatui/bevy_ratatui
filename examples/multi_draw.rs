@@ -25,9 +25,11 @@ use std::time::Duration;
 
 #[cfg(not(feature = "windowed"))]
 use bevy::app::ScheduleRunnerPlugin;
-use bevy::{app::AppExit, prelude::*};
-#[cfg(not(feature = "windowed"))]
-use bevy_ratatui::event::KeyMessage;
+use bevy::{
+    app::AppExit,
+    input::{ButtonState, keyboard::KeyboardInput},
+    prelude::*,
+};
 #[cfg(not(feature = "windowed"))]
 use bevy_ratatui::{CrosstermContext as Context, TerminalPlugins};
 #[cfg(feature = "windowed")]
@@ -76,14 +78,9 @@ fn multi_draw(app: &mut App) {
                     .chain()
                     .in_set(DrawSystems),
                 present_frame.after(DrawSystems),
+                input.before(DrawSystems),
             ),
         );
-
-    #[cfg(not(feature = "windowed"))]
-    app.add_systems(Update, terminal_input.before(DrawSystems));
-
-    #[cfg(feature = "windowed")]
-    app.add_systems(Update, window_input.before(DrawSystems));
 }
 
 /// The systems that contribute to the frame.
@@ -313,55 +310,31 @@ impl Ui {
     }
 }
 
-#[cfg(not(feature = "windowed"))]
-fn terminal_input(
-    mut keys: MessageReader<KeyMessage>,
+/// The same system in either backend: Bevy's input. Navigation acts on each press and
+/// auto-repeat; toggles act once per press.
+fn input(
+    mut keys: MessageReader<KeyboardInput>,
     mut ui: ResMut<Ui>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    use ratatui::crossterm::event::{KeyCode, KeyEventKind};
     for key in keys.read() {
-        // Terminals with the Kitty keyboard protocol also report key releases.
-        if key.kind == KeyEventKind::Release {
+        if key.state != ButtonState::Pressed {
             continue;
         }
-        let action = match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => {
+        let action = match key.key_code {
+            KeyCode::KeyQ | KeyCode::Escape => {
                 exit.write_default();
                 continue;
             }
-            KeyCode::Up => Action::Previous,
-            KeyCode::Down => Action::Next,
-            KeyCode::Left => Action::Left,
-            KeyCode::Right => Action::Right,
-            KeyCode::Char('c') => Action::ToggleCursor,
-            KeyCode::Char('p') => Action::ToggleRedraw,
+            KeyCode::ArrowUp => Action::Previous,
+            KeyCode::ArrowDown => Action::Next,
+            KeyCode::ArrowLeft => Action::Left,
+            KeyCode::ArrowRight => Action::Right,
+            KeyCode::KeyC if !key.repeat => Action::ToggleCursor,
+            KeyCode::KeyP if !key.repeat => Action::ToggleRedraw,
             _ => continue,
         };
         ui.apply(action);
-    }
-}
-
-#[cfg(feature = "windowed")]
-fn window_input(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut ui: ResMut<Ui>,
-    mut exit: MessageWriter<AppExit>,
-) {
-    if keys.any_just_pressed([KeyCode::KeyQ, KeyCode::Escape]) {
-        exit.write_default();
-    }
-    for (key, action) in [
-        (KeyCode::ArrowUp, Action::Previous),
-        (KeyCode::ArrowDown, Action::Next),
-        (KeyCode::ArrowLeft, Action::Left),
-        (KeyCode::ArrowRight, Action::Right),
-        (KeyCode::KeyC, Action::ToggleCursor),
-        (KeyCode::KeyP, Action::ToggleRedraw),
-    ] {
-        if keys.just_pressed(key) {
-            ui.apply(action);
-        }
     }
 }
 
@@ -502,7 +475,7 @@ mod tests {
 
         let mut app = App::new();
         app.insert_resource(Context::init()?)
-            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<KeyboardInput>()
             .add_plugins(multi_draw);
         app.update();
         let size = grid(&app).size();

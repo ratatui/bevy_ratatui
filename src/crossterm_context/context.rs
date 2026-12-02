@@ -104,8 +104,11 @@ impl Session {
 /// Dropping it restores the terminal (`commands.remove_resource` drops it). To suspend (to run
 /// `$EDITOR`, say), remove the `CrosstermContext`, then insert a fresh [`init`](Self::init) once
 /// the removal has been applied: `commands.remove_resource` is deferred, so `init` in the same
-/// system is refused. Re-enable any Kitty, mouse, focus or bracketed paste modes on the new
-/// session. See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
+/// system is refused. Re-enable any Kitty or bracketed paste modes on the new session. Focus
+/// reporting and mouse capture follow every session while the plugins that use them
+/// ([`TranslationPlugin`](crate::translation::TranslationPlugin),
+/// [`TerminalMousePlugin`](crate::TerminalMousePlugin)) are added. See
+/// [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
 #[derive(Resource, Deref, DerefMut, Debug)]
 pub struct CrosstermContext {
     #[deref]
@@ -153,6 +156,11 @@ impl CrosstermContext {
     /// Whether this context still owns the active session; a caught panic can end it early.
     pub(crate) fn is_active(&self) -> bool {
         self.session(|_| Ok(())).is_ok()
+    }
+
+    /// This context's session id while it is active, unique to each [`init`](Self::init).
+    pub(crate) fn active_id(&self) -> Option<u64> {
+        self.is_active().then_some(self.id)
     }
 
     fn session<R>(&self, f: impl FnOnce(&mut Session) -> io::Result<R>) -> io::Result<R> {

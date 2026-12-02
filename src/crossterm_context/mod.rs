@@ -8,7 +8,9 @@ use bevy::{app::PluginGroupBuilder, prelude::*};
 
 use crate::{ContextSystems, CrosstermContext, event::EventPlugin, translation::TranslationPlugin};
 
-/// Install the terminal backend; opt into Bevy input with `.build().enable::<TranslationPlugin>()`.
+/// Install the terminal backend, forwarding keys to Bevy's keyboard input, in any order with
+/// `MinimalPlugins`. Opt out of forwarding with `.build().disable::<TranslationPlugin>()`. Mouse
+/// input is opt-in: add [`TerminalMousePlugin`](crate::TerminalMousePlugin) too.
 pub struct TerminalPlugins;
 
 impl PluginGroup for TerminalPlugins {
@@ -16,7 +18,6 @@ impl PluginGroup for TerminalPlugins {
         PluginGroupBuilder::start::<Self>()
             .add(EventPlugin::default())
             .add(TranslationPlugin)
-            .disable::<TranslationPlugin>()
             .add(TerminalContextPlugin::default())
     }
 }
@@ -25,20 +26,18 @@ impl PluginGroup for TerminalPlugins {
 /// [`bevy::app::OnAppExitSystems`]: following Bevy's convention, write [`AppExit`] before that set.
 /// Bracketed paste is enabled where supported, so a paste arrives as one `PasteMessage`, not as
 /// key input (nor as Bevy `KeyboardInput` when forwarding). This and the flags apply only to a
-/// context this plugin creates, not to one the app inserted first.
+/// context this plugin creates, not to one the app inserted first. Mouse capture belongs to
+/// [`TerminalMousePlugin`](crate::TerminalMousePlugin).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TerminalContextPlugin {
     /// Enable the Kitty keyboard protocol if the terminal supports it.
     pub enable_kitty_protocol: bool,
-    /// Capture the mouse.
-    pub enable_mouse_capture: bool,
 }
 
 impl Default for TerminalContextPlugin {
     fn default() -> Self {
         Self {
             enable_kitty_protocol: true,
-            enable_mouse_capture: false,
         }
     }
 }
@@ -57,9 +56,6 @@ impl Plugin for TerminalContextPlugin {
                 }
                 if settings.enable_kitty_protocol {
                     let _ = context.enable_kitty_protocol();
-                }
-                if settings.enable_mouse_capture {
-                    context.enable_mouse_capture()?;
                 }
                 commands.insert_resource(context);
                 Ok(())

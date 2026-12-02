@@ -10,14 +10,15 @@ use core::panic;
 #[cfg(feature = "crossterm")]
 use std::time::Duration;
 
-use bevy::{app::AppExit, diagnostic::FrameCount, prelude::*};
+use bevy::{
+    app::AppExit,
+    diagnostic::FrameCount,
+    input::{ButtonState, keyboard::KeyboardInput},
+    prelude::*,
+};
 #[cfg(feature = "crossterm")]
 use bevy::{app::ScheduleRunnerPlugin, state::app::StatesPlugin};
 use bevy_ratatui::RatatuiContext;
-#[cfg(feature = "crossterm")]
-use bevy_ratatui::event::KeyMessage;
-#[cfg(feature = "crossterm")]
-use ratatui::crossterm::event::KeyEventKind;
 use ratatui::widgets::{FrameExt, Widget};
 use ratatui::{
     buffer::Buffer,
@@ -42,17 +43,12 @@ fn main() -> Result<()> {
             ))),
             StatesPlugin,
             bevy_ratatui::TerminalPlugins,
-        ))
-        .add_systems(Update, keyboard_input_system.before(update_counter_system));
+        ));
     }
 
     #[cfg(feature = "windowed")]
     if windowed {
-        app.add_plugins((DefaultPlugins, bevy_ratatui::WindowedPlugins))
-            .add_systems(
-                Update,
-                keyboard_input_system_windowed.before(update_counter_system),
-            );
+        app.add_plugins((DefaultPlugins, bevy_ratatui::WindowedPlugins));
     }
 
     app.init_resource::<BackgroundColor>()
@@ -61,7 +57,12 @@ fn main() -> Result<()> {
         .add_message::<CounterMessage>()
         .add_systems(
             Update,
-            (ui_system, update_counter_system, background_color_system),
+            (
+                ui_system,
+                keyboard_input_system.before(update_counter_system),
+                update_counter_system,
+                background_color_system,
+            ),
         )
         .add_systems(OnEnter(AppState::Negative), start_background_color_timer)
         .add_systems(OnEnter(AppState::Positive), start_background_color_timer)
@@ -89,53 +90,33 @@ fn ui_system(
     Ok(())
 }
 
-#[cfg(feature = "crossterm")]
+/// The same system in either backend: Bevy's input. The counter moves once per key press,
+/// counting the key's auto-repeat, rather than once per frame while it is held.
 fn keyboard_input_system(
-    mut key_messages: MessageReader<KeyMessage>,
-    mut app_exit: MessageWriter<AppExit>,
-    mut counter_messages: MessageWriter<CounterMessage>,
-) {
-    use ratatui::crossterm::event::KeyCode;
-    for message in key_messages.read() {
-        if let KeyEventKind::Release = message.kind {
-            continue;
-        }
-
-        match message.code {
-            KeyCode::Char('q') | KeyCode::Esc => {
-                app_exit.write_default();
-            }
-            KeyCode::Char('p') => {
-                panic!("Panic!");
-            }
-            KeyCode::Left => {
-                counter_messages.write(CounterMessage::Decrement);
-            }
-            KeyCode::Right => {
-                counter_messages.write(CounterMessage::Increment);
-            }
-            _ => {}
-        }
-    }
-}
-
-#[cfg(feature = "windowed")]
-fn keyboard_input_system_windowed(
+    mut key_messages: MessageReader<KeyboardInput>,
     keys: Res<ButtonInput<KeyCode>>,
     mut app_exit: MessageWriter<AppExit>,
     mut counter_messages: MessageWriter<CounterMessage>,
 ) {
-    if keys.just_pressed(KeyCode::KeyQ) {
+    if keys.any_just_pressed([KeyCode::KeyQ, KeyCode::Escape]) {
         app_exit.write_default();
     }
     if keys.just_pressed(KeyCode::KeyP) {
         panic!("Panic!");
     }
-    if keys.pressed(KeyCode::ArrowLeft) {
-        counter_messages.write(CounterMessage::Decrement);
-    }
-    if keys.pressed(KeyCode::ArrowRight) {
-        counter_messages.write(CounterMessage::Increment);
+    for message in key_messages.read() {
+        if message.state != ButtonState::Pressed {
+            continue;
+        }
+        match message.key_code {
+            KeyCode::ArrowLeft => {
+                counter_messages.write(CounterMessage::Decrement);
+            }
+            KeyCode::ArrowRight => {
+                counter_messages.write(CounterMessage::Increment);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -272,4 +253,57 @@ fn interpolate(start: Color, end: Color, fraction: f32) -> Option<Color> {
         (start_green as f32 + (end_green as f32 - start_green as f32) * fraction) as u8,
         (start_blue as f32 + (end_blue as f32 - start_blue as f32) * fraction) as u8,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::input::{InputPlugin, keyboard::Key};
+
+    use super::*;
+
+    /// Counts the increments `keyboard_input_system` writes over `frames` updates, after one
+    /// Right press (and its release, if `tap`) in the first.
+    fn increments(tap: bool, frames: usize) -> usize {
+        #[derive(Resource, Default)]
+        struct Increments(usize);
+
+        let mut app = App::new();
+        app.add_plugins(InputPlugin)
+            .add_message::<CounterMessage>()
+            .init_resource::<Increments>()
+            .add_systems(
+                Update,
+                (
+                    keyboard_input_system,
+                    |mut messages: MessageReader<CounterMessage>, mut n: ResMut<Increments>| {
+                        n.0 += messages.read().count();
+                    },
+                )
+                    .chain(),
+            );
+        let window = app.world_mut().spawn_empty().id();
+        let input = |state| KeyboardInput {
+            key_code: KeyCode::ArrowRight,
+            logical_key: Key::ArrowRight,
+            state,
+            text: None,
+            repeat: false,
+            window,
+        };
+        app.world_mut().write_message(input(ButtonState::Pressed));
+        if tap {
+            app.world_mut().write_message(input(ButtonState::Released));
+        }
+        for _ in 0..frames {
+            app.update();
+        }
+        app.world().resource::<Increments>().0
+    }
+
+    #[test]
+    fn one_press_moves_the_counter_once() {
+        // Held across frames without repeats, and released within its own frame.
+        assert_eq!(increments(false, 3), 1);
+        assert_eq!(increments(true, 1), 1);
+    }
 }

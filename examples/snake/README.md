@@ -9,8 +9,8 @@ cargo test --example snake
 
 ## Application pattern
 
-1. `TerminalPlugins` initializes the terminal context and emits terminal events such as
-   `KeyMessage`.
+1. `TerminalPlugins` initializes the terminal context and forwards its keys to Bevy's
+   `KeyboardInput`.
 2. A `PreUpdate` system translates those messages into the application's own `GameCommand`
    messages.
 3. Chained `Update` systems sync terminal-dependent resources, apply commands and advance the
@@ -21,7 +21,7 @@ cargo test --example snake
 ## Module map
 
 - [`main.rs`](main.rs) wires the app.
-- [`controls.rs`](controls.rs) translates `KeyMessage`s into `GameCommand`s.
+- [`controls.rs`](controls.rs) translates `KeyboardInput`s into `GameCommand`s.
 - [`game_loop.rs`](game_loop.rs) holds the Bevy systems and `GameTiming`.
 - [`terminal.rs`](terminal.rs) lays out and draws the game with Ratatui.
 - [`game.rs`](game.rs), [`snake.rs`](snake.rs) and [`geometry.rs`](geometry.rs) hold the rules,

@@ -1,3 +1,6 @@
+//! The keyboard input `TerminalPlugins` forwards to Bevy: the last `KeyboardInput` and the keys
+//! `ButtonInput` holds, with the `translation` settings that emulate releases.
+
 use bevy::{
     app::{AppExit, ScheduleRunnerPlugin},
     input::{
@@ -9,10 +12,8 @@ use bevy::{
 use bevy_ratatui::{
     TerminalPlugins,
     context::CrosstermContext,
-    event::KeyMessage,
-    translation::{Detected, ReleaseKey, TranslationPlugin},
+    translation::{Detected, ReleaseKey},
 };
-use ratatui::crossterm::event::KeyEventKind;
 use ratatui::text::Text;
 
 fn main() -> Result<()> {
@@ -22,7 +23,7 @@ fn main() -> Result<()> {
     App::new()
         .add_plugins((
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(wait_duration)),
-            TerminalPlugins.build().enable::<TranslationPlugin>(),
+            TerminalPlugins,
         ))
         .add_systems(Update, draw_scene_system)
         .add_systems(Update, hotkeys)
@@ -31,21 +32,15 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_scene_system(
     mut context: ResMut<CrosstermContext>,
-    mut keys: MessageReader<KeyMessage>,
     mut forwarded: MessageReader<KeyboardInput>,
-    mut last_keypress: Local<Option<KeyMessage>>,
     mut last_bevy_keypress: Local<Option<KeyboardInput>>,
     physical: Res<ButtonInput<KeyCode>>,
     logical: Res<ButtonInput<Key>>,
     detected: Res<Detected>,
     release_key: Res<ReleaseKey>,
 ) -> Result {
-    if let Some(key) = keys.read().last() {
-        *last_keypress = Some(*key);
-    }
     if let Some(key) = forwarded.read().last() {
         *last_bevy_keypress = Some(key.clone());
     }
@@ -68,17 +63,6 @@ fn draw_scene_system(
         ));
 
         text.push_line("Press any key. Press 'q' to Quit.");
-
-        if let Some(key_press) = *last_keypress {
-            let code_string = format!("{:?}", key_press.code);
-            let kind_string = match key_press.kind {
-                KeyEventKind::Press => "pressed",
-                KeyEventKind::Repeat => "repeated",
-                KeyEventKind::Release => "released",
-            };
-            text.push_line("");
-            text.push_line(format!("{code_string} key was {kind_string}!"));
-        }
 
         if let Some(key_press) = last_bevy_keypress.as_ref() {
             let code_string = format!("{:?}", key_press.key_code);
