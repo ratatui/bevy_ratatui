@@ -11,7 +11,10 @@ use bevy::{
 use ratatui::crossterm::event::{KeyCode as TermKey, KeyEvent, KeyEventKind, KeyModifiers as Mods};
 
 use super::{Detected, InputWindow, MAX_PENDING, ReleaseKey, mapping};
-use crate::event::{FocusMessage, KeyMessage};
+use crate::{
+    context::CrosstermContext,
+    event::{FocusMessage, KeyMessage},
+};
 
 #[derive(Clone, Copy)]
 struct Stamp(u64, Duration);
@@ -145,6 +148,12 @@ impl Held {
         self.strip_modifiers(stripped);
     }
 
+    /// Releases every hold, keys before modifiers.
+    fn release_all(&mut self, out: &mut Vec<KeyboardInput>) {
+        self.release(|d| matches!(d.role, Role::Key(..)), out);
+        self.release(|_| true, out);
+    }
+
     fn strip_modifiers(&mut self, stripped: Mods) {
         for d in &mut self.0 {
             if let Role::Key(flags, _) = &mut d.role {
@@ -273,11 +282,14 @@ pub(super) struct Keyboard {
     held: Held,
     pending: Vec<KeyEvent>,
     frame: u64,
+    /// The active session these keys come from.
+    session: Option<u64>,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn forward_keys(
     mut keyboard: Local<Keyboard>,
+    context: Option<Res<CrosstermContext>>,
     mut keys: MessageReader<KeyMessage>,
     mut focus: MessageReader<FocusMessage>,
     mut output: MessageWriter<KeyboardInput>,
@@ -298,6 +310,23 @@ pub(super) fn forward_keys(
         window: window.entity(),
     };
     let held = &mut keyboard.held;
+
+    // The state is per session, and an inactive context (ended by a caught panic) has none: a
+    // change releases every hold and drops staged keys, and keys read for no session are dropped.
+    let session = context.as_ref().and_then(|context| context.active_id());
+    if session != keyboard.session {
+        keyboard.session = session;
+        keyboard.pending.clear();
+        let mut ended = Vec::new();
+        held.release_all(&mut ended);
+        output.write_batch(ended);
+        detected.set_if_neq(Detected {
+            key_release: context.is_some_and(|context| context.kitty_enabled()),
+        });
+        if session.is_none() {
+            keys.clear();
+        }
+    }
 
     let pending = std::mem::take(&mut keyboard.pending);
     let flush = lost || pending.len().saturating_add(keys.len()) > MAX_PENDING;
@@ -354,8 +383,7 @@ pub(super) fn forward_keys(
     );
     held.sync_modifiers(frame, true, &mut out);
     if lost {
-        held.release(|d| matches!(d.role, Role::Key(..)), &mut out);
-        held.release(|_| true, &mut out);
+        held.release_all(&mut out);
     }
     output.write_batch(out);
     if lost {

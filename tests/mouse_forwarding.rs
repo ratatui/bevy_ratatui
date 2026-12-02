@@ -224,8 +224,11 @@ fn a_burst_over_the_cap_is_forwarded_at_once() {
             .take(n)
             .collect()
     };
-    // Exactly the cap of 32 still stages after the first press...
-    assert_eq!(poll(&mut app(), &taps(32)), [(MouseButton::Left, Pressed)]);
+    // Exactly the cap of 32 still stages after the first press, and the tail follows...
+    let mut capped = app();
+    assert_eq!(poll(&mut capped, &taps(32)), [(MouseButton::Left, Pressed)]);
+    let next = [(MouseButton::Left, Released), (MouseButton::Left, Pressed)];
+    assert_eq!(poll(&mut capped, &[]), next);
     // ...and one report over it forwards everything.
     let mut app = app();
     assert_eq!(poll(&mut app, &taps(33)).len(), 33);

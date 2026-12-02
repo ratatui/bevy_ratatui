@@ -115,7 +115,7 @@ def session(scenario, out, before, after, kitty, mouse, sessions):
     check(scenario, out.count(FOCUS_ON) == out.count(FOCUS_OFF) == focus_sessions, "focus mismatch")
     # Only `TerminalContextPlugin` enables paste automatically: these scenarios create their contexts
     # by hand and never opt in (`stale` opts in by hand, so it keeps the session count).
-    paste_sessions = {"suspend": 1, "stale_leak": 0, "race": 0, "mouse_sessions": 1,
+    paste_sessions = {"suspend": 1, "stale_leak": 0, "race": 0, "mouse_sessions": 1, "key_sessions": 1,
                       "preexisting_insert": 0, "preexisting_pre_startup": 0}.get(scenario, sessions)
     check(scenario, out.count(PASTE_ON) == paste_sessions, "not one paste enable per configured session")
     check(scenario, out.count(PASTE_OFF) == paste_sessions, "not one paste disable per configured session")
@@ -188,6 +188,9 @@ unwind = b"<UNWIND:true>" in out
 check("mouse_sessions", unwind or b"<UNWIND:false>" in out, "the last step did not run")
 check("mouse_sessions", rc == 0 and out.count(PANIC) == unwind and (b"end the session" in out) == unwind,
       f"unexpected exit {rc}: {out!r}")
+
+out, rc, *_ = scenario("key_sessions", sessions=3)
+check("key_sessions", rc == 0, f"unexpected exit {rc}: {out!r}")
 
 # A context that exists before `ContextSystems` is kept, so no Kitty mode, but `TerminalMousePlugin`
 # still captures the mouse for it.

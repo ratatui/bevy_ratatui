@@ -10,8 +10,10 @@
 //! A tap received in one poll normally spans two updates, so state-based readers see the key down;
 //! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
 //! every held key and button; of several focus messages in one update only the last counts. Both
-//! plugins turn on focus reporting for each session, including a context the app inserted. In
-//! `PostStartup` [`TranslationPlugin`] seeds [`Detected`], so Kitty enabled during `Startup` is seen.
+//! plugins turn on focus reporting for each session, including a context the app inserted. When
+//! the session ends or another replaces it, [`TranslationPlugin`] releases every held key, drops
+//! staged keys and sets [`Detected`] from whether Kitty is on at the new session's first update
+//! (so Kitty enabled during `Startup` is seen); a suspend never leaves a key pressed.
 //!
 //! Terminals without key releases report a held key only as autorepeat presses: under
 //! [`ReleaseKey::Immediate`] it toggles between repeats, so use a [`ReleaseKey::Duration`] longer
@@ -74,7 +76,6 @@ impl Plugin for TranslationPlugin {
         app.add_message::<KeyMessage>()
             .init_resource::<ReleaseKey>()
             .init_resource::<Detected>()
-            .add_systems(PostStartup, seed_detected)
             .add_systems(
                 PreUpdate,
                 keyboard_translation::forward_keys.in_set(InputSet::EmitBevy),
@@ -150,12 +151,6 @@ fn report_focus(context: Option<Res<CrosstermContext>>, mut seen: Local<Option<u
         && seen.replace(id) != Some(id)
     {
         let _ = context.enable_focus_reporting();
-    }
-}
-
-fn seed_detected(context: Option<Res<CrosstermContext>>, mut detected: ResMut<Detected>) {
-    if context.is_some_and(|context| context.kitty_enabled()) {
-        detected.key_release = true;
     }
 }
 

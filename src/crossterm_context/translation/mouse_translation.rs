@@ -120,6 +120,10 @@ pub(super) fn forward_mouse(
         mouse.pending.clear();
         mouse.release_all(&mut buttons, window);
         last = Some(None);
+        // Reports read for no session would latch a button and cell nothing will release.
+        if session.is_none() {
+            reports.clear();
+        }
     }
     let pending = std::mem::take(&mut mouse.pending);
     let flush = lost || pending.len().saturating_add(reports.len()) > MAX_PENDING;

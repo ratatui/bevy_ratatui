@@ -178,6 +178,7 @@ mod scenario {
                              mut exit: MessageWriter<AppExit>|
                              -> Result {
                                 assert!(context.kitty_enabled());
+                                assert!(!context.mouse_enabled());
                                 context.draw(|frame| frame.render_widget("hello", frame.area()))?;
                                 exit.write_default();
                                 Ok(())
@@ -208,6 +209,7 @@ mod scenario {
             "forwarding" | "forwarding_panic" => forwarding(scenario == "forwarding_panic"),
             "paste" => paste(),
             "mouse_sessions" => mouse_sessions(),
+            "key_sessions" => key_sessions(),
             "suspend" => {
                 use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
                 use std::io::Read;
@@ -464,8 +466,15 @@ mod scenario {
         app.update();
         assert!(captured(&app), "no capture on the first session");
         press(&mut app);
-        // Suspended: no session, so the cell is cleared but stays.
+        // Suspended: no session, so the cell is cleared but stays, and a report already read
+        // belongs to no session.
         drop(app.world_mut().remove_resource::<CrosstermContext>());
+        app.world_mut().write_message(MouseMessage(MouseEvent {
+            kind: MouseEventKind::Down(Left),
+            column: 1,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        }));
         app.update();
         released(&app, "suspended");
         app.insert_resource(CrosstermContext::init().expect("a resumed context"));
@@ -483,6 +492,70 @@ mod scenario {
             app.update();
             released(&app, "ended");
         }
+    }
+
+    /// Held keys are per session: suspended, or replaced, the old session's holds are released,
+    /// its staged keys and keys read for no session dropped, and `Detected` set afresh.
+    fn key_sessions() {
+        use bevy_ratatui::{
+            crossterm::event::{
+                KeyCode::Char,
+                KeyEvent,
+                KeyEventKind::{self, Press, Release},
+                KeyModifiers,
+            },
+            event::KeyMessage,
+            translation::Detected,
+        };
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, plugins(false, false)));
+        app.finish();
+        let send = |app: &mut App, keys: &[(char, KeyEventKind)]| {
+            for &(c, kind) in keys {
+                let event = KeyEvent::new_with_kind(Char(c), KeyModifiers::NONE, kind);
+                app.world_mut().write_message(KeyMessage(event));
+            }
+        };
+        let keys = |app: &App| app.world().resource::<ButtonInput<KeyCode>>().clone();
+        let detected = |app: &App| app.world().resource::<Detected>().key_release;
+        // A release report makes the session report releases, as Kitty does, so no timer releases
+        // `a`. Then `c` is tapped in one poll, so its release and the press of `d` are staged.
+        let hold = |app: &mut App| {
+            send(app, &[('z', Release), ('a', Press)]);
+            app.update();
+            send(app, &[('c', Press), ('c', Release), ('d', Press)]);
+            app.update();
+            let keys = keys(app);
+            assert!(detected(app) && keys.all_pressed([KeyCode::KeyA, KeyCode::KeyC]));
+            assert!(!keys.pressed(KeyCode::KeyD));
+        };
+        let released = |app: &App, what: &str| {
+            let keys = keys(app);
+            assert!(keys.just_released(KeyCode::KeyA), "{what}: a not released");
+            assert_eq!(keys.get_pressed().count(), 0, "{what}: still held");
+            assert!(!detected(app), "{what}: Detected kept");
+        };
+
+        app.update();
+        hold(&mut app);
+        // Suspended, with a press already read: it belongs to no session.
+        drop(app.world_mut().remove_resource::<CrosstermContext>());
+        send(&mut app, &[('b', Press)]);
+        app.update();
+        released(&app, "suspended");
+        // The resumed session has no Kitty, so the timer releases its keys.
+        app.insert_resource(CrosstermContext::init().expect("a resumed context"));
+        send(&mut app, &[('a', Press)]);
+        app.update();
+        assert!(!detected(&app) && keys(&app).pressed(KeyCode::KeyA));
+        app.update();
+        assert!(!keys(&app).pressed(KeyCode::KeyA), "no timer on resume");
+        hold(&mut app);
+        drop(app.world_mut().remove_resource::<CrosstermContext>());
+        app.insert_resource(CrosstermContext::init().expect("a new context"));
+        app.update();
+        released(&app, "replaced");
     }
 
     fn plugins(kitty: bool, mouse: bool) -> PluginGroupBuilder {
