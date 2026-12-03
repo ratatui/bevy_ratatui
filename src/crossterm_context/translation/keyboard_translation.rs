@@ -11,10 +11,9 @@ use bevy::{
 };
 use ratatui::crossterm::event::{KeyCode as TermKey, KeyEvent, KeyEventKind, KeyModifiers as Mods};
 
-use super::{
-    Begin, Detected, ReleaseKey, Staged, TerminalInput, build_shared, finish_shared, mapping,
-};
+use super::{Detected, ReleaseKey, Staged, TerminalInput, build_shared, finish_shared, mapping};
 use crate::{
+    CrosstermContext,
     crossterm_context::context::Mode,
     event::{InputSet, KeyMessage},
 };
@@ -327,17 +326,18 @@ fn forward_keys(
     let frame = Stamp(keyboard.frame, time.elapsed());
     let held = &mut keyboard.held;
     let mut edges = Vec::new();
-    let Begin {
-        changed,
-        lost,
-        flush,
-        events,
-    } = input.begin(&mut keyboard.staged);
+    let begin = input.begin(&mut keyboard.staged);
     // The Windows console reports releases without Kitty; no session reports none.
-    let releases = || keyboard.staged.session.is_some() && (cfg!(windows) || input.kitty_enabled());
+    let kitty = || {
+        input
+            .context
+            .as_deref()
+            .is_some_and(CrosstermContext::kitty_enabled)
+    };
+    let releases = || keyboard.staged.session.is_some() && (cfg!(windows) || kitty());
 
     // A new session, or none, releases every hold.
-    if changed {
+    if begin.changed {
         held.release_all(&mut edges);
         output.write_batch(edges.drain(..));
         detected.set_if_neq(Detected {
@@ -348,7 +348,7 @@ fn forward_keys(
         detected.key_release = true;
     }
 
-    let mut events = events.into_iter();
+    let mut events = begin.events.into_iter();
     // Stays empty while flushing, so nothing is staged or deferred then.
     let mut out: Vec<KeyboardInput> = Vec::new();
     let mut staged = Held::default();
@@ -370,7 +370,7 @@ fn forward_keys(
             break;
         }
         detected.set_if_neq(observed);
-        if flush {
+        if begin.flush {
             output.write_batch(edges.drain(..));
         } else {
             out.append(&mut edges);
@@ -399,11 +399,11 @@ fn forward_keys(
         &mut out,
     );
     held.sync_modifiers(frame, true, &mut out);
-    if lost {
+    if begin.lost {
         held.release_all(&mut out);
     }
     output.write_batch(out);
-    if lost {
+    if begin.lost {
         focus_lost_out.write(KeyboardFocusLost);
     }
 }

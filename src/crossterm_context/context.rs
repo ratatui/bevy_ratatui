@@ -211,12 +211,7 @@ impl CrosstermContext {
         Ok(Self { terminal, id })
     }
 
-    /// Whether this context still owns the active session; a caught panic can end it early.
-    pub(crate) fn is_active(&self) -> bool {
-        self.active_id().is_some()
-    }
-
-    /// This context's session id while it is active.
+    /// This context's session id while it owns the active session; a caught panic can end it early.
     pub(crate) fn active_id(&self) -> Option<SessionId> {
         active()
             .as_ref()

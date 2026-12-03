@@ -35,7 +35,9 @@ impl Plugin for EventPlugin {
         app.add_systems(
             PreUpdate,
             crossterm_event_system
-                .run_if(|ctx: Option<Res<CrosstermContext>>| ctx.is_some_and(|c| c.is_active()))
+                .run_if(|ctx: Option<Res<CrosstermContext>>| {
+                    ctx.and_then(|c| c.active_id()).is_some()
+                })
                 .in_set(InputSet::EmitCrossterm),
         );
 

@@ -11,7 +11,7 @@ use ratatui::{
     layout::Position,
 };
 
-use super::{Begin, Staged, TerminalInput, WINDOW, build_shared, finish_shared};
+use super::{Staged, TerminalInput, WINDOW, build_shared, finish_shared};
 use crate::{
     MouseCell,
     crossterm_context::context::Mode,
@@ -68,21 +68,16 @@ impl ButtonMask {
         Self(self.0 & !other.0)
     }
 
-    fn buttons(self) -> impl Iterator<Item = MouseButton> {
-        let has = move |index: &usize| self.0 & 1 << index != 0;
-        (0..BUTTONS.len())
-            .filter(has)
-            .filter_map(|index| BUTTONS.get(index).map(|&(_, b)| b))
-    }
-
     /// Writes each button in the mask with `state`.
     fn write(self, out: &mut MessageWriter<MouseButtonInput>, state: ButtonState) {
-        for button in self.buttons() {
-            out.write(MouseButtonInput {
-                button,
-                state,
-                window: WINDOW,
-            });
+        for (index, (_, button)) in BUTTONS.into_iter().enumerate() {
+            if self.0 & 1 << index != 0 {
+                out.write(MouseButtonInput {
+                    button,
+                    state,
+                    window: WINDOW,
+                });
+            }
         }
     }
 }
@@ -104,7 +99,7 @@ impl Mouse {
             MouseEventKind::Up(button) if held.and(ButtonMask::of(button)) != ButtonMask(0) => {
                 ButtonMask::of(button)
             }
-            MouseEventKind::Up(_) if held.buttons().count() == 1 => held,
+            MouseEventKind::Up(_) if held.0.count_ones() == 1 => held,
             MouseEventKind::Moved => held,
             _ => ButtonMask(0),
         }
@@ -121,8 +116,7 @@ impl Mouse {
 
     /// Releases every held button.
     fn release_all(&mut self, out: &mut MessageWriter<MouseButtonInput>) {
-        self.held.write(out, ButtonState::Released);
-        self.held = ButtonMask(0);
+        std::mem::take(&mut self.held).write(out, ButtonState::Released);
     }
 }
 
@@ -137,25 +131,20 @@ fn forward_mouse(
     mut cell: ResMut<MouseCell>,
 ) {
     let mouse = &mut *mouse;
-    let Begin {
-        changed,
-        lost,
-        flush,
-        events,
-    } = input.begin(&mut mouse.staged);
+    let begin = input.begin(&mut mouse.staged);
     let mut write = None;
-    if changed {
+    if begin.changed {
         mouse.release_all(&mut buttons);
         write = Some(MouseCell(None));
     }
-    let mut events = events.into_iter();
+    let mut events = begin.events.into_iter();
     let mut pressed_now = ButtonMask(0);
     let mut down_at = None;
     while let Some(event) = events.next() {
         let at = Position::new(event.column, event.row);
         let released = mouse.releases(event.kind);
         let moved_off = down_at.is_some_and(|down| down != at);
-        if !flush && (released.and(pressed_now) != ButtonMask(0) || moved_off) {
+        if !begin.flush && (released.and(pressed_now) != ButtonMask(0) || moved_off) {
             mouse.staged.pending.push(event);
             mouse.staged.pending.extend(events);
             break;
@@ -189,7 +178,7 @@ fn forward_mouse(
         write = Some(MouseCell(Some(at)));
     }
 
-    if lost {
+    if begin.lost {
         mouse.release_all(&mut buttons);
         write = Some(MouseCell(None));
     }

@@ -113,15 +113,14 @@ struct TerminalInput<'w, 's, M: Message> {
     focus: MessageReader<'w, 's, FocusMessage>,
 }
 
-/// The start of a forwarder's update.
+/// The start of a forwarder's update: whether the session changed (dropping staged input), focus
+/// was lost (a live terminal sends at most one focus change per poll), and to forward every event
+/// at once, on focus loss or for a burst of more than [`MAX_PENDING`]; and the staged input, then
+/// this update's, in wire order.
 struct Begin<T> {
-    /// The session changed, which dropped staged input.
     changed: bool,
-    /// The terminal lost focus. A live terminal sends at most one focus change per poll.
     lost: bool,
-    /// Forward every event at once: on focus loss, or for a burst of more than [`MAX_PENDING`].
     flush: bool,
-    /// The staged input, then this update's, in wire order.
     events: Vec<T>,
 }
 
@@ -152,12 +151,6 @@ impl<M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'_, '_, M>
             flush,
             events,
         }
-    }
-
-    fn kitty_enabled(&self) -> bool {
-        self.context
-            .as_deref()
-            .is_some_and(CrosstermContext::kitty_enabled)
     }
 }
 
