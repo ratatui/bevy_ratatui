@@ -333,8 +333,19 @@ fn forward_keys(
         detected.set_if_neq(Detected {
             // The Windows console reports releases without Kitty; no session reports none.
             key_release: keyboard.staged.session.is_some()
-                && (cfg!(windows) || context.is_some_and(|context| context.kitty_enabled())),
+                && (cfg!(windows)
+                    || context
+                        .as_deref()
+                        .is_some_and(CrosstermContext::kitty_enabled)),
         });
+    } else if keyboard.staged.session.is_some()
+        && !detected.key_release
+        && context
+            .as_deref()
+            .is_some_and(CrosstermContext::kitty_enabled)
+    {
+        // Kitty turned on later in the same session, by a retried enable.
+        detected.key_release = true;
     }
 
     let (pending, flush) = keyboard.staged.take(keys.len(), lost);

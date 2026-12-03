@@ -244,12 +244,24 @@ mod scenario {
                     .insert_resource(CrosstermContext::init().expect("a context"));
                 app.finish();
                 let kitty = |app: &App| app.world().resource::<CrosstermContext>().kitty_enabled();
+                // Kitty turned on by a retry, within the same session, must reach the key
+                // forwarder at once, before any key event could reveal it.
+                let releases = |app: &App| {
+                    let detected = app
+                        .world()
+                        .resource::<bevy_ratatui::translation::Detected>();
+                    detected.key_release
+                };
                 handshake("<FILL>");
                 app.update();
                 assert!(!kitty(&app), "Kitty into a full pipe");
                 handshake("<DRAIN>");
                 app.update();
                 assert!(kitty(&app), "Kitty not retried");
+                assert!(
+                    releases(&app),
+                    "Kitty retried but key releases not detected"
+                );
                 // In the second, paste goes on and the pipe fills while Kitty is probed, so Kitty
                 // is rolled back, then retried without another probe.
                 drop(app.world_mut().remove_resource::<CrosstermContext>());
@@ -260,6 +272,10 @@ mod scenario {
                 handshake("<DRAIN>");
                 app.update();
                 assert!(kitty(&app), "Kitty not retried");
+                assert!(
+                    releases(&app),
+                    "Kitty retried but key releases not detected"
+                );
                 // In the third, with paste already on, the probe itself cannot be written, so it
                 // is retried.
                 drop(app.world_mut().remove_resource::<CrosstermContext>());
@@ -272,6 +288,10 @@ mod scenario {
                 handshake("<DRAIN>");
                 app.update();
                 assert!(kitty(&app), "Kitty probe not retried");
+                assert!(
+                    releases(&app),
+                    "Kitty retried but key releases not detected"
+                );
             }
             "silent" => {
                 // A terminal that never answers the Kitty probe: it costs one timeout, startup goes

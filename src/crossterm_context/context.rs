@@ -175,8 +175,9 @@ impl CrosstermContext {
     }
 
     /// Enable the Kitty keyboard protocol if supported; returns whether it is enabled. The terminal
-    /// is probed once per session: after a failed probe, which may have waited for a reply, this
-    /// returns `Ok(false)`, unless the probe failed because output would block.
+    /// is probed once per session: a failed probe, which may have waited for a reply, returns its
+    /// error, and later calls return `Ok(false)` without probing again, unless the probe failed
+    /// because output would block.
     pub fn enable_kitty_protocol(&self) -> io::Result<bool> {
         let (enabled, supported) = self.session(|s| Ok((s.kitty, s.kitty_supported)))?;
         if enabled {
