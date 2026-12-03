@@ -155,10 +155,10 @@ def check(scenario, condition, what):
 def session(scenario, out, before, after, kitty, mouse, sessions):
     # `TerminalPlugins` forwards keys by default, which turns focus reporting on for each session
     # that reaches an update: none of the hand-made sessions here, nor `suspend`'s first one.
-    focus = {"suspend": 1, "stale": 0, "stale_leak": 0, "race": 0}.get(scenario, sessions)
+    focus = {"suspend": 1, "stale": 0, "stale_leak": 0, "stale_write": 0, "race": 0}.get(scenario, sessions)
     # `TerminalContextPlugin` enables paste on every session, including those the app inserts; these
     # scenarios make theirs by hand without it (`stale` opts in by hand).
-    paste = {"stale_leak": 0, "race": 0}.get(scenario, sessions)
+    paste = {"stale_leak": 0, "stale_write": 0, "race": 0}.get(scenario, sessions)
     modes = {PUSH: (POP, sessions if kitty else 0), MOUSE_ON: (MOUSE_OFF, sessions if mouse else 0),
              FOCUS_ON: (FOCUS_OFF, focus), PASTE_ON: (PASTE_OFF, paste)}
     check(scenario, after, "termios not restored to exact baseline")
@@ -265,7 +265,9 @@ def retry(name, kitty, counts):
 
 
 # Capture rolled back twice, then on, then on by hand; focus on, then rolled back and retried.
-retry("capture_retry", False, {(MOUSE_ON, MOUSE_OFF): 4, (FOCUS_ON, FOCUS_OFF): 3})
+# Then 2 MiB held for a full pipe are dropped, not sent, and the next frame repaints `kept`.
+out = retry("capture_retry", False, {(MOUSE_ON, MOUSE_OFF): 4, (FOCUS_ON, FOCUS_OFF): 3})
+check("capture_retry", out.count(b"kept") == 2 and b" " * 64 not in out, "held bytes not dropped and repainted")
 # Three sessions: the plugin's, paste on with Kitty rolled back, then Kitty on; paste rolled back
 # with Kitty refused behind it, then both on; with paste on, a probe that would block, then Kitty
 # on. A completed probe is not repeated in its session.
@@ -298,6 +300,13 @@ check(
     rc == ABORTED or not any(off in out[second:stale] for off in (LEAVE, POP, MOUSE_OFF, PASTE_OFF, SHOW)),
     "stale drop wrote to the new session",
 )
+
+# Not a byte from a context whose session a caught panic ended mid-render, by any path.
+out, rc, *_ = scenario("stale_write")
+begin, end = out.find(b"<STALE-BEGIN>"), out.find(b"<STALE-END>")
+check("stale_write", rc == ABORTED or (rc == 0 and -1 < begin < end), f"a stale write succeeded: {out!r}")
+check("stale_write", rc == ABORTED or out[begin + len(b"<STALE-BEGIN>"):end] == b"",
+      f"stale context wrote: {out[begin:end + len(b'<STALE-END>')]!r}")
 
 out, rc, *_ = scenario("stale_leak", sessions=8)
 check("stale_leak", rc in (0, ABORTED), f"stale drops leaked their buffers: {out!r}")

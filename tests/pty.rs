@@ -260,6 +260,15 @@ mod scenario {
                 handshake("<ROLLED-BACK>");
                 app.update();
                 assert!(focus(&app), "focus not retried");
+                // Bytes held past the cap are dropped, and the next frame repaints the screen.
+                let mut context = app.world_mut().resource_mut::<CrosstermContext>();
+                let kept = |frame: &mut ratatui::Frame| frame.render_widget("kept", frame.area());
+                context.draw(kept).expect("drawn");
+                handshake("<FILL>");
+                let held = context.backend_mut().write_all(&vec![b' '; 2 << 20]);
+                assert!(held.and_then(|()| context.backend_mut().flush()).is_err());
+                handshake("<DRAIN>");
+                context.draw(kept).expect("redrawn");
             }
             "modes_retry" => {
                 // The same for the session modes. In the first, which the plugin creates, paste
@@ -429,6 +438,52 @@ mod scenario {
                 }
                 let grown = LIVE.load(Ordering::Relaxed).saturating_sub(before);
                 assert!(buffer > 0 && grown < buffer, "leaked {grown} of {buffer}");
+            }
+            "stale_write" => {
+                // A caught panic ends the session while `render` runs; from then on the old
+                // context reaches the terminal by no path, and each write returns an error.
+                use bevy::ecs::system::RunSystemOnce;
+                use bevy_ratatui::RatatuiContext;
+                use ratatui::widgets::Widget;
+
+                // A live frame hides the cursor, so Ratatui's own `Drop` will try to show it.
+                let mut live = CrosstermContext::init().expect("a context");
+                live.draw(|_| {}).expect("drawn");
+                let mut world = World::new();
+                world.insert_resource(live);
+                let draw = |first| {
+                    move |mut context: RatatuiContext| {
+                        let drawn = context.draw(|frame| {
+                            if first {
+                                // The join's error is the intended panic.
+                                let _ = thread::spawn(|| panic!("caught panic")).join();
+                                eprint!("<STALE-BEGIN>");
+                            }
+                            frame.render_widget("mid-render", frame.area());
+                        });
+                        drawn.is_err()
+                    }
+                };
+                let mut refused = vec![world.run_system_once(draw(true)).expect("ran")];
+                refused.push(world.run_system_once(draw(false)).expect("ran"));
+                let mut old = world.remove_resource::<CrosstermContext>().expect("stale");
+                refused.push(
+                    old.draw(|frame| frame.render_widget("direct", frame.area()))
+                        .is_err(),
+                );
+                let area = old.current_buffer_mut().area;
+                "applied".render(area, old.current_buffer_mut());
+                refused.push(old.apply_buffer_with_cursor(Some(default())).is_err());
+                refused.push(old.clear().is_err());
+                refused.push(old.get_cursor_position().is_err());
+                refused.push(old.hide_cursor().is_err());
+                refused.push(old.show_cursor().is_err());
+                refused.push(old.set_cursor_position((1, 1)).is_err());
+                let raw = write!(old.backend_mut(), "raw").and_then(|()| old.backend_mut().flush());
+                refused.push(raw.is_err());
+                drop(old);
+                eprint!("<STALE-END>");
+                assert_eq!(refused, [true; 10], "a stale write reported success");
             }
             "rollback" => {
                 // Stdout is a closed pipe: init fails writing `EnterAlternateScreen`; failing the

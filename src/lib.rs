@@ -87,7 +87,7 @@ mod windowed_context;
 #[cfg(feature = "crossterm")]
 pub use crossterm_context::{
     TerminalContextPlugin, TerminalPlugins,
-    context::{CrosstermContext, TerminalMode},
+    context::{CrosstermContext, SessionBackend, TerminalMode},
     crossterm, event,
     translation::{
         self, keyboard_translation::TerminalKeysPlugin, mouse_translation::TerminalMousePlugin,

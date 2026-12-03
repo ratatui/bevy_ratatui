@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Stdout, Write, stderr, stdout},
+    io::{self, Write, stderr, stdout},
     mem, panic,
     sync::{
         Mutex, MutexGuard, Once,
@@ -11,18 +11,19 @@ use crate::event::TerminalModeFailed;
 use TerminalMode::{Focus, Kitty, Mouse, Paste};
 use bevy::prelude::*;
 use ratatui::{
-    Terminal, TerminalOptions, Viewport,
-    backend::CrosstermBackend,
-    buffer::Buffer,
+    Terminal,
+    backend::{Backend, ClearType, CrosstermBackend, WindowSize},
+    buffer::{Buffer, Cell},
     crossterm::{
-        ExecutableCommand, cursor,
+        ExecutableCommand, QueueableCommand, cursor,
         event::{
             DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
             EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags,
             PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
         },
-        terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
+        terminal::{self, Clear, EnterAlternateScreen, LeaveAlternateScreen},
     },
+    layout::{Position, Rect, Size},
 };
 
 static ACTIVE: Mutex<Option<Session>> = Mutex::new(None);
@@ -56,7 +57,7 @@ pub enum TerminalMode {
 impl TerminalMode {
     const ALL: [Self; 4] = [Self::Paste, Self::Kitty, Self::Mouse, Self::Focus];
 
-    fn write(self, out: &mut Stdout, on: bool) -> io::Result<()> {
+    fn write(self, out: &mut impl Write, on: bool) -> io::Result<()> {
         match (self, on) {
             (Self::Paste, true) => out.execute(EnableBracketedPaste),
             (Self::Paste, false) => out.execute(DisableBracketedPaste),
@@ -90,6 +91,8 @@ struct Session {
     kitty: KittyState,
     /// The modes whose failure to turn on was reported.
     reported: std::collections::HashSet<TerminalMode>,
+    /// Whether its writer holds frame bytes that a failed flush could not send.
+    stuck: bool,
 }
 
 impl Session {
@@ -106,6 +109,7 @@ impl Session {
         }
         let mut out = stdout();
         // Bytes stuck from an earlier failure fail this first, so nothing more queues.
+        self.unstuck()?;
         out.flush()?;
         if let Err(err) = mode.write(&mut out, true) {
             // A failed flush may still send the escape; the rollback is best effort, and the
@@ -120,53 +124,187 @@ impl Session {
         Ok(())
     }
 
+    fn unstuck(&self) -> io::Result<()> {
+        if self.stuck {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+
     /// End the active session with this `id`, or for the panic hook (`None`) any. Holds `ACTIVE`
     /// throughout so a racing hook, `Drop`, or `init` cannot overtake it; returns the first error.
-    fn end(
-        id: Option<SessionId>,
-        terminal: Option<&mut Terminal<CrosstermBackend<Stdout>>>,
-    ) -> io::Result<()> {
+    fn end(id: Option<SessionId>) -> io::Result<()> {
         let mut guard = active();
         let Some(session) = guard.take_if(|s| id.is_none_or(|id| id == s.id)) else {
-            // A panic hook ended this session, so Ratatui's `Drop` would write `Show` into whichever
-            // session is live now. Only a `Show` clears that flag: leak the terminal, less its cells.
-            let options = TerminalOptions {
-                viewport: Viewport::Fixed(default()),
-            };
-            if let Some(terminal) = terminal
-                && let Ok(blank) = Terminal::with_options(CrosstermBackend::new(stdout()), options)
-            {
-                let mut stale = mem::replace(terminal, blank);
-                for _ in 0..2 {
-                    *stale.current_buffer_mut() = Buffer::default();
-                    stale.swap_buffers();
-                }
-                mem::forget(stale);
-            }
             return Ok(());
         };
-        let mut out = stdout();
-        let mut first_err = None;
-        let mut record = |res: io::Result<()>| {
-            if let Err(err) = res {
-                first_err.get_or_insert(err);
-            }
+        // Queued in memory, then sent with one write and one flush. Every mode off before the
+        // leave: Kitty's flags belong to the alternate screen.
+        let mut restore = Vec::new();
+        let queued = TerminalMode::ALL
+            .into_iter()
+            .filter(|&m| session.is_on(m))
+            .try_for_each(|mode| mode.write(&mut restore, false))
+            .and_then(|()| restore.queue(LeaveAlternateScreen).map(drop))
+            .and_then(|()| restore.queue(cursor::Show).map(drop));
+        let mut out = stdout().lock();
+        let sent = out.write_all(&restore).and_then(|()| out.flush());
+        let raw = if session.raw {
+            terminal::disable_raw_mode()
+        } else {
+            Ok(())
         };
+        queued.and(sent).and(raw)
+    }
+}
 
-        // Every mode off before the leave: Kitty's flags belong to the alternate screen.
-        for mode in TerminalMode::ALL.into_iter().filter(|&m| session.is_on(m)) {
-            record(mode.write(&mut out, false));
+/// The unsent bytes past which a [`SessionBackend`] drops them.
+const MAX_HELD: usize = 1 << 20;
+
+/// The Ratatui backend of a [`CrosstermContext`]: crossterm's, over a writer (its [`io::Write`])
+/// that holds the bytes until a flush, then sends them only while the context's session is
+/// active. Once that session has ended (a caught panic, a replacement), every write is dropped
+/// with an error, and the cursor is not queried. If stdout stays stuck with over 1 MiB unsent,
+/// those bytes are dropped with an error too, and the next frame clears and repaints the screen.
+#[derive(Debug)]
+pub struct SessionBackend {
+    id: SessionId,
+    buf: Vec<u8>,
+    /// Set as its context drops: Ratatui's own `Drop` follows, and must write nothing.
+    muted: bool,
+    /// Whether held bytes were dropped, and so the next frame repaints `screen`.
+    redraw: bool,
+    /// The screen as drawn: a backend cannot reset Ratatui's buffers.
+    screen: Buffer,
+}
+
+impl SessionBackend {
+    /// Sends the held bytes if `active` is this session; otherwise drops them and fails.
+    fn send(&mut self, active: &mut Option<Session>) -> io::Result<()> {
+        let Some(session) = active.as_mut().filter(|s| s.id == self.id) else {
+            self.buf.clear();
+            return Err(io::Error::other("crossterm session is not active"));
+        };
+        let mut out = stdout().lock();
+        // Each accepted prefix is dropped at once, so a retry never sends it again.
+        let sent = (|| {
+            while !self.buf.is_empty() {
+                match out.write(&self.buf) {
+                    Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                    Ok(n) => drop(self.buf.drain(..n.min(self.buf.len()))),
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            out.flush()
+        })();
+        if self.buf.len() > MAX_HELD {
+            self.buf.clear();
+            self.redraw = true;
         }
-        record(out.execute(LeaveAlternateScreen).map(drop));
-        // Clearing Ratatui's `hidden_cursor` here avoids a duplicate `Show` on normal drop.
-        record(match terminal {
-            Some(terminal) => terminal.show_cursor(),
-            None => out.execute(cursor::Show).map(drop),
+        session.stuck = !self.buf.is_empty();
+        sent
+    }
+
+    /// Crossterm's backend over this one's writer, built per call to keep its fields in reach.
+    fn crossterm(&mut self) -> CrosstermBackend<&mut Self> {
+        CrosstermBackend::new(self)
+    }
+}
+
+impl Write for SessionBackend {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.buf.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.muted {
+            self.buf.clear();
+            return Ok(());
+        }
+        self.send(&mut active())
+    }
+}
+
+impl Backend for SessionBackend {
+    type Error = io::Error;
+
+    fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        let screen = &mut self.screen;
+        let content = content.inspect(|&(x, y, cell)| {
+            if let Some(drawn) = screen.cell_mut((x, y)) {
+                drawn.clone_from(cell);
+            }
         });
-        if session.raw {
-            record(terminal::disable_raw_mode());
+        // Drawing only queues, so straight into the held bytes.
+        if !mem::take(&mut self.redraw) {
+            return CrosstermBackend::new(&mut self.buf).draw(content);
         }
-        first_err.map_or(Ok(()), Err)
+        content.for_each(drop);
+        self.buf.queue(Clear(terminal::ClearType::All))?;
+        let blank = Buffer::empty(self.screen.area);
+        CrosstermBackend::new(&mut self.buf).draw(blank.diff(&self.screen).into_iter())
+    }
+
+    fn append_lines(&mut self, n: u16) -> io::Result<()> {
+        self.crossterm().append_lines(n)
+    }
+
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        self.crossterm().hide_cursor()
+    }
+
+    fn show_cursor(&mut self) -> io::Result<()> {
+        self.crossterm().show_cursor()
+    }
+
+    /// Crossterm queries through its own stdout, past the writer: this checks the session (and
+    /// sends what the writer holds) first, and holds `ACTIVE` across the query.
+    fn get_cursor_position(&mut self) -> io::Result<Position> {
+        let mut guard = active();
+        self.send(&mut guard)?;
+        CrosstermBackend::new(io::sink()).get_cursor_position()
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+        self.crossterm().set_cursor_position(position)
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        self.clear_region(ClearType::All)
+    }
+
+    fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        if clear_type == ClearType::All {
+            self.screen = Buffer::empty(Rect::from(self.size()?));
+        }
+        self.crossterm().clear_region(clear_type)
+    }
+
+    fn size(&self) -> io::Result<Size> {
+        CrosstermBackend::new(io::sink()).size()
+    }
+
+    fn window_size(&mut self) -> io::Result<WindowSize> {
+        self.crossterm().window_size()
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Write::flush(self)
+    }
+
+    #[cfg(feature = "scrolling-regions")]
+    fn scroll_region_up(&mut self, region: std::ops::Range<u16>, n: u16) -> io::Result<()> {
+        self.crossterm().scroll_region_up(region, n)
+    }
+
+    #[cfg(feature = "scrolling-regions")]
+    fn scroll_region_down(&mut self, region: std::ops::Range<u16>, n: u16) -> io::Result<()> {
+        self.crossterm().scroll_region_down(region, n)
     }
 }
 
@@ -179,10 +317,14 @@ impl Session {
 /// reporting ([`TerminalKeysPlugin`](crate::TerminalKeysPlugin) or
 /// [`TerminalMousePlugin`](crate::TerminalMousePlugin)) and mouse capture (`TerminalMousePlugin`).
 /// See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
+///
+/// Once its session has ended, it writes nothing more by any path (see [`SessionBackend`]). One
+/// edge remains: an app that holds `stdout().lock()` across a draw while another thread panics can
+/// deadlock, as the panic hook takes the session lock, then stdout's, and a flush the other way.
 #[derive(Resource, Deref, DerefMut, Debug)]
 pub struct CrosstermContext {
     #[deref]
-    terminal: Terminal<CrosstermBackend<Stdout>>,
+    terminal: Terminal<SessionBackend>,
     id: SessionId,
 }
 
@@ -196,7 +338,15 @@ impl CrosstermContext {
         if active().is_some() {
             return Err("a crossterm session is already active".into());
         }
-        let terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
+        let id = SessionId(NEXT_ID.fetch_add(1, Ordering::Relaxed));
+        let screen = Buffer::empty(Rect::from(CrosstermBackend::new(io::sink()).size()?));
+        let terminal = Terminal::new(SessionBackend {
+            id,
+            buf: Vec::new(),
+            muted: false,
+            redraw: false,
+            screen,
+        })?;
         let mut guard = active();
         if guard.is_some() {
             return Err("a crossterm session is already active".into());
@@ -211,13 +361,13 @@ impl CrosstermContext {
             }
             return Err(err.into());
         }
-        let id = SessionId(NEXT_ID.fetch_add(1, Ordering::Relaxed));
         *guard = Some(Session {
             id,
             raw,
             modes: Vec::new(),
             kitty: KittyState::Unprobed,
             reported: default(),
+            stuck: false,
         });
         Ok(Self { terminal, id })
     }
@@ -272,6 +422,7 @@ impl CrosstermContext {
         if self.session(|s| Ok(s.kitty))? == KittyState::Unprobed {
             // Bytes stuck from an earlier failure fail this first, as for the enables. Probe
             // without holding `ACTIVE` so a blocking terminal query cannot stall a panic hook.
+            self.session(|s| s.unstuck())?;
             stdout().flush()?;
             let probe = terminal::supports_keyboard_enhancement();
             if !matches!(&probe, Err(err) if err.kind() == io::ErrorKind::WouldBlock) {
@@ -332,7 +483,8 @@ impl CrosstermContext {
 
 impl Drop for CrosstermContext {
     fn drop(&mut self) {
-        if let Err(err) = Session::end(Some(self.id), Some(&mut self.terminal)) {
+        self.terminal.backend_mut().muted = true;
+        if let Err(err) = Session::end(Some(self.id)) {
             let _ = writeln!(stderr(), "Failed to restore terminal: {err}");
         }
     }
@@ -343,7 +495,8 @@ fn install_hook() {
     HOOK.call_once(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            let _ = Session::end(None, None);
+            // A panic hook has no caller to return an error to, and stderr is the terminal.
+            let _ = Session::end(None);
             previous(info);
         }));
     });
