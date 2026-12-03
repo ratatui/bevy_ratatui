@@ -25,7 +25,7 @@ mod scenario {
         panic, process,
         sync::{
             Barrier,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
+            atomic::{AtomicUsize, Ordering},
         },
         thread,
     };
@@ -438,7 +438,13 @@ mod scenario {
                 // A caught panic ends the session mid-render: the old context then writes nothing.
                 use bevy::ecs::system::RunSystemOnce;
                 use bevy_ratatui::RatatuiContext;
-                use ratatui::widgets::Widget;
+                use ratatui::{backend::Backend, widgets::Widget};
+                struct Panics; // Caller code: a stale cursor move must refuse before converting.
+                impl From<Panics> for ratatui::layout::Position {
+                    fn from(_: Panics) -> Self {
+                        unreachable!("a stale call ran the caller's conversion")
+                    }
+                }
                 // A live frame hides the cursor, so Ratatui's own `Drop` will try to show it.
                 let mut live = CrosstermContext::init().expect("a context");
                 live.draw(|_| {}).expect("drawn");
@@ -470,8 +476,9 @@ mod scenario {
                     refused.push(old.hide_cursor().is_err());
                     refused.push(old.show_cursor().is_err());
                     refused.push(old.set_cursor_position((1, 1)).is_err());
+                    refused.push(old.backend_mut().set_cursor_position(Panics).is_err());
                     refused.push(write!(old.backend_mut(), "raw").is_err());
-                    refused.push(old.backend_mut().flush().is_err());
+                    refused.push(Write::flush(old.backend_mut()).is_err());
                 };
                 stale(&mut old, &mut refused);
                 std::io::stdout().flush().expect("flushed");
@@ -485,15 +492,18 @@ mod scenario {
                 std::io::stdout().flush().expect("flushed");
                 eprint!("<NEW-END>");
                 drop(new);
-                assert_eq!(refused, [true; 20], "a stale write reported success");
+                assert_eq!(refused, [true; 22], "a stale write reported success");
             }
+            #[cfg(target_os = "linux")]
             "lock_order" => {
                 // A thread panics holding stdout's lock while a draw waits for it: its hook still
                 // restores, and the draw fails. A draw locking the session first would hang here.
                 let mut context = CrosstermContext::init().expect("a context");
-                let (barrier, rendered) = (Barrier::new(2), AtomicBool::new(false));
-                let stat = std::fs::read_link("/proc/thread-self")
-                    .map(|task| std::path::Path::new("/proc").join(task).join("stat"));
+                let (barrier, rendered) =
+                    (Barrier::new(2), std::sync::atomic::AtomicBool::new(false));
+                let task = std::fs::read_link("/proc/thread-self").expect("the drawer's task");
+                let stat = std::path::Path::new("/proc").join(task).join("stat");
+                std::fs::read_to_string(&stat).expect("the drawer's stat is readable");
                 thread::scope(|scope| {
                     let holder = scope.spawn(|| {
                         let _out = std::io::stdout().lock();
@@ -502,13 +512,11 @@ mod scenario {
                             thread::yield_now();
                         }
                         // Past its render, the drawer sleeps only on stdout's lock: wait for that.
-                        if cfg!(target_os = "linux") {
-                            let stat = stat.as_ref().expect("a tid");
-                            while !std::fs::read_to_string(stat).is_ok_and(|s| s.contains(") S ")) {
-                                thread::yield_now();
-                            }
-                        } else {
-                            thread::sleep(std::time::Duration::from_millis(300));
+                        while !std::fs::read_to_string(&stat)
+                            .expect("the drawer's stat")
+                            .contains(") S ")
+                        {
+                            thread::yield_now();
                         }
                         panic!("panic holding stdout");
                     });

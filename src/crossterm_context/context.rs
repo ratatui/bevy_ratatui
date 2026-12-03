@@ -146,9 +146,10 @@ impl Session {
 /// anything. It buffers no output of its own; bytes that std's stdout buffer keeps after a failed
 /// write (a full non-blocking stdout) are std's, and a later flush of stdout can send them, as
 /// before. `draw` collects the cells into a `Vec` (an allocation per draw) before it takes stdout,
-/// so the iterator, which may be caller code, never runs under that lock; it is consumed even if
-/// the draw then fails. A coordinate of `u16::MAX`, in `draw` or `set_cursor_position`, fails with
-/// [`io::ErrorKind::InvalidInput`], as crossterm cannot move there.
+/// so the iterator, which may be caller code, never runs under that lock; it is consumed (up to the
+/// first refused cell) even if the draw then fails. A coordinate of `u16::MAX`, in `draw` or
+/// `set_cursor_position`, fails with [`io::ErrorKind::InvalidInput`], as crossterm cannot move
+/// there.
 #[derive(Debug)]
 pub struct SessionBackend {
     id: SessionId,
@@ -229,6 +230,10 @@ impl Backend for SessionBackend {
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+        // As in `draw`: refuse before the conversion, which may be caller code, then run it.
+        if !self.muted {
+            session(self.id, |_| ())?;
+        }
         let Position { x, y } = position.into();
         let position = movable(x, y)?;
         self.gate(|out| out.set_cursor_position(position))

@@ -118,7 +118,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
             focus = re.findall(re.escape(FOCUS_ON) + b"|" + re.escape(FOCUS_OFF), out.rsplit(ENTER, 1)[-1])
             check(scenario, focus == [FOCUS_ON, FOCUS_OFF], f"focus not rolled back before its retry: {focus!r}")
             os.write(master, b"\n")
-        if not sent_cursor and b"\x1b[6n" in out:  # Row 0, which crossterm's parser underflows on.
+        if scenario == "dispatch_panic" and not sent_cursor and b"\x1b[6n" in out:  # Row 0: underflows.
             sent_cursor = os.write(master, b"\x1b[0;1R")
         for _ in range(out.count(b"<PENDING>") - pending):
             os.write(master, b"!x\n")
@@ -310,9 +310,11 @@ for first, last in ((b"<STALE-BEGIN>", b"<STALE-END>"), (b"<NEW-BEGIN>", b"<NEW-
     check("stale_write", rc == ABORTED or (rc == 0 and -1 < begin < end), f"a stale write succeeded: {out!r}")
     check("stale_write", rc == ABORTED or out[begin + len(first):end] == b"",
           f"stale context wrote: {out[begin:end + len(last)]!r}")
-out, rc, *_ = scenario("lock_order")
-check("lock_order", rc in (0, ABORTED) and b"panic holding stdout" in out, f"unexpected exit {rc}: {out!r}")
+if sys.platform.startswith("linux"):  # The exact rendezvous reads the drawer's `/proc` stat.
+    out, rc, *_ = scenario("lock_order")
+    check("lock_order", rc in (0, ABORTED) and b"panic holding stdout" in out, f"unexpected exit {rc}: {out!r}")
 out, rc, *_ = scenario("dispatch_panic", sessions=2)
+# The overflow message is crossterm 0.29's cursor-reply parser; an upgrade that fixes it fails here.
 caught, drawn = out.find(b"<CAUGHT>"), out.find(b"<DRAWN>")
 check("dispatch_panic", b"subtract with overflow" in out and (rc == ABORTED or rc == 101 and -1 < caught < drawn
       and out[caught + 8:drawn] == b""), f"exit {rc}, no panic in dispatch, or wrote after the restore: {out!r}")
