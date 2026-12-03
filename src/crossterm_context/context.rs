@@ -142,12 +142,13 @@ impl Session {
 
 /// The Ratatui backend of a [`CrosstermContext`]: crossterm's, writing to stdout, each call (and
 /// each [`io::Write`] call) under stdout's lock while its session is active. Once its session has
-/// ended (a caught panic, a replacement), every call returns an error before it writes or queries
-/// anything. It buffers no output of its own; bytes that std's stdout buffer keeps after a failed
-/// write (a full non-blocking stdout) are std's, and a later flush of stdout can send them, as
-/// before. `draw` collects the cells into a `Vec` (an allocation per draw) before it takes stdout,
-/// so the iterator, which may be caller code, never runs under that lock; it is consumed (up to the
-/// first refused cell) even if the draw then fails. A coordinate of `u16::MAX`, in `draw` or
+/// ended (a caught panic, a replacement), every call that writes or queries the terminal returns an
+/// error first; `size` and `window_size` write nothing, are not gated, and may return `Ok`. It
+/// buffers no output of its own; bytes that std's stdout buffer keeps after a failed write (a full
+/// non-blocking stdout) are std's, and a later flush of stdout can send them, as before. `draw`
+/// collects the cells into a `Vec` (an allocation per draw) before it takes stdout, so the
+/// iterator, which may be caller code, never runs under that lock; it is consumed (up to the first
+/// refused cell) even if the draw then fails. A coordinate of `u16::MAX`, in `draw` or
 /// `set_cursor_position`, fails with [`io::ErrorKind::InvalidInput`], as crossterm cannot move
 /// there.
 #[derive(Debug)]
@@ -165,6 +166,7 @@ impl SessionBackend {
         f: impl FnOnce(&mut CrosstermBackend<&mut StdoutLock<'static>>) -> io::Result<R>,
     ) -> io::Result<R> {
         if self.muted {
+            // So a muted `Write::write` returns `Ok(0)`; unreachable, as only `Drop` mutes.
             return Ok(R::default());
         }
         let mut out = stdout().lock();
@@ -284,7 +286,8 @@ impl Backend for SessionBackend {
 /// thread that holds stdout's lock (in a `print!`, say), still restores. A thread that holds
 /// `stdout().lock()` while it waits for a thread that panics deadlocks, as that hook needs the
 /// lock. A hook on another thread also waits for a cursor query or Kitty probe in progress, which
-/// waits for the terminal's reply.
+/// waits for the terminal's reply. Swapping the terminal or backend between contexts through
+/// `DerefMut` moves the session authority with it, and is unsupported.
 #[derive(Resource, Deref, DerefMut, Debug)]
 pub struct CrosstermContext {
     #[deref]

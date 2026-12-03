@@ -136,8 +136,12 @@ Bevy's.
 
   Features only compile backends. Add `TerminalPlugins` with `MinimalPlugins` or
   `WindowedPlugins` with `DefaultPlugins`. Try `cargo run --example demo --features windowed -- --windowed`, then omit `--windowed` to run the same binary in a terminal.
-- Both backends turn on Ratatui's `scrolling-regions` feature, so an application
-  or another crate may enable `ratatui/scrolling-regions` freely.
+
+Both backends turn on Ratatui's `scrolling-regions` feature, which extends its
+`Backend` trait across the build: a custom `Backend` in the same build, in the
+application or a third-party crate, must implement `scroll_region_up` and
+`scroll_region_down`. The `scrolling-regions` feature of this crate is removed;
+a dependency that still lists it must drop it.
 
 ## see also
 

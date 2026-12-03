@@ -477,6 +477,11 @@ mod scenario {
                     refused.push(old.show_cursor().is_err());
                     refused.push(old.set_cursor_position((1, 1)).is_err());
                     refused.push(old.backend_mut().set_cursor_position(Panics).is_err());
+                    let advanced = std::iter::once_with(|| panic!("advanced stale iterator"));
+                    refused.push(old.backend_mut().draw(advanced).is_err());
+                    refused.push(old.backend_mut().append_lines(1).is_err());
+                    refused.push(old.backend_mut().scroll_region_up(0..2, 1).is_err());
+                    refused.push(old.backend_mut().scroll_region_down(0..2, 1).is_err());
                     refused.push(write!(old.backend_mut(), "raw").is_err());
                     refused.push(Write::flush(old.backend_mut()).is_err());
                 };
@@ -492,7 +497,7 @@ mod scenario {
                 std::io::stdout().flush().expect("flushed");
                 eprint!("<NEW-END>");
                 drop(new);
-                assert_eq!(refused, [true; 22], "a stale write reported success");
+                assert_eq!(refused, [true; 30], "a stale write reported success");
             }
             #[cfg(target_os = "linux")]
             "lock_order" => {
