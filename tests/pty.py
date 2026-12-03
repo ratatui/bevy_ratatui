@@ -158,7 +158,7 @@ def session(scenario, out, before, after, kitty, mouse, sessions):
     focus = {"suspend": 1, "stale": 0, "stale_leak": 0, "stale_write": 0, "race": 0}.get(scenario, sessions)
     # `TerminalContextPlugin` enables paste on every session, including those the app inserts; these
     # scenarios make theirs by hand without it (`stale` opts in by hand).
-    paste = {"stale_leak": 0, "stale_write": 0, "race": 0}.get(scenario, sessions)
+    paste = {"stale_leak": 0, "stale_write": sessions - 1, "race": 0}.get(scenario, sessions)
     modes = {PUSH: (POP, sessions if kitty else 0), MOUSE_ON: (MOUSE_OFF, sessions if mouse else 0),
              FOCUS_ON: (FOCUS_OFF, focus), PASTE_ON: (PASTE_OFF, paste)}
     check(scenario, after, "termios not restored to exact baseline")
@@ -303,12 +303,16 @@ check(
     "stale drop wrote to the new session",
 )
 
-# Not a byte from a context whose session a caught panic ended mid-render, by any path.
-out, rc, *_ = scenario("stale_write")
-begin, end = out.find(b"<STALE-BEGIN>"), out.find(b"<STALE-END>")
-check("stale_write", rc == ABORTED or (rc == 0 and -1 < begin < end), f"a stale write succeeded: {out!r}")
-check("stale_write", rc == ABORTED or out[begin + len(b"<STALE-BEGIN>"):end] == b"",
-      f"stale context wrote: {out[begin:end + len(b'<STALE-END>')]!r}")
+# Not a byte from a context whose session a caught panic ended mid-render, by any path, with no
+# session active and then into a replacement session.
+out, rc, *_ = scenario("stale_write", sessions=2)
+check("stale_write", rc == ABORTED or out.rfind(ENTER) < out.find(b"<NEW-BEGIN>") < out.rfind(LEAVE),
+      "no replacement session around the stale writes")
+for first, last in ((b"<STALE-BEGIN>", b"<STALE-END>"), (b"<NEW-BEGIN>", b"<NEW-END>")):
+    begin, end = out.find(first), out.find(last)
+    check("stale_write", rc == ABORTED or (rc == 0 and -1 < begin < end), f"a stale write succeeded: {out!r}")
+    check("stale_write", rc == ABORTED or out[begin + len(first):end] == b"",
+          f"stale context wrote: {out[begin:end + len(last)]!r}")
 
 out, rc, *_ = scenario("stale_leak", sessions=8)
 check("stale_leak", rc in (0, ABORTED), f"stale drops leaked their buffers: {out!r}")

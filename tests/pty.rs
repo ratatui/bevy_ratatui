@@ -474,20 +474,31 @@ mod scenario {
                 let mut refused = vec![world.run_system_once(draw(true)).expect("ran")];
                 refused.push(world.run_system_once(draw(false)).expect("ran"));
                 let mut old = world.remove_resource::<CrosstermContext>().expect("stale");
-                refused.push(old.draw(|f| f.render_widget("direct", f.area())).is_err());
-                let area = old.current_buffer_mut().area;
-                "applied".render(area, old.current_buffer_mut());
-                refused.push(old.apply_buffer_with_cursor(Some(default())).is_err());
-                refused.push(old.clear().is_err());
-                refused.push(old.get_cursor_position().is_err());
-                refused.push(old.hide_cursor().is_err());
-                refused.push(old.show_cursor().is_err());
-                refused.push(old.set_cursor_position((1, 1)).is_err());
-                let raw = write!(old.backend_mut(), "raw").and_then(|()| old.backend_mut().flush());
-                refused.push(raw.is_err());
-                drop(old);
+                let stale = |old: &mut CrosstermContext, refused: &mut Vec<bool>| {
+                    refused.push(old.draw(|f| f.render_widget("direct", f.area())).is_err());
+                    let area = old.current_buffer_mut().area;
+                    "applied".render(area, old.current_buffer_mut());
+                    refused.push(old.apply_buffer_with_cursor(Some(default())).is_err());
+                    refused.push(old.clear().is_err());
+                    refused.push(old.get_cursor_position().is_err());
+                    refused.push(old.hide_cursor().is_err());
+                    refused.push(old.show_cursor().is_err());
+                    refused.push(old.set_cursor_position((1, 1)).is_err());
+                    let raw =
+                        write!(old.backend_mut(), "raw").and_then(|()| old.backend_mut().flush());
+                    refused.push(raw.is_err());
+                };
+                stale(&mut old, &mut refused);
                 eprint!("<STALE-END>");
-                assert_eq!(refused, [true; 10], "a stale write reported success");
+                // The same again, and its `Drop`, with a replacement session live and in paste mode.
+                let new = CrosstermContext::init().expect("a replacement session");
+                new.enable_bracketed_paste().expect("paste");
+                eprint!("<NEW-BEGIN>");
+                stale(&mut old, &mut refused);
+                drop(old);
+                eprint!("<NEW-END>");
+                drop(new);
+                assert_eq!(refused, [true; 18], "a stale write reported success");
             }
             "rollback" => {
                 // Stdout is a closed pipe: init fails writing `EnterAlternateScreen`; failing the
