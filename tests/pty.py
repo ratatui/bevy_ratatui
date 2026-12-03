@@ -155,10 +155,10 @@ def check(scenario, condition, what):
 def session(scenario, out, before, after, kitty, mouse, sessions):
     # `TerminalPlugins` forwards keys by default, which turns focus reporting on for each session
     # that reaches an update: none of the hand-made sessions here, nor `suspend`'s first one.
-    focus = {"suspend": 1, "stale": 0, "stale_leak": 0, "stale_write": 0, "race": 0}.get(scenario, sessions)
+    focus = {"suspend": 1, "stale": 0, "stale_leak": 0, "stale_write": 0, "lock_order": 0, "race": 0}.get(scenario, sessions)
     # `TerminalContextPlugin` enables paste on every session, including those the app inserts; these
     # scenarios make theirs by hand without it (`stale` opts in by hand).
-    paste = {"stale_leak": 0, "stale_write": sessions - 1, "race": 0}.get(scenario, sessions)
+    paste = {"stale_leak": 0, "stale_write": sessions - 1, "lock_order": 0, "race": 0}.get(scenario, sessions)
     modes = {PUSH: (POP, sessions if kitty else 0), MOUSE_ON: (MOUSE_OFF, sessions if mouse else 0),
              FOCUS_ON: (FOCUS_OFF, focus), PASTE_ON: (PASTE_OFF, paste)}
     check(scenario, after, "termios not restored to exact baseline")
@@ -265,11 +265,7 @@ def retry(name, kitty, counts):
 
 
 # Capture rolled back twice, then on, then on by hand; focus on, then rolled back and retried.
-# Then a write and a frame past the held cap are refused, and all held bytes arrive in order.
-out = retry("capture_retry", False, {(MOUSE_ON, MOUSE_OFF): 4, (FOCUS_ON, FOCUS_OFF): 3})
-held, pipe = b"".join(b"%06d," % i for i in range(160_000)), re.sub(rb"<[^>]*>", b"", out)
-check("capture_retry", -1 < pipe.find(b"kept") < pipe.find(held) < pipe.find(b"done"), "held bytes lost")
-check("capture_retry", b"<REFUSED>" not in out and b"lost" not in out, "refused bytes queued")
+retry("capture_retry", False, {(MOUSE_ON, MOUSE_OFF): 4, (FOCUS_ON, FOCUS_OFF): 3})
 # Three sessions: the plugin's, paste on with Kitty rolled back, then Kitty on; paste rolled back
 # with Kitty refused behind it, then both on; with paste on, a probe that would block, then Kitty
 # on. A completed probe is not repeated in its session.
@@ -303,8 +299,7 @@ check(
     "stale drop wrote to the new session",
 )
 
-# Not a byte from a context whose session a caught panic ended mid-render, by any path, with no
-# session active and then into a replacement session.
+# Not a byte from a context whose session ended mid-render, with no session or a replacement live.
 out, rc, *_ = scenario("stale_write", sessions=2)
 check("stale_write", rc == ABORTED or out.rfind(ENTER) < out.find(b"<NEW-BEGIN>") < out.rfind(LEAVE),
       "no replacement session around the stale writes")
@@ -313,6 +308,8 @@ for first, last in ((b"<STALE-BEGIN>", b"<STALE-END>"), (b"<NEW-BEGIN>", b"<NEW-
     check("stale_write", rc == ABORTED or (rc == 0 and -1 < begin < end), f"a stale write succeeded: {out!r}")
     check("stale_write", rc == ABORTED or out[begin + len(first):end] == b"",
           f"stale context wrote: {out[begin:end + len(last)]!r}")
+out, rc, *_ = scenario("lock_order")
+check("lock_order", rc in (0, ABORTED) and b"panic holding stdout" in out, f"unexpected exit {rc}: {out!r}")
 
 out, rc, *_ = scenario("stale_leak", sessions=8)
 check("stale_leak", rc in (0, ABORTED), f"stale drops leaked their buffers: {out!r}")

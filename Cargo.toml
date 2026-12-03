@@ -142,7 +142,8 @@ windowed = [
 ]
 # Ratatui's extended backend trait, whose scroll methods every backend in the
 # build must then implement: enabling `ratatui/scrolling-regions` directly would
-# leave the windowed backend without them.
+# leave this crate's backends (`SessionBackend`, the windowed one) without them,
+# so a build that enables it must enable `bevy_ratatui/scrolling-regions` too.
 scrolling-regions = [
   "ratatui/scrolling-regions",
   "bevy_terminal_ratatui?/scrolling-regions",

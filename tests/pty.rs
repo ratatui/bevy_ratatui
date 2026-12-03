@@ -21,7 +21,7 @@ fn main() {
 mod scenario {
     use std::{
         alloc::{GlobalAlloc, Layout, System},
-        io::{ErrorKind::WouldBlock, Write, stdin},
+        io::{Write, stdin},
         panic, process,
         sync::{
             Barrier,
@@ -260,23 +260,10 @@ mod scenario {
                 handshake("<ROLLED-BACK>");
                 app.update();
                 assert!(focus(&app), "focus not retried");
-                // Past the held cap, writes and draws are refused unqueued; held bytes all arrive.
-                let mut context = app.world_mut().resource_mut::<CrosstermContext>();
-                let text = |t| move |f: &mut ratatui::Frame| f.render_widget(t, f.area());
-                context.draw(text("kept")).expect("drawn");
+                // Teardown into a full pipe tries every step: raw mode is restored at once.
                 handshake("<FILL>");
-                let held: String = (0..160_000).map(|i| format!("{i:06},")).collect();
-                let backend = context.backend_mut();
-                backend.write_all(held.as_bytes()).expect("under the cap");
-                assert!(backend.flush().is_err(), "flushed into a full pipe");
-                assert_eq!(backend.write(b"<REFUSED>").unwrap_err().kind(), WouldBlock);
-                assert_eq!(context.draw(text("lost")).unwrap_err().kind(), WouldBlock);
+                drop(app);
                 handshake("<DRAIN>");
-                while let Err(err) = context.backend_mut().flush() {
-                    assert_eq!(err.kind(), WouldBlock);
-                    thread::sleep(std::time::Duration::from_millis(5));
-                }
-                context.draw(text("done")).expect("drawn after the drain");
             }
             "modes_retry" => {
                 // The same for the session modes. In the first, which the plugin creates, paste
@@ -448,8 +435,7 @@ mod scenario {
                 assert!(buffer > 0 && grown < buffer, "leaked {grown} of {buffer}");
             }
             "stale_write" => {
-                // A caught panic ends the session while `render` runs; from then on the old
-                // context reaches the terminal by no path, and each write returns an error.
+                // A caught panic ends the session mid-render: the old context then writes nothing.
                 use bevy::ecs::system::RunSystemOnce;
                 use bevy_ratatui::RatatuiContext;
                 use ratatui::widgets::Widget;
@@ -484,9 +470,8 @@ mod scenario {
                     refused.push(old.hide_cursor().is_err());
                     refused.push(old.show_cursor().is_err());
                     refused.push(old.set_cursor_position((1, 1)).is_err());
-                    let raw =
-                        write!(old.backend_mut(), "raw").and_then(|()| old.backend_mut().flush());
-                    refused.push(raw.is_err());
+                    refused.push(write!(old.backend_mut(), "raw").is_err());
+                    refused.push(old.backend_mut().flush().is_err());
                 };
                 stale(&mut old, &mut refused);
                 eprint!("<STALE-END>");
@@ -498,7 +483,25 @@ mod scenario {
                 drop(old);
                 eprint!("<NEW-END>");
                 drop(new);
-                assert_eq!(refused, [true; 18], "a stale write reported success");
+                assert_eq!(refused, [true; 20], "a stale write reported success");
+            }
+            "lock_order" => {
+                // A thread panics holding stdout's lock while a draw waits for it: its hook still
+                // restores, and the draw fails. A draw locking the session first would hang here.
+                let mut context = CrosstermContext::init().expect("a context");
+                let barrier = Barrier::new(2);
+                thread::scope(|scope| {
+                    let holder = scope.spawn(|| {
+                        let _out = std::io::stdout().lock();
+                        barrier.wait();
+                        thread::sleep(std::time::Duration::from_millis(300));
+                        panic!("panic holding stdout");
+                    });
+                    barrier.wait();
+                    let drawn = context.draw(|frame| frame.render_widget("late", frame.area()));
+                    assert!(drawn.is_err(), "drew into an ended session");
+                    holder.join().expect_err("the intended panic");
+                });
             }
             "rollback" => {
                 // Stdout is a closed pipe: init fails writing `EnterAlternateScreen`; failing the

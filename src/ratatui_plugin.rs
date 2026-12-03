@@ -19,8 +19,8 @@ impl RatatuiContext<'_> {
     /// backend's own error type, draw through the concrete context.
     ///
     /// With the terminal backend, the session must be active when `draw` starts. If a panic hook
-    /// ends it while `render` runs (another thread panics and the app catches it), the frame is
-    /// discarded and `draw` returns an error.
+    /// ends it while `render` runs (another thread panics and the app catches it), nothing of the
+    /// frame is written and `draw` returns an error.
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> Result<CompletedFrame<'_>> {
         #[cfg(all(feature = "crossterm", feature = "windowed"))]
         if self.terminal.is_some() && self.windowed.is_some() {
