@@ -13,8 +13,7 @@ use ratatui::crossterm::event::{KeyCode as TermKey, KeyEvent, KeyEventKind, KeyM
 
 use super::{Detected, ReleaseKey, Staged, TerminalInput, build_shared, finish_shared, mapping};
 use crate::{
-    CrosstermContext,
-    crossterm_context::context::Mode,
+    CrosstermContext, TerminalMode,
     event::{InputSet, KeyMessage},
 };
 
@@ -29,7 +28,7 @@ pub struct TerminalKeysPlugin;
 
 impl Plugin for TerminalKeysPlugin {
     fn build(&self, app: &mut App) {
-        build_shared(app, &[Mode::Focus]);
+        build_shared(app, &[TerminalMode::Focus]);
         app.add_message::<KeyMessage>()
             .init_resource::<ReleaseKey>()
             .init_resource::<Detected>()
@@ -157,15 +156,12 @@ impl Held {
         // with a real release. A synthetic modifier is only dropped while the real one owning its
         // key is pressed, so it re-presses nothing: a call that releases one releases only those
         // (`sync_modifiers`) or every hold (`release_all`).
-        let end = if synthetic { start } else { out.len() };
-        for d in &self.0 {
+        let end = out.len();
+        for d in self.0.iter().filter(|_| !synthetic) {
             let shared = |up: &KeyboardInput| {
                 up.key_code == d.press.key_code || up.logical_key == d.press.logical_key
             };
-            if out
-                .get(start..end)
-                .is_some_and(|ups| ups.iter().any(shared))
-            {
+            if out.get(start..end).into_iter().flatten().any(shared) {
                 out.push(KeyboardInput {
                     text: None,
                     repeat: true,
@@ -326,14 +322,9 @@ fn forward_keys(
     let frame = Stamp(keyboard.frame, time.elapsed());
     let held = &mut keyboard.held;
     let mut edges = Vec::new();
-    let begin = input.begin(&mut keyboard.staged);
+    let mut begin = input.begin(&mut keyboard.staged);
     // The Windows console reports releases without Kitty; no session reports none.
-    let kitty = || {
-        input
-            .context
-            .as_deref()
-            .is_some_and(CrosstermContext::kitty_enabled)
-    };
+    let kitty = || begin.context.is_some_and(CrosstermContext::kitty_enabled);
     let releases = || keyboard.staged.session.is_some() && (cfg!(windows) || kitty());
 
     // A new session, or none, releases every hold.
@@ -348,11 +339,10 @@ fn forward_keys(
         detected.key_release = true;
     }
 
-    let mut events = begin.events.into_iter();
     // Stays empty while flushing, so nothing is staged or deferred then.
     let mut out: Vec<KeyboardInput> = Vec::new();
     let mut staged = Held::default();
-    while let Some(event) = events.next() {
+    while let Some(event) = begin.events.next() {
         let observed = Detected {
             key_release: detected.key_release || event.kind != KeyEventKind::Press,
         };
@@ -366,7 +356,7 @@ fn forward_keys(
         if stage && edges.iter().any(|edge| staged.hides(edge, &out, frame.0)) {
             std::mem::swap(&mut staged, held);
             keyboard.staged.pending.push(event);
-            keyboard.staged.pending.extend(events);
+            keyboard.staged.pending.extend(&mut begin.events);
             break;
         }
         detected.set_if_neq(observed);

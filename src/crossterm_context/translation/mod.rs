@@ -13,7 +13,8 @@
 //! A tap received in one poll normally spans two updates, so state-based readers see the key down;
 //! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
 //! every held key and button. Both plugins turn on focus reporting for each session, including a
-//! context the app inserted, before it is polled, and retry a failed write each update. When the
+//! context the app inserted, before it is polled, and retry a failed write each update (see
+//! [`TerminalModeFailed`](crate::event::TerminalModeFailed)). When the
 //! session ends or another replaces it, the key plugin releases every held key, drops staged keys
 //! and sets [`Detected`] from whether the new session reports key releases: the Windows console
 //! always does, other terminals when Kitty is on at the session's first update (so Kitty enabled
@@ -63,11 +64,8 @@ pub(crate) mod keyboard_translation;
 mod mapping;
 pub(crate) mod mouse_translation;
 
-use super::{
-    context::{Mode, SessionId},
-    want,
-};
-use crate::{CrosstermContext, event::FocusMessage};
+use super::{context::SessionId, want};
+use crate::{CrosstermContext, TerminalMode, event::FocusMessage};
 use bevy::{ecs::system::SystemParam, input::InputPlugin, prelude::*};
 use std::time::Duration;
 
@@ -79,7 +77,7 @@ const MAX_PENDING: usize = 32;
 const WINDOW: Entity = Entity::PLACEHOLDER;
 
 /// What both plugins need, with the session `modes` each wants; adding it twice is harmless.
-fn build_shared(app: &mut App, modes: &[Mode]) {
+fn build_shared(app: &mut App, modes: &[TerminalMode]) {
     want(app, modes);
     app.add_message::<FocusMessage>();
 }
@@ -114,27 +112,29 @@ struct TerminalInput<'w, 's, M: Message> {
     focus: MessageReader<'w, 's, FocusMessage>,
 }
 
-/// The start of a forwarder's update: whether the session changed (dropping staged input), focus
-/// was lost (a live terminal sends at most one focus change per poll), and to forward every event
-/// at once, on focus loss or for a burst of more than [`MAX_PENDING`]; and the staged input, then
-/// this update's, in wire order.
-struct Begin<T> {
+/// The start of a forwarder's update: the context, whether the session changed (dropping staged
+/// input), focus was lost (a live terminal sends at most one focus change per poll), and to forward
+/// every event at once, on focus loss or for a burst of more than [`MAX_PENDING`]; and the staged
+/// input, then this update's, in wire order.
+struct Begin<'a, I> {
+    context: Option<&'a CrosstermContext>,
     changed: bool,
     lost: bool,
     flush: bool,
-    events: Vec<T>,
+    events: I,
 }
 
-impl<M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'_, '_, M> {
+impl<'w, 's, M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'w, 's, M> {
     /// Follows the active session (an inactive context, ended by a caught panic, has none), and
     /// takes the input. With no session, input already read is dropped: a suspended app is not
     /// polled, so only input it writes itself arrives.
-    fn begin(&mut self, staged: &mut Staged<T>) -> Begin<T> {
+    fn begin<'a>(
+        &'a mut self,
+        staged: &mut Staged<T>,
+    ) -> Begin<'a, impl Iterator<Item = T> + use<'a, 'w, 's, M, T>> {
         let lost = self.focus.read().last() == Some(&FocusMessage::Lost);
-        let session = self
-            .context
-            .as_deref()
-            .and_then(CrosstermContext::active_id);
+        let context = self.context.as_deref();
+        let session = context.and_then(CrosstermContext::active_id);
         let changed = session != staged.session;
         if changed {
             staged.session = session;
@@ -143,14 +143,14 @@ impl<M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'_, '_, M>
                 self.input.clear();
             }
         }
-        let mut events = std::mem::take(&mut staged.pending);
-        let flush = lost || events.len().saturating_add(self.input.len()) > MAX_PENDING;
-        events.extend(self.input.read().map(|message| **message));
+        let pending = std::mem::take(&mut staged.pending);
+        let flush = lost || pending.len().saturating_add(self.input.len()) > MAX_PENDING;
         Begin {
+            context,
             changed,
             lost,
             flush,
-            events,
+            events: pending.into_iter().chain(self.input.read().map(|m| **m)),
         }
     }
 }

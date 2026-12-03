@@ -13,22 +13,22 @@ use ratatui::{
 
 use super::{Staged, TerminalInput, WINDOW, build_shared, finish_shared};
 use crate::{
-    MouseCell,
-    crossterm_context::context::Mode,
+    MouseCell, TerminalMode,
     event::{InputSet, MouseMessage},
 };
 
 /// Terminal mouse input as Bevy input, with or without
 /// [`TerminalKeysPlugin`](crate::TerminalKeysPlugin). It inserts [`MouseCell`] as it builds,
 /// captures the mouse for every session from its first update (including one the app inserts, as
-/// on resuming from a suspend), and forwards [`MouseMessage`]s in `PreUpdate`, as the
-/// [`translation`](crate::translation#mouse) docs describe. Without it, a terminal app gets no Bevy
-/// mouse input or [`MouseCell`].
+/// on resuming from a suspend; a failed write is retried, and reported as a
+/// [`TerminalModeFailed`](crate::event::TerminalModeFailed)), and forwards [`MouseMessage`]s in
+/// `PreUpdate`, as the [`translation`](crate::translation#mouse) docs describe. Without it, a
+/// terminal app gets no Bevy mouse input or [`MouseCell`].
 pub struct TerminalMousePlugin;
 
 impl Plugin for TerminalMousePlugin {
     fn build(&self, app: &mut App) {
-        build_shared(app, &[Mode::Mouse, Mode::Focus]);
+        build_shared(app, &[TerminalMode::Mouse, TerminalMode::Focus]);
         app.add_message::<MouseMessage>()
             .init_resource::<MouseCell>()
             .add_systems(PreUpdate, forward_mouse.in_set(InputSet::EmitBevy));
@@ -133,22 +133,20 @@ fn forward_mouse(
     mut cell: ResMut<MouseCell>,
 ) {
     let mouse = &mut *mouse;
-    let begin = input.begin(&mut mouse.staged);
-    let mut write = None;
+    let mut begin = input.begin(&mut mouse.staged);
+    let mut write = begin.changed.then_some(MouseCell(None));
     if begin.changed {
         mouse.release_all(&mut buttons);
-        write = Some(MouseCell(None));
     }
-    let mut events = begin.events.into_iter();
     let mut pressed_now = ButtonMask(0);
     let mut down_at = None;
-    while let Some(event) = events.next() {
+    while let Some(event) = begin.events.next() {
         let at = Position::new(event.column, event.row);
         let released = mouse.releases(event.kind);
         let moved_off = down_at.is_some_and(|down| down != at);
         if !begin.flush && (released.and(pressed_now) != ButtonMask(0) || moved_off) {
             mouse.staged.pending.push(event);
-            mouse.staged.pending.extend(events);
+            mouse.staged.pending.extend(&mut begin.events);
             break;
         }
         released.write(&mut buttons, ButtonState::Released);

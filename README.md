@@ -49,7 +49,10 @@ A window gets Bevy's input from Bevy, and `MouseCell` from `WindowedPlugin`. In
 a terminal, `TerminalPlugins` forwards keys by default; add `TerminalMousePlugin`
 for the mouse, which turns on mouse capture for every session and inserts
 `MouseCell`. Plugin order does not matter (a loop that calls `App::update` by
-hand calls `app.finish()` first).
+hand calls `app.finish()` first). A session mode (bracketed paste, Kitty, mouse
+capture or focus reporting) that fails to turn on is retried every update, and
+its first failure in a session is a `bevy_ratatui::event::TerminalModeFailed`
+message.
 
 ```rust,ignore
 use bevy_ratatui::{MouseCell, RatatuiContext, TerminalMousePlugin, TerminalPlugins};

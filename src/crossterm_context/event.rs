@@ -1,11 +1,11 @@
 //! Terminal events, read from crossterm and sent as Bevy messages.
-use std::time::Duration;
+use std::{io, time::Duration};
 
 use bevy::{app::AppExit, input::InputSystems, prelude::*};
 use ratatui::crossterm::event::{self, Event::Key, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::Size;
 
-use crate::CrosstermContext;
+use crate::{CrosstermContext, TerminalMode};
 
 /// Reads terminal events in `PreUpdate`, only while a [`CrosstermContext`] owns the terminal, and
 /// sends each as a [`CrosstermMessage`] and as the message for its kind.
@@ -103,6 +103,14 @@ pub struct ResizeMessage(pub Size);
 /// Text was pasted into the terminal.
 #[derive(Message, Deref, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct PasteMessage(pub String);
+
+/// Turning on a session's [`TerminalMode`] failed (into a full pipe, say); it is retried each
+/// update. Written once per mode per session, in `PreStartup` or [`InputSet::Pre`].
+#[derive(Message, Debug)]
+pub struct TerminalModeFailed {
+    pub mode: TerminalMode,
+    pub error: io::Error,
+}
 
 /// Reads pending crossterm events and sends them as Bevy messages. A batch ends after a focus
 /// change, so input on either side of it is handled on separate frames.

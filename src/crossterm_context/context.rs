@@ -7,6 +7,8 @@ use std::{
     },
 };
 
+use crate::event::TerminalModeFailed;
+use TerminalMode::{Focus, Kitty, Mouse, Paste};
 use bevy::prelude::*;
 use ratatui::{
     Terminal, TerminalOptions, Viewport,
@@ -36,16 +38,17 @@ fn active() -> MutexGuard<'static, Option<Session>> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct SessionId(u64);
 
-/// A terminal mode a session turns on, and off at teardown. Applied in this order.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Mode {
+/// A terminal mode that the plugins turn on for each session, in this order, as their docs say, and
+/// that the session turns off at teardown.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TerminalMode {
     Paste,
     Kitty,
     Mouse,
     Focus,
 }
 
-impl Mode {
+impl TerminalMode {
     const ALL: [Self; 4] = [Self::Paste, Self::Kitty, Self::Mouse, Self::Focus];
 
     fn write(self, out: &mut Stdout, on: bool) -> io::Result<()> {
@@ -78,19 +81,21 @@ struct Session {
     id: SessionId,
     raw: bool,
     /// The modes on, but Kitty, which `kitty` tracks.
-    modes: Vec<Mode>,
+    modes: Vec<TerminalMode>,
     kitty: KittyState,
+    /// The modes whose failure to turn on was reported.
+    reported: std::collections::HashSet<TerminalMode>,
 }
 
 impl Session {
-    fn is_on(&self, mode: Mode) -> bool {
+    fn is_on(&self, mode: TerminalMode) -> bool {
         match mode {
-            Mode::Kitty => self.kitty == KittyState::Enabled,
-            Mode::Paste | Mode::Mouse | Mode::Focus => self.modes.contains(&mode),
+            Kitty => self.kitty == KittyState::Enabled,
+            Paste | Mouse | Focus => self.modes.contains(&mode),
         }
     }
 
-    fn turn_on(&mut self, mode: Mode) -> io::Result<()> {
+    fn turn_on(&mut self, mode: TerminalMode) -> io::Result<()> {
         if self.is_on(mode) {
             return Ok(());
         }
@@ -104,8 +109,8 @@ impl Session {
             return Err(err);
         }
         match mode {
-            Mode::Kitty => self.kitty = KittyState::Enabled,
-            Mode::Paste | Mode::Mouse | Mode::Focus => self.modes.push(mode),
+            Kitty => self.kitty = KittyState::Enabled,
+            Paste | Mouse | Focus => self.modes.push(mode),
         }
         Ok(())
     }
@@ -144,7 +149,7 @@ impl Session {
         };
 
         // Every mode off before the leave: Kitty's flags belong to the alternate screen.
-        for mode in Mode::ALL.into_iter().filter(|&mode| session.is_on(mode)) {
+        for mode in TerminalMode::ALL.into_iter().filter(|&m| session.is_on(m)) {
             record(mode.write(&mut out, false));
         }
         record(out.execute(LeaveAlternateScreen).map(drop));
@@ -207,16 +212,15 @@ impl CrosstermContext {
             raw,
             modes: Vec::new(),
             kitty: KittyState::Unprobed,
+            reported: default(),
         });
         Ok(Self { terminal, id })
     }
 
     /// This context's session id while it owns the active session; a caught panic can end it early.
     pub(crate) fn active_id(&self) -> Option<SessionId> {
-        active()
-            .as_ref()
-            .is_some_and(|s| s.id == self.id)
-            .then_some(self.id)
+        // The only error is that this session is not active.
+        self.session(|_| Ok(self.id)).ok()
     }
 
     fn session<R>(&self, f: impl FnOnce(&mut Session) -> io::Result<R>) -> io::Result<R> {
@@ -227,26 +231,30 @@ impl CrosstermContext {
             .and_then(f)
     }
 
-    /// Turns on each of `modes` not yet on, in [`Mode`] order, and returns the first error but
-    /// Kitty's: Kitty is optional, a failed probe counts as no Kitty, and a failed push is retried
-    /// by the next call. Every mode is tried: each fails at once while earlier bytes are stuck.
-    pub(crate) fn apply(&self, modes: &[Mode]) -> io::Result<()> {
-        let mut result = Ok(());
-        for mode in Mode::ALL.into_iter().filter(|mode| modes.contains(mode)) {
-            match mode {
+    /// Turns on each of `modes` not yet on, in order, and returns each mode's first failure in the
+    /// session. Every mode is tried: each fails at once while earlier bytes are stuck.
+    pub(crate) fn apply(&self, modes: &[TerminalMode]) -> Vec<TerminalModeFailed> {
+        let mut failed = Vec::new();
+        for mode in TerminalMode::ALL.into_iter().filter(|m| modes.contains(m)) {
+            let result = match mode {
                 // Crossterm cannot read pastes on Windows.
-                Mode::Paste if cfg!(windows) => {}
-                // Optional, as above: not reported.
-                Mode::Kitty => drop(self.enable_kitty_protocol()),
-                Mode::Paste | Mode::Mouse | Mode::Focus => {
-                    result = result.and(self.session(|s| s.turn_on(mode)));
-                }
+                Paste if cfg!(windows) => Ok(()),
+                Kitty => self.enable_kitty_protocol().map(drop),
+                Paste | Mouse | Focus => self.session(|s| s.turn_on(mode)),
+            };
+            // Kitty is optional: only a failed push, once the probe found it, is reported.
+            let report = |s: &mut Session| {
+                let reportable = mode != Kitty || s.kitty == KittyState::Supported;
+                Ok(result.is_err() && reportable && s.reported.insert(mode))
+            };
+            if let (Ok(true), Err(error)) = (self.session(report), result) {
+                failed.push(TerminalModeFailed { mode, error });
             }
         }
-        result
+        failed
     }
 
-    fn enabled(&self, mode: Mode) -> bool {
+    fn enabled(&self, mode: TerminalMode) -> bool {
         self.session(|s| Ok(s.is_on(mode))).is_ok_and(|on| on)
     }
 
@@ -276,13 +284,13 @@ impl CrosstermContext {
         }
         self.session(|s| match s.kitty {
             KittyState::Unprobed | KittyState::Unsupported => Ok(false),
-            KittyState::Supported | KittyState::Enabled => s.turn_on(Mode::Kitty).map(|()| true),
+            KittyState::Supported | KittyState::Enabled => s.turn_on(Kitty).map(|()| true),
         })
     }
 
     /// Whether this session has the Kitty keyboard protocol enabled.
     pub fn kitty_enabled(&self) -> bool {
-        self.enabled(Mode::Kitty)
+        self.enabled(Kitty)
     }
 
     /// Enable bracketed paste for this session, so a paste arrives as one
@@ -292,27 +300,27 @@ impl CrosstermContext {
         if cfg!(windows) {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        self.session(|s| s.turn_on(Mode::Paste))
+        self.session(|s| s.turn_on(Paste))
     }
 
     /// Enable focus reporting for this session.
     pub fn enable_focus_reporting(&self) -> io::Result<()> {
-        self.session(|s| s.turn_on(Mode::Focus))
+        self.session(|s| s.turn_on(Focus))
     }
 
     /// Whether this session reports focus changes.
     pub fn focus_reporting_enabled(&self) -> bool {
-        self.enabled(Mode::Focus)
+        self.enabled(Focus)
     }
 
     /// Enable mouse capture for this session.
     pub fn enable_mouse_capture(&self) -> io::Result<()> {
-        self.session(|s| s.turn_on(Mode::Mouse))
+        self.session(|s| s.turn_on(Mouse))
     }
 
     /// Whether this session captures mouse input.
     pub fn mouse_enabled(&self) -> bool {
-        self.enabled(Mode::Mouse)
+        self.enabled(Mouse)
     }
 }
 
