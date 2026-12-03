@@ -7,18 +7,57 @@ use bevy::{
         keyboard::{Key, KeyboardInput},
     },
     prelude::*,
+    time::TimePlugin,
 };
 use ratatui::crossterm::event::{KeyCode as TermKey, KeyEvent, KeyEventKind, KeyModifiers as Mods};
 
-use super::{Detected, ReleaseKey, TerminalWindow, mapping};
-use crate::event::{FocusMessage, KeyMessage};
+use super::{Detected, ReleaseKey, Staged, build_shared, finish_shared, focus_lost, mapping};
+use crate::{
+    context::CrosstermContext,
+    event::{FocusMessage, InputSet, KeyMessage},
+};
 
-// Beyond this many queued events, publish the whole burst in wire order. This
-// bounds latency and storage at the cost of per-tap visibility for large pastes.
-const MAX_PENDING: usize = 32;
+/// Terminal keys as Bevy keyboard input, forwarded in `PreUpdate` as the
+/// [`translation`](crate::translation) docs describe; on in
+/// [`TerminalPlugins`](crate::TerminalPlugins).
+///
+/// On terminals without key releases (no Kitty protocol, for example xterm), a held key turns off
+/// and on at each repeat gap under the default [`ReleaseKey::Immediate`]. For steady holds, insert
+/// a [`ReleaseKey::Duration`] longer than the repeat delay, or use the Kitty protocol.
+pub struct TerminalKeysPlugin;
 
+impl Plugin for TerminalKeysPlugin {
+    fn build(&self, app: &mut App) {
+        build_shared(app);
+        app.add_message::<KeyMessage>()
+            .init_resource::<ReleaseKey>()
+            .init_resource::<Detected>()
+            .add_systems(PreUpdate, forward_keys.in_set(InputSet::EmitBevy));
+    }
+
+    fn finish(&self, app: &mut App) {
+        finish_shared(app);
+        if !app.is_plugin_added::<TimePlugin>() {
+            app.add_plugins(TimePlugin);
+        }
+    }
+}
+
+/// An update: its count and real time.
 #[derive(Clone, Copy)]
 struct Stamp(u64, Duration);
+
+impl Stamp {
+    fn down(self, code: TermKey, press: KeyboardInput, role: Role) -> Down {
+        Down {
+            code,
+            press,
+            role,
+            since: self.0,
+            seen: self,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Release {
@@ -50,24 +89,6 @@ struct Down {
     role: Role,
     since: u64,
     seen: Stamp,
-}
-
-#[derive(Clone, Copy)]
-struct Frame {
-    stamp: Stamp,
-    window: Entity,
-}
-
-impl Frame {
-    fn down(self, code: TermKey, press: KeyboardInput, role: Role) -> Down {
-        Down {
-            code,
-            press,
-            role,
-            since: self.stamp.0,
-            seen: self.stamp,
-        }
-    }
 }
 
 impl ReleaseKey {
@@ -149,6 +170,12 @@ impl Held {
         self.strip_modifiers(stripped);
     }
 
+    /// Releases every hold, keys before modifiers.
+    fn release_all(&mut self, out: &mut Vec<KeyboardInput>) {
+        self.release(|d| matches!(d.role, Role::Key(..)), out);
+        self.release(|_| true, out);
+    }
+
     fn strip_modifiers(&mut self, stripped: Mods) {
         for d in &mut self.0 {
             if let Role::Key(flags, _) = &mut d.role {
@@ -178,7 +205,7 @@ impl Held {
         }
     }
 
-    fn sync_modifiers(&mut self, frame: Frame, preserve_new: bool, out: &mut Vec<KeyboardInput>) {
+    fn sync_modifiers(&mut self, frame: Stamp, preserve_new: bool, out: &mut Vec<KeyboardInput>) {
         let (mut flags, mut native, mut synthetic) = (Mods::empty(), Mods::empty(), Mods::empty());
         for d in &self.0 {
             match d.role {
@@ -191,7 +218,7 @@ impl Held {
         self.release(
             |d| {
                 matches!(d.role, Role::Synthetic(bit) if !wanted.contains(bit))
-                    && !(preserve_new && d.since == frame.stamp.0)
+                    && !(preserve_new && d.since == frame.0)
             },
             out,
         );
@@ -199,8 +226,7 @@ impl Held {
         for m in mapping::LEFT_MODIFIERS {
             let bit = mapping::modifier(m).2;
             if missing.contains(bit) {
-                let (press, _) =
-                    mapping::map(KeyEvent::new(TermKey::Modifier(m), bit), frame.window);
+                let (press, _) = mapping::map(KeyEvent::new(TermKey::Modifier(m), bit));
                 let synthetic =
                     frame.down(TermKey::Modifier(m), press.clone(), Role::Synthetic(bit));
                 self.0.push(synthetic);
@@ -213,10 +239,10 @@ impl Held {
         &mut self,
         event: KeyEvent,
         emulate_release: bool,
-        frame: Frame,
+        frame: Stamp,
         out: &mut Vec<KeyboardInput>,
     ) {
-        let (mut press, flags) = mapping::map(event, frame.window);
+        let (mut press, flags) = mapping::map(event);
         if event.kind == KeyEventKind::Release {
             self.release(
                 |d| !matches!(d.role, Role::Synthetic(_)) && same_hold(d, event.code, &press),
@@ -240,14 +266,14 @@ impl Held {
         // Any key carrying modifier flags keeps the real modifiers it uses alive.
         for d in &mut self.0 {
             if matches!(d.role, Role::Native(bit, _) if flags.intersects(bit)) {
-                d.seen = frame.stamp;
+                d.seen = frame;
             }
         }
         if let Some(d) = self.0.iter_mut().find(|d| same_hold(d, event.code, &press)) {
             // A real left modifier can take ownership of its synthetic press.
             let promoted = matches!(d.role, Role::Synthetic(_));
             d.role = role;
-            d.seen = frame.stamp;
+            d.seen = frame;
             if promoted {
                 return;
             }
@@ -273,42 +299,57 @@ impl Held {
 }
 
 #[derive(Default)]
-pub(super) struct Keyboard {
+struct Keyboard {
     held: Held,
-    pending: Vec<KeyEvent>,
     frame: u64,
+    /// The session, and keys staged for the next update.
+    staged: Staged<KeyEvent>,
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn forward_keys(
+fn forward_keys(
     mut keyboard: Local<Keyboard>,
+    context: Option<Res<CrosstermContext>>,
     mut keys: MessageReader<KeyMessage>,
     mut focus: MessageReader<FocusMessage>,
     mut output: MessageWriter<KeyboardInput>,
-    mut focus_lost: MessageWriter<KeyboardFocusLost>,
-    window: Res<TerminalWindow>,
+    mut focus_lost_out: MessageWriter<KeyboardFocusLost>,
     time: Res<Time<Real>>,
     timer: Res<ReleaseKey>,
     mut detected: ResMut<Detected>,
 ) {
-    let mut lost = false;
-    for msg in focus.read() {
-        lost |= *msg == FocusMessage::Lost;
-    }
+    let lost = focus_lost(&mut focus);
 
     let keyboard = &mut *keyboard;
     keyboard.frame = keyboard.frame.wrapping_add(1);
-    let stamp = Stamp(keyboard.frame, time.elapsed());
-    let frame = Frame {
-        stamp,
-        window: window.0,
-    };
+    let frame = Stamp(keyboard.frame, time.elapsed());
     let held = &mut keyboard.held;
-
-    let pending = std::mem::take(&mut keyboard.pending);
-    let flush = lost || pending.len().saturating_add(keys.len()) > MAX_PENDING;
-    let mut events = pending.into_iter().chain(keys.read().map(|m| m.0));
     let mut edges = Vec::new();
+
+    // A new session, or none, releases every hold.
+    if keyboard.staged.follow(context.as_deref(), &mut keys) {
+        held.release_all(&mut edges);
+        output.write_batch(edges.drain(..));
+        detected.set_if_neq(Detected {
+            // The Windows console reports releases without Kitty; no session reports none.
+            key_release: keyboard.staged.session.is_some()
+                && (cfg!(windows)
+                    || context
+                        .as_deref()
+                        .is_some_and(CrosstermContext::kitty_enabled)),
+        });
+    } else if keyboard.staged.session.is_some()
+        && !detected.key_release
+        && context
+            .as_deref()
+            .is_some_and(CrosstermContext::kitty_enabled)
+    {
+        // Kitty turned on later in the same session, by a retried enable.
+        detected.key_release = true;
+    }
+
+    let (pending, flush) = keyboard.staged.take(keys.len(), lost);
+    let mut events = pending.into_iter().chain(keys.read().map(|m| m.0));
     // Stays empty while flushing, so nothing is staged or deferred then.
     let mut out: Vec<KeyboardInput> = Vec::new();
     let mut staged = Held::default();
@@ -323,10 +364,10 @@ pub(super) fn forward_keys(
             staged.0.clone_from(&held.0);
         }
         held.apply(event, !observed.key_release, frame, &mut edges);
-        if stage && edges.iter().any(|edge| staged.hides(edge, &out, stamp.0)) {
+        if stage && edges.iter().any(|edge| staged.hides(edge, &out, frame.0)) {
             std::mem::swap(&mut staged, held);
-            keyboard.pending.push(event);
-            keyboard.pending.extend(events);
+            keyboard.staged.pending.push(event);
+            keyboard.staged.pending.extend(events);
             break;
         }
         detected.set_if_neq(observed);
@@ -338,11 +379,11 @@ pub(super) fn forward_keys(
     }
 
     let queued = |d: &Down| {
-        keyboard.pending.iter().any(|&e| {
+        keyboard.staged.pending.iter().any(|&e| {
             if e.kind == KeyEventKind::Release {
                 return false;
             }
-            let (mapped, flags) = mapping::map(e, frame.window);
+            let (mapped, flags) = mapping::map(e);
             same_hold(d, e.code, &mapped)
                 || matches!(d.role, Role::Native(bit, _) if flags.intersects(bit))
         })
@@ -352,19 +393,18 @@ pub(super) fn forward_keys(
             matches!(
                 d.role,
                 Role::Key(_, Release::Timer) | Role::Native(_, Release::Timer)
-            ) && d.seen.0 != stamp.0
-                && timer.expired(d.seen, stamp)
+            ) && d.seen.0 != frame.0
+                && timer.expired(d.seen, frame)
                 && !queued(d)
         },
         &mut out,
     );
     held.sync_modifiers(frame, true, &mut out);
     if lost {
-        held.release(|d| matches!(d.role, Role::Key(..)), &mut out);
-        held.release(|_| true, &mut out);
+        held.release_all(&mut out);
     }
     output.write_batch(out);
     if lost {
-        focus_lost.write(KeyboardFocusLost);
+        focus_lost_out.write(KeyboardFocusLost);
     }
 }

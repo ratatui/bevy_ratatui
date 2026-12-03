@@ -1,7 +1,5 @@
 use bevy::{app::AppExit, prelude::*};
-use bevy_ratatui::event::KeyMessage;
 use bevy_ratatui::{CrosstermContext, TerminalPlugins};
-use ratatui::crossterm::event::KeyCode;
 use ratatui::text::Text;
 
 fn main() -> Result<()> {
@@ -29,10 +27,8 @@ fn draw_system(mut context: ResMut<CrosstermContext>) -> Result {
     Ok(())
 }
 
-fn input_system(mut messages: MessageReader<KeyMessage>, mut exit: MessageWriter<AppExit>) {
-    for message in messages.read() {
-        if let KeyCode::Char('q') = message.code {
-            exit.write_default();
-        }
+fn input_system(keys: Res<ButtonInput<KeyCode>>, mut exit: MessageWriter<AppExit>) {
+    if keys.just_pressed(KeyCode::KeyQ) {
+        exit.write_default();
     }
 }

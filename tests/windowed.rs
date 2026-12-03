@@ -13,7 +13,7 @@ use bevy::{
     ui::{UiPlugin, UiSystems},
     window::{PrimaryWindow, WindowRef},
 };
-use bevy_ratatui::{ContextSystems, WindowedContext, WindowedPlugins, windowed::*};
+use bevy_ratatui::{ContextSystems, MouseCell, WindowedContext, WindowedPlugins, windowed::*};
 
 fn app() -> App {
     let mut app = App::new();
@@ -124,19 +124,19 @@ fn image(app: &mut App) -> Handle<Image> {
 #[test]
 fn groups_only_install_their_own_backend() {
     use bevy_ratatui::{
-        TerminalContextPlugin, TerminalPlugins, WindowedContextPlugin, WindowedPlugins,
-        event::EventPlugin, translation::TranslationPlugin,
+        TerminalContextPlugin, TerminalKeysPlugin, TerminalPlugins, WindowedContextPlugin,
+        WindowedPlugins, event::EventPlugin,
     };
     // Neither group names the other backend's plugins, not even disabled.
     let group = WindowedPlugins.build();
-    assert!(!group.contains::<EventPlugin>() && !group.contains::<TranslationPlugin>());
+    assert!(!group.contains::<EventPlugin>() && !group.contains::<TerminalKeysPlugin>());
     assert!(!group.contains::<TerminalContextPlugin>());
     let group = TerminalPlugins.build();
     assert!(!group.contains::<WindowedPlugin>() && !group.contains::<WindowedContextPlugin>());
 
     let mut windowed = app();
     assert!(!windowed.is_plugin_added::<EventPlugin>());
-    assert!(!windowed.is_plugin_added::<TranslationPlugin>());
+    assert!(!windowed.is_plugin_added::<TerminalKeysPlugin>());
     windowed.update();
     assert!(windowed.world().contains_resource::<WindowedContext>());
     assert!(
@@ -644,7 +644,7 @@ fn cell_at(app: &mut App, pixel: Option<(f64, f64)>) -> Option<(u16, u16)> {
         window.set_physical_cursor_position(pixel.map(Into::into));
     });
     frames(app, 1);
-    let cell = app.world().resource::<WindowedCursor>().0;
+    let cell = app.world().resource::<MouseCell>().0;
     cell.map(|cell| (cell.x, cell.y))
 }
 
@@ -1092,10 +1092,10 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
     // 2. Stable `Some` does not trigger change detection on subsequent frames.
     {
         let mut app = hovered_ui_app();
-        let last_changed = app.world().resource_ref::<WindowedCursor>().last_changed();
+        let last_changed = app.world().resource_ref::<MouseCell>().last_changed();
         frames(&mut app, 2);
         assert_eq!(
-            app.world().resource_ref::<WindowedCursor>().last_changed(),
+            app.world().resource_ref::<MouseCell>().last_changed(),
             last_changed,
             "unchanged Some cursor should not trigger change detection"
         );
@@ -1112,11 +1112,11 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .expect("primary window");
         app.world_mut().despawn(primary);
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
-        let last_changed = app.world().resource_ref::<WindowedCursor>().last_changed();
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
+        let last_changed = app.world().resource_ref::<MouseCell>().last_changed();
         frames(&mut app, 2);
         assert_eq!(
-            app.world().resource_ref::<WindowedCursor>().last_changed(),
+            app.world().resource_ref::<MouseCell>().last_changed(),
             last_changed
         );
     }
@@ -1129,17 +1129,17 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .spawn((Window::default(), PrimaryWindow))
             .id();
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
-        let last_changed = app.world().resource_ref::<WindowedCursor>().last_changed();
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
+        let last_changed = app.world().resource_ref::<MouseCell>().last_changed();
         frames(&mut app, 2);
         assert_eq!(
-            app.world().resource_ref::<WindowedCursor>().last_changed(),
+            app.world().resource_ref::<MouseCell>().last_changed(),
             last_changed
         );
         app.world_mut().entity_mut(other).remove::<PrimaryWindow>();
         // Frame 1's `PostUpdate` restores camera target info; frame 2's `PreUpdate` recovers it.
         frames(&mut app, 2);
-        assert!(app.world().resource::<WindowedCursor>().0.is_some());
+        assert!(app.world().resource::<MouseCell>().0.is_some());
     }
 
     // 5. Hiding `TerminalView` clears the cursor and restoring visibility recovers it.
@@ -1154,12 +1154,12 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .entity_mut(view_entity)
             .insert(Visibility::Hidden);
         frames(&mut app, 2);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
         app.world_mut()
             .entity_mut(view_entity)
             .insert(Visibility::Visible);
         frames(&mut app, 2);
-        assert!(app.world().resource::<WindowedCursor>().0.is_some());
+        assert!(app.world().resource::<MouseCell>().0.is_some());
     }
 
     // 6. Removing `WindowedContext` clears the cursor.
@@ -1167,7 +1167,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
         let mut app = hovered_ui_app();
         app.world_mut().remove_resource::<WindowedContext>();
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
 
     // 7. Mismatched `ImageNode` handle clears the cursor.
@@ -1184,10 +1184,10 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .image = other_image;
         // Seen in `Update`, before `present` restores the handle.
         #[derive(Resource, Default)]
-        struct SeenInUpdate(WindowedCursor);
+        struct SeenInUpdate(MouseCell);
         app.init_resource::<SeenInUpdate>().add_systems(
             Update,
-            |cursor: Res<WindowedCursor>, mut seen: ResMut<SeenInUpdate>| {
+            |cursor: Res<MouseCell>, mut seen: ResMut<SeenInUpdate>| {
                 seen.0 = *cursor;
             },
         );
@@ -1204,7 +1204,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .expect("one view")
             .color = Color::NONE;
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
 
     // 9. A camera that is inactive, not 2D/3D, or on another window clears the cursor.
@@ -1216,7 +1216,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .expect("one camera")
             .is_active = false;
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
     {
         let mut app = hovered_ui_app();
@@ -1227,7 +1227,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .expect("one camera");
         app.world_mut().entity_mut(cam_entity).remove::<Camera2d>();
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
     {
         let mut app = hovered_ui_app();
@@ -1237,7 +1237,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .single_mut(app.world_mut())
             .expect("one camera") = RenderTarget::Window(WindowRef::Entity(other));
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
 
     // 10. A viewport whose position plus size overflows `u32` does not panic.
@@ -1255,7 +1255,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
         // Bevy's own focus system would overflow first.
         app.configure_sets(PreUpdate, UiSystems::Focus.run_if(|| false));
         frames(&mut app, 1);
-        assert!(app.world().resource::<WindowedCursor>().0.is_some());
+        assert!(app.world().resource::<MouseCell>().0.is_some());
     }
 
     // 11. A singular transform clears the cursor; Bevy's focus system would panic first.
@@ -1268,7 +1268,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .expect("view transform")
             .scale = Vec2::ZERO;
         frames(&mut app, 2);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
 
     // 12. A `NaN` `ComputedNode::size` clears to `None` without panicking in `content_box()`.
@@ -1281,7 +1281,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
             .expect("computed node")
             .size = Vec2::NAN;
         frames(&mut app, 1);
-        assert_eq!(app.world().resource::<WindowedCursor>().0, None);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
 }
 
@@ -1289,7 +1289,7 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
 fn windowed_systems_orders_after_input_without_ambiguities() {
     #[derive(Resource, Default)]
     struct Observed {
-        cursor: WindowedCursor,
+        cursor: MouseCell,
         left_just_pressed: bool,
     }
 
@@ -1305,7 +1305,7 @@ fn windowed_systems_orders_after_input_without_ambiguities() {
         PreUpdate,
         (
             (|_windows: Query<&mut Window, With<PrimaryWindow>>| {}).after(UiSystems::Focus),
-            (|cursor: Res<WindowedCursor>,
+            (|cursor: Res<MouseCell>,
               buttons: Res<ButtonInput<MouseButton>>,
               mut observed: ResMut<Observed>| {
                 observed.cursor = *cursor;

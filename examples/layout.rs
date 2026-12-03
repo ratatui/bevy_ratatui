@@ -13,13 +13,13 @@
 
 use bevy::{
     app::{AppExit, ScheduleRunnerPlugin},
+    input::{ButtonState, keyboard::KeyboardInput},
     prelude::*,
 };
-use bevy_ratatui::{CrosstermContext, TerminalPlugins, event::KeyMessage};
+use bevy_ratatui::{CrosstermContext, TerminalPlugins};
 use ratatui::{
     Frame,
     buffer::Buffer,
-    crossterm::event::{KeyCode, KeyEventKind},
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style, Stylize},
     text::Line,
@@ -173,7 +173,7 @@ fn setup_system(mut commands: Commands, mut selection: ResMut<Selection>) {
 }
 
 fn input_system(
-    mut messages: MessageReader<KeyMessage>,
+    mut messages: MessageReader<KeyboardInput>,
     mut exit: MessageWriter<AppExit>,
     mut selection: ResMut<Selection>,
     areas: Res<Areas>,
@@ -185,17 +185,17 @@ fn input_system(
     let page = areas.list.height.saturating_sub(2).max(1) as isize;
 
     for message in messages.read() {
-        // Terminals that support the kitty keyboard protocol also report key releases.
-        if message.kind == KeyEventKind::Release {
+        // Each press or auto-repeat moves the selection once; releases do nothing.
+        if message.state != ButtonState::Pressed {
             continue;
         }
 
-        match message.code {
-            KeyCode::Char('q') | KeyCode::Esc => {
+        match message.key_code {
+            KeyCode::KeyQ | KeyCode::Escape => {
                 exit.write_default();
             }
-            KeyCode::Down | KeyCode::Char('j') => selection.step(1, count),
-            KeyCode::Up | KeyCode::Char('k') => selection.step(-1, count),
+            KeyCode::ArrowDown | KeyCode::KeyJ => selection.step(1, count),
+            KeyCode::ArrowUp | KeyCode::KeyK => selection.step(-1, count),
             KeyCode::PageDown => selection.step(page, count),
             KeyCode::PageUp => selection.step(-page, count),
             _ => {}

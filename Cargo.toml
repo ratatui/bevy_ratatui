@@ -62,7 +62,6 @@ required-features = ["crossterm"]
 [[example]]
 name = "mouse"
 path = "examples/mouse.rs"
-required-features = ["crossterm"]
 
 [[example]]
 name = "multi_draw"
@@ -78,11 +77,6 @@ required-features = ["crossterm"]
 [[example]]
 name = "windowed_fonts"
 path = "examples/windowed_fonts.rs"
-required-features = ["windowed"]
-
-[[example]]
-name = "windowed_mouse"
-path = "examples/windowed_mouse.rs"
 required-features = ["windowed"]
 
 [[example]]

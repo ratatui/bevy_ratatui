@@ -40,27 +40,83 @@ fn draw_system(mut context: RatatuiContext) -> Result {
 }
 ```
 
-For input, read the crossterm messages in `bevy_ratatui::event` (see
-[hello_world](examples/hello_world.rs)), or enable `TranslationPlugin`
-(`TerminalPlugins.build().enable::<TranslationPlugin>()`) to use Bevy's own
-input types (see [bevy_keys](examples/bevy_keys.rs)). The [API docs][Docs]
-cover drawing and schedules.
+## input
+
+Read input with Bevy's own types in either backend: `ButtonInput<KeyCode>`,
+`KeyboardInput`, `ButtonInput<MouseButton>`, `MouseButtonInput` and
+`MouseWheel`, plus `bevy_ratatui::MouseCell`, the terminal cell under the mouse.
+A window gets Bevy's input from Bevy, and `MouseCell` from `WindowedPlugin`. In
+a terminal, `TerminalPlugins` forwards keys by default; add `TerminalMousePlugin`
+for the mouse, which turns on mouse capture for every session and inserts
+`MouseCell`. Plugin order does not matter (a loop that calls `App::update` by
+hand calls `app.finish()` first).
+
+```rust,ignore
+use bevy_ratatui::{MouseCell, RatatuiContext, TerminalMousePlugin, TerminalPlugins};
+
+App::new()
+    .add_plugins((MinimalPlugins, TerminalPlugins, TerminalMousePlugin))
+    .add_systems(Update, (input, draw));
+
+fn input(keys: Res<ButtonInput<KeyCode>>, mut exit: MessageWriter<AppExit>) {
+    if keys.just_pressed(KeyCode::KeyQ) {
+        exit.write_default();
+    }
+}
+
+fn draw(cell: Res<MouseCell>, mut context: RatatuiContext) -> Result {
+    let text = match cell.0 {
+        Some(cell) => format!("mouse over column {}, row {}", cell.x, cell.y),
+        None => "move the mouse over the terminal".into(),
+    };
+    context.draw(|frame| frame.render_widget(text, frame.area()))?;
+    Ok(())
+}
+```
+
+To count presses, read `KeyboardInput` or `MouseButtonInput` messages with
+`ButtonState::Pressed`, and skip `KeyboardInput` with `repeat` for one action
+per key press. `!repeat` filters the repeats a terminal reports or this crate
+recognizes: on terminals without key releases, an autorepeat that arrives after
+an `Immediate` release looks like a fresh press. `ButtonInput::pressed` stays
+true while a button is held, and misses a press released within its frame
+(`just_pressed` still sees it, so the [mouse](examples/mouse.rs) example paints
+on `pressed || just_pressed`). A terminal wheel step is one
+`MouseScrollUnit::Line` of ±1, while a window forwards winit's deltas, which may
+be pixels.
+
+**Held keys:** the Windows console always reports key releases. Terminals
+without them (no Kitty protocol, for example xterm) report a held key only as
+repeated presses. Under the default `ReleaseKey::Immediate`, such a key turns
+off and on at each gap between repeats. For steady holds, insert a
+`ReleaseKey::Duration` longer than the terminal's repeat delay, or use a
+terminal with the Kitty protocol.
+
+To read only the raw crossterm messages in `bevy_ratatui::event`, opt out of
+forwarding with `TerminalPlugins.build().disable::<TerminalKeysPlugin>()`
+(`bevy_ratatui::TerminalKeysPlugin`; see [kitty](examples/kitty.rs)). The
+[API docs][Docs] cover drawing, schedules and how terminal input maps to
+Bevy's.
 
 ## examples
 
 ![Made with VHS](https://vhs.charm.sh/vhs-2g0S6RgGGQHseTCNItEQhg.gif)
 
+- [hello_world](examples/hello_world.rs): the smallest app.
 - [demo](examples/demo.rs): a counter with input and states, in a terminal or a
   window.
 - [layout](examples/layout.rs): Ratatui layouts in Bevy systems.
 - [multi_draw](examples/multi_draw.rs): several systems drawing one frame.
-- [mouse](examples/mouse.rs) and [kitty](examples/kitty.rs): terminal mouse
-  capture and the Kitty keyboard protocol.
+- [mouse](examples/mouse.rs): painting with the mouse, in a terminal or a
+  window.
+- [bevy_keys](examples/bevy_keys.rs): the keyboard input forwarded from a
+  terminal.
+- [kitty](examples/kitty.rs): raw crossterm key messages and the Kitty keyboard
+  protocol.
 - [snake](examples/snake/README.md): a larger multi-file game.
-- [windowed_fonts](examples/windowed_fonts.rs),
-  [windowed_system_fonts](examples/windowed_system_fonts.rs) and
-  [windowed_mouse](examples/windowed_mouse.rs): fonts, sizing and the cell
-  under the mouse in the windowed backend.
+- [windowed_fonts](examples/windowed_fonts.rs) and
+  [windowed_system_fonts](examples/windowed_system_fonts.rs): fonts and sizing
+  in the windowed backend.
 
 ## features
 

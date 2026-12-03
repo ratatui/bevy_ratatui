@@ -1,8 +1,13 @@
+//! Raw crossterm key messages, which report the Kitty keyboard protocol's press, repeat and
+//! release kinds. Forwarding to Bevy's input is disabled, as an app that reads only these would.
+
 use bevy::{
     app::{AppExit, ScheduleRunnerPlugin},
     prelude::*,
 };
-use bevy_ratatui::{TerminalPlugins, context::CrosstermContext, event::KeyMessage};
+use bevy_ratatui::{
+    TerminalKeysPlugin, TerminalPlugins, context::CrosstermContext, event::KeyMessage,
+};
 use ratatui::crossterm::event::KeyEventKind;
 use ratatui::text::Text;
 
@@ -13,7 +18,8 @@ fn main() -> Result<()> {
     App::new()
         .add_plugins((
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(wait_duration)),
-            TerminalPlugins,
+            // Raw crossterm messages only: no forwarding to Bevy's input.
+            TerminalPlugins.build().disable::<TerminalKeysPlugin>(),
         ))
         .add_systems(Update, (keyboard_input_system, draw_scene_system).chain())
         .run();

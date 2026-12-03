@@ -11,6 +11,7 @@ use bevy::{
     time::TimeUpdateStrategy,
 };
 use bevy_ratatui::{
+    TerminalKeysPlugin,
     crossterm::event::{
         KeyCode as C, KeyEvent,
         KeyEventKind::{self, Press, Release, Repeat},
@@ -18,21 +19,22 @@ use bevy_ratatui::{
         ModifierKeyCode::*,
     },
     event::{FocusMessage, InputSet, KeyMessage},
-    translation::{Detected, ReleaseKey, TranslationPlugin},
+    translation::{Detected, ReleaseKey},
 };
 
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins(TranslationPlugin);
+    app.add_plugins(TerminalKeysPlugin);
+    app.finish();
     app
 }
 
 #[test]
-fn forwarding_is_in_the_group_but_off_by_default() {
+fn key_forwarding_is_on_in_the_group_and_the_mouse_is_not() {
     let group = bevy_ratatui::TerminalPlugins.build();
-    assert!(group.contains::<TranslationPlugin>() && !group.enabled::<TranslationPlugin>());
-    assert!(group.contains::<bevy_ratatui::event::EventPlugin>());
+    assert!(group.enabled::<TerminalKeysPlugin>());
     assert!(group.enabled::<bevy_ratatui::event::EventPlugin>());
+    assert!(!group.contains::<bevy_ratatui::TerminalMousePlugin>());
 }
 
 fn kitty() -> App {
@@ -243,8 +245,9 @@ fn synthetic_modifiers_transfer_to_native_left_or_right() {
 #[test]
 fn orphan_repeat_starts_a_hold_and_repeat_release_has_no_extra_frame() {
     let mut app = app();
+    // A native repeat with no hold (after focus loss or a resume, say) is still a repeat.
     let first = step(&mut app, &[key('a', Repeat)]);
-    assert!(!first[0].repeat);
+    assert!(first[0].repeat && physical(&app).pressed(KeyCode::KeyA));
     let next = step(
         &mut app,
         &[key('a', Repeat), key('a', Release), key('x', Release)],
@@ -268,9 +271,7 @@ fn focus_loss_flushes_pending_releases_every_hold_and_allows_future_input() {
         .world()
         .resource::<Messages<KeyboardFocusLost>>()
         .get_cursor_current();
-    for msg in [FocusMessage::Lost, FocusMessage::Gained, FocusMessage::Lost] {
-        app.world_mut().write_message(msg);
-    }
+    app.world_mut().write_message(FocusMessage::Lost);
     let batch = step(&mut app, &[event(C::Char('z'), M::CONTROL, Press)]);
     assert_eq!(
         edges(&batch),

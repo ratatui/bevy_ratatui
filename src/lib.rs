@@ -47,9 +47,26 @@
 //! it once with [`apply_buffer_with_cursor`](ratatui::Terminal::apply_buffer_with_cursor), as the
 //! [multi_draw example] does.
 //!
-//! # Input forwarding
+//! # Input
 //!
-//! Terminal input can be forwarded to Bevy's input system; see the `translation` module.
+//! Both backends feed Bevy's own input types, so one input system in `Update` serves either:
+//! `ButtonInput<KeyCode>`, `ButtonInput<Key>`, `KeyboardInput`, `ButtonInput<MouseButton>`,
+//! `MouseButtonInput`, `MouseWheel`, and [`MouseCell`], the terminal cell under the mouse. A window
+//! gets Bevy's input from Bevy, and [`MouseCell`] from `WindowedPlugin`. In a terminal,
+//! `TerminalPlugins` forwards keys (opt out with `.build().disable::<TerminalKeysPlugin>()` to keep
+//! only the raw messages of the `event` module), and the opt-in `TerminalMousePlugin` captures and
+//! forwards the mouse. A terminal wheel step is ±1 `Line`, while a window forwards winit's deltas.
+//! Plugin order does not matter; a loop that calls `App::update` itself calls `App::finish` first.
+//! See the `translation` module for how terminal reports map to Bevy input.
+//!
+//! Messages carry transitions: count presses from `KeyboardInput` or `MouseButtonInput` with
+//! `ButtonState::Pressed`, and filter `!repeat` for one action per key press, as a held key
+//! repeats. `ButtonInput` is the state after this update, so a press and release in one update set
+//! `just_pressed` but never `pressed`.
+//!
+//! On terminals without key releases (no Kitty protocol, for example xterm), a held key turns off
+//! and on at each repeat gap under the default `ReleaseKey::Immediate`: for steady holds, use a
+//! `ReleaseKey::Duration` longer than the repeat delay, or the Kitty protocol.
 //!
 //! [Bevy]: https://bevyengine.org
 //! [Ratatui]: https://ratatui.rs
@@ -69,8 +86,12 @@ mod windowed_context;
 
 #[cfg(feature = "crossterm")]
 pub use crossterm_context::{
-    TerminalContextPlugin, TerminalPlugins, context::CrosstermContext, crossterm, event,
-    translation,
+    TerminalContextPlugin, TerminalPlugins,
+    context::CrosstermContext,
+    crossterm, event,
+    translation::{
+        self, keyboard_translation::TerminalKeysPlugin, mouse_translation::TerminalMousePlugin,
+    },
 };
 pub use ratatui_plugin::{ContextSystems, RatatuiContext};
 #[cfg(feature = "windowed")]
@@ -84,3 +105,22 @@ pub mod context {
     #[cfg(feature = "windowed")]
     pub use crate::{WindowedContext, WindowedContextPlugin};
 }
+
+/// The terminal cell under the mouse, or `None` when it is over no cell, updated in `PreUpdate`.
+/// It is sampled once per update, not per click: a button message carries no cell.
+///
+/// In a window, `WindowedPlugin` inserts it and samples it in `WindowedSystems` from the pointer
+/// and the last completed UI layout. It is `None` while the terminal view is hidden, transparent,
+/// not drawn, or off its camera, and when the pointer is outside the visible terminal. Occlusion by
+/// other UI nodes is not checked, and the view is assumed to keep its default image box and
+/// orientation.
+///
+/// In a terminal, only `TerminalMousePlugin` inserts it, as it builds: without that plugin,
+/// `Res<MouseCell>` fails with Bevy's missing-resource error. It holds the cell of the last mouse
+/// report, and is set to `None` on focus loss and when the session ends or another replaces it.
+/// Terminals do not report the mouse leaving, so the cell can be stale.
+///
+/// A window click whose press and release land in one frame is only `just_pressed` in
+/// `ButtonInput<MouseButton>`, so act on `pressed || just_pressed` to see it.
+#[derive(bevy::prelude::Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MouseCell(pub Option<ratatui::layout::Position>);

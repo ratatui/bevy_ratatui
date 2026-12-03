@@ -53,7 +53,7 @@ impl Plugin for WindowedContextPlugin {
 ///     .add_systems(Startup, larger_text);
 /// ```
 pub mod windowed {
-    pub use super::plugin::{WindowedCursor, WindowedPlugin, WindowedSystems};
+    pub use super::plugin::{WindowedPlugin, WindowedSystems};
     /// The backend the windowed context draws into.
     pub use bevy_terminal_ratatui::RatatuiBackend;
     /// Renderer configuration and inspection types for the windowed terminal.
