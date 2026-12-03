@@ -62,14 +62,12 @@ pub(crate) mod keyboard_translation;
 mod mapping;
 pub(crate) mod mouse_translation;
 
-use crate::{
-    context::CrosstermContext,
-    event::{FocusMessage, InputSet},
+use super::{
+    context::{Mode, SessionId},
+    want,
 };
-use bevy::{
-    input::{InputPlugin, InputSystems},
-    prelude::*,
-};
+use crate::{CrosstermContext, event::FocusMessage};
+use bevy::{ecs::system::SystemParam, input::InputPlugin, prelude::*};
 use std::time::Duration;
 
 // Beyond this many queued events, publish the whole burst in wire order. This
@@ -79,15 +77,10 @@ const MAX_PENDING: usize = 32;
 /// The window terminal input names: there is none.
 const WINDOW: Entity = Entity::PLACEHOLDER;
 
-/// What both plugins need; adding it twice is harmless.
-fn build_shared(app: &mut App) {
-    app.add_message::<FocusMessage>().configure_sets(
-        PreUpdate,
-        (
-            InputSet::EmitBevy.before(InputSystems),
-            InputSet::Post.after(InputSystems),
-        ),
-    );
+/// What both plugins need, with the session `modes` each wants; adding it twice is harmless.
+fn build_shared(app: &mut App, modes: &[Mode]) {
+    want(app, modes);
+    app.add_message::<FocusMessage>();
 }
 
 /// Adds `InputPlugin` in `finish` rather than in `build`, so the app may add it afterwards.
@@ -99,7 +92,7 @@ fn finish_shared(app: &mut App) {
 
 /// A forwarder's session: the one its input comes from, and input staged for the next update.
 struct Staged<T> {
-    session: Option<u64>,
+    session: Option<SessionId>,
     pending: Vec<T>,
 }
 
@@ -112,44 +105,60 @@ impl<T> Default for Staged<T> {
     }
 }
 
-impl<T> Staged<T> {
-    /// Follows the active session (an inactive context, ended by a caught panic, has none), and
-    /// returns whether it changed. A change drops staged input. A new session gets focus reporting,
-    /// which is optional: terminals without it never lose focus. With no session, `input` already
-    /// read is dropped: a suspended app is not polled, so only input it writes itself arrives.
-    fn follow<M: Message>(
-        &mut self,
-        context: Option<&CrosstermContext>,
-        input: &mut MessageReader<M>,
-    ) -> bool {
-        let session = context.and_then(CrosstermContext::active_id);
-        if session == self.session {
-            return false;
-        }
-        self.session = session;
-        self.pending.clear();
-        if let Some(context) = context
-            && session.is_some()
-        {
-            let _ = context.enable_focus_reporting();
-        } else {
-            input.clear();
-        }
-        true
-    }
-
-    /// Takes the staged input, and whether to forward it and `incoming` more at once: on focus
-    /// loss, or for a burst of more than [`MAX_PENDING`].
-    fn take(&mut self, incoming: usize, lost: bool) -> (Vec<T>, bool) {
-        let pending = std::mem::take(&mut self.pending);
-        let flush = lost || pending.len().saturating_add(incoming) > MAX_PENDING;
-        (pending, flush)
-    }
+/// What both forwarders read: the session, its input and focus changes.
+#[derive(SystemParam)]
+struct TerminalInput<'w, 's, M: Message> {
+    context: Option<Res<'w, CrosstermContext>>,
+    input: MessageReader<'w, 's, M>,
+    focus: MessageReader<'w, 's, FocusMessage>,
 }
 
-/// Whether the terminal lost focus. A live terminal sends at most one focus change per poll.
-fn focus_lost(focus: &mut MessageReader<FocusMessage>) -> bool {
-    focus.read().last() == Some(&FocusMessage::Lost)
+/// The start of a forwarder's update.
+struct Begin<T> {
+    /// The session changed, which dropped staged input.
+    changed: bool,
+    /// The terminal lost focus. A live terminal sends at most one focus change per poll.
+    lost: bool,
+    /// Forward every event at once: on focus loss, or for a burst of more than [`MAX_PENDING`].
+    flush: bool,
+    /// The staged input, then this update's, in wire order.
+    events: Vec<T>,
+}
+
+impl<M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'_, '_, M> {
+    /// Follows the active session (an inactive context, ended by a caught panic, has none), and
+    /// takes the input. With no session, input already read is dropped: a suspended app is not
+    /// polled, so only input it writes itself arrives.
+    fn begin(&mut self, staged: &mut Staged<T>) -> Begin<T> {
+        let lost = self.focus.read().last() == Some(&FocusMessage::Lost);
+        let session = self
+            .context
+            .as_deref()
+            .and_then(CrosstermContext::active_id);
+        let changed = session != staged.session;
+        if changed {
+            staged.session = session;
+            staged.pending.clear();
+            if session.is_none() {
+                self.input.clear();
+            }
+        }
+        let mut events = std::mem::take(&mut staged.pending);
+        let flush = lost || events.len().saturating_add(self.input.len()) > MAX_PENDING;
+        events.extend(self.input.read().map(|message| **message));
+        Begin {
+            changed,
+            lost,
+            flush,
+            events,
+        }
+    }
+
+    fn kitty_enabled(&self) -> bool {
+        self.context
+            .as_deref()
+            .is_some_and(CrosstermContext::kitty_enabled)
+    }
 }
 
 /// Keyboard capabilities observed in this terminal session. Key releases are emulated with

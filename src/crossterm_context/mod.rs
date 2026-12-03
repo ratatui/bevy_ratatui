@@ -4,14 +4,13 @@ pub mod translation;
 
 pub use ratatui::crossterm;
 
-use std::io;
-
 use bevy::{app::PluginGroupBuilder, prelude::*};
 
 use crate::{
     ContextSystems, CrosstermContext, TerminalKeysPlugin,
-    event::{EventPlugin, InputSet},
+    event::{EventPlugin, InputSet, configure_input_sets},
 };
+use context::Mode;
 
 /// Install the terminal backend, forwarding keys to Bevy's keyboard input, in any order with
 /// `MinimalPlugins`. Opt out of forwarding with `.build().disable::<TerminalKeysPlugin>()`. Mouse
@@ -52,32 +51,19 @@ impl Default for TerminalContextPlugin {
 
 impl Plugin for TerminalContextPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(SessionModes {
-            kitty: self.enable_kitty_protocol,
-            applied: None,
-        });
+        let kitty = self.enable_kitty_protocol.then_some(Mode::Kitty);
+        let modes: Vec<_> = [Mode::Paste].into_iter().chain(kitty).collect();
+        want(app, &modes);
         app.add_systems(
             PreStartup,
-            (|mut commands: Commands, mut modes: ResMut<SessionModes>| -> Result {
+            (move |mut commands: Commands| -> Result {
                 let context = CrosstermContext::init()?;
-                modes.apply(&context)?;
+                context.apply(&modes)?;
                 commands.insert_resource(context);
                 Ok(())
             })
             .run_if(not(resource_exists::<CrosstermContext>))
             .in_set(ContextSystems),
-        );
-        app.add_systems(
-            PreUpdate,
-            // A failure is retried on the next update, as mouse capture is.
-            (|context: Option<Res<CrosstermContext>>, mut modes: ResMut<SessionModes>| {
-                if let Some(context) = context {
-                    let _ = modes.apply(&context);
-                }
-            })
-            .in_set(InputSet::Pre)
-            .before(InputSet::EmitCrossterm)
-            .before(InputSet::EmitBevy),
         );
         app.add_systems(
             Last,
@@ -88,30 +74,27 @@ impl Plugin for TerminalContextPlugin {
     }
 }
 
-/// The modes of [`TerminalContextPlugin`], and the last session they were applied to.
-#[derive(Resource)]
-struct SessionModes {
-    kitty: bool,
-    applied: Option<u64>,
+/// The modes every session gets from the plugins in use.
+#[derive(Resource, Default)]
+struct SessionModes(Vec<Mode>);
+
+/// Turns `modes` on for every session in [`InputSet::Pre`], before it is polled or forwarded;
+/// each plugin that needs them calls it as it builds.
+pub(crate) fn want(app: &mut App, modes: &[Mode]) {
+    if !app.world().contains_resource::<SessionModes>() {
+        configure_input_sets(app);
+        app.add_systems(PreUpdate, apply_modes.in_set(InputSet::Pre));
+    }
+    app.world_mut()
+        .get_resource_or_init::<SessionModes>()
+        .0
+        .extend(modes);
 }
 
-impl SessionModes {
-    /// Applies the modes to each active session until they succeed; the session turns them off at
-    /// teardown. Tries both, and returns paste's error: Kitty is optional, and a failed probe counts
-    /// as no Kitty.
-    fn apply(&mut self, context: &CrosstermContext) -> io::Result<()> {
-        let session = context.active_id();
-        if session.is_none() || session == self.applied {
-            return Ok(());
-        }
-        let paste = match context.enable_bracketed_paste() {
-            Err(err) if err.kind() != io::ErrorKind::Unsupported => Err(err),
-            _ => Ok(()),
-        };
-        let kitty = !self.kitty || context.enable_kitty_protocol().is_ok();
-        if paste.is_ok() && kitty {
-            self.applied = session;
-        }
-        paste
+fn apply_modes(context: Option<Res<CrosstermContext>>, modes: Res<SessionModes>) {
+    if let Some(context) = context {
+        // Best effort: a failure is retried on the next update, and the session turns on modes off
+        // at teardown.
+        let _ = context.apply(&modes.0);
     }
 }

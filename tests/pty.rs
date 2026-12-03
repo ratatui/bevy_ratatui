@@ -36,8 +36,8 @@ mod scenario {
         prelude::*,
     };
     use bevy_ratatui::{
-        ContextSystems, CrosstermContext, TerminalKeysPlugin, TerminalMousePlugin, TerminalPlugins,
-        context::TerminalContextPlugin,
+        ContextSystems, CrosstermContext, TerminalContextPlugin, TerminalKeysPlugin,
+        TerminalMousePlugin, TerminalPlugins,
     };
 
     fn report(phase: &str) {
@@ -211,8 +211,8 @@ mod scenario {
             "mouse_sessions" => mouse_sessions(),
             "key_sessions" => key_sessions(),
             "capture_retry" => {
-                // Stdout is a non-blocking pipe: the driver fills it, so enabling focus fails,
-                // without a panic, and is rolled back; capture, behind those stuck bytes, adds none.
+                // Stdout is a non-blocking pipe: the driver fills it, so enabling capture fails,
+                // without a panic, and is rolled back; focus, behind those stuck bytes, adds none.
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, TerminalMousePlugin))
                     .insert_resource(CrosstermContext::init().expect("a context"));
@@ -223,8 +223,8 @@ mod scenario {
                 app.update();
                 assert!(!captured(&app), "captured into a full pipe");
                 handshake("<DRAIN>");
-                // Send the stuck focus bytes, so capture alone fails next: rolled back once, then
-                // refused while its own bytes are stuck. Without that refusal, 80 bytes per update
+                // Send the stuck bytes, so capture fails next: rolled back once, then refused
+                // while its own bytes are stuck. Without that refusal, 80 bytes per update
                 // overflow stdout's 1024-byte buffer on the 13th, which drops a rollback.
                 std::io::stdout().flush().expect("a drained pipe");
                 handshake("<FILL>");
@@ -235,6 +235,22 @@ mod scenario {
                 handshake("<DRAIN>");
                 app.update();
                 assert!(captured(&app), "capture not retried");
+                // Focus is retried too: on a session with capture on, it fails, then comes on.
+                drop(app.world_mut().remove_resource::<CrosstermContext>());
+                let context = CrosstermContext::init().expect("a resumed context");
+                context.enable_mouse_capture().expect("mouse");
+                app.insert_resource(context);
+                let focus = |app: &App| {
+                    app.world()
+                        .resource::<CrosstermContext>()
+                        .focus_reporting_enabled()
+                };
+                handshake("<FILL>");
+                app.update();
+                assert!(!focus(&app), "focus into a full pipe");
+                handshake("<DRAIN>");
+                app.update();
+                assert!(focus(&app), "focus not retried");
             }
             "modes_retry" => {
                 // The same for the session modes of contexts the app inserted. In the first, paste

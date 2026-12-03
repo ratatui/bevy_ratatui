@@ -258,8 +258,8 @@ def retry(name, kitty, counts):
     return out
 
 
-# Focus once (not retried), capture twice: rolled back, then retried.
-retry("capture_retry", False, {(MOUSE_ON, MOUSE_OFF): 2, (FOCUS_ON, FOCUS_OFF): 1})
+# Capture rolled back twice, then on, then on by hand; focus on, then rolled back and retried.
+retry("capture_retry", False, {(MOUSE_ON, MOUSE_OFF): 4, (FOCUS_ON, FOCUS_OFF): 3})
 # Three sessions: paste rolled back with Kitty refused behind it, then both on; paste on with Kitty
 # rolled back, then Kitty on; with paste on, a probe that would block, then Kitty on. A completed
 # probe is not repeated in its session.

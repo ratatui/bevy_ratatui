@@ -98,13 +98,6 @@ pub use ratatui_plugin::{ContextSystems, RatatuiContext};
 pub use windowed_context::{
     WindowedContextPlugin, WindowedPlugins, context::WindowedContext, windowed,
 };
-pub mod context {
-    pub use crate::ContextSystems;
-    #[cfg(feature = "crossterm")]
-    pub use crate::{CrosstermContext, TerminalContextPlugin};
-    #[cfg(feature = "windowed")]
-    pub use crate::{WindowedContext, WindowedContextPlugin};
-}
 
 /// The terminal cell under the mouse, or `None` when it is over no cell, updated in `PreUpdate`.
 /// It is sampled once per update, not per click: a button message carries no cell.

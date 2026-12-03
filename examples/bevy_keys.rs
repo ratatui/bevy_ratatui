@@ -10,8 +10,7 @@ use bevy::{
     prelude::*,
 };
 use bevy_ratatui::{
-    TerminalPlugins,
-    context::CrosstermContext,
+    CrosstermContext, TerminalPlugins,
     translation::{Detected, ReleaseKey},
 };
 use ratatui::text::Text;

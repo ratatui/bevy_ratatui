@@ -1,11 +1,11 @@
 //! Terminal events, read from crossterm and sent as Bevy messages.
 use std::time::Duration;
 
-use bevy::{app::AppExit, prelude::*};
+use bevy::{app::AppExit, input::InputSystems, prelude::*};
 use ratatui::crossterm::event::{self, Event::Key, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::Size;
 
-use crate::context::CrosstermContext;
+use crate::CrosstermContext;
 
 /// Reads terminal events in `PreUpdate`, only while a [`CrosstermContext`] owns the terminal, and
 /// sends each as a [`CrosstermMessage`] and as the message for its kind.
@@ -45,14 +45,16 @@ impl Plugin for EventPlugin {
     }
 }
 
-fn configure_input_sets(app: &mut App) {
+/// Orders the input sets, with Bevy's input systems between `EmitBevy` and `Post`; every plugin
+/// that uses them calls it, and calling it twice is harmless.
+pub(crate) fn configure_input_sets(app: &mut App) {
     app.configure_sets(
         PreUpdate,
         (
             InputSet::Pre,
             InputSet::EmitCrossterm,
-            InputSet::EmitBevy,
-            InputSet::Post,
+            InputSet::EmitBevy.before(InputSystems),
+            InputSet::Post.after(InputSystems),
         )
             .chain(),
     );
