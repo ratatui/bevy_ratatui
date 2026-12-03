@@ -101,6 +101,7 @@ impl Mouse {
             }
             MouseEventKind::Up(_) if held.0.count_ones() == 1 => held,
             MouseEventKind::Moved => held,
+            // Drags and wheel steps release nothing.
             _ => ButtonMask(0),
         }
     }
@@ -110,6 +111,7 @@ impl Mouse {
         match kind {
             MouseEventKind::Down(button) => ButtonMask::of(button),
             MouseEventKind::Drag(button) => ButtonMask::of(button).without(self.held),
+            // Releases, motion and wheel steps press nothing.
             _ => ButtonMask(0),
         }
     }

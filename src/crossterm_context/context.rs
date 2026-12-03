@@ -86,7 +86,7 @@ impl Session {
     fn is_on(&self, mode: Mode) -> bool {
         match mode {
             Mode::Kitty => self.kitty == KittyState::Enabled,
-            _ => self.modes.contains(&mode),
+            Mode::Paste | Mode::Mouse | Mode::Focus => self.modes.contains(&mode),
         }
     }
 
@@ -105,7 +105,7 @@ impl Session {
         }
         match mode {
             Mode::Kitty => self.kitty = KittyState::Enabled,
-            _ => self.modes.push(mode),
+            Mode::Paste | Mode::Mouse | Mode::Focus => self.modes.push(mode),
         }
         Ok(())
     }
@@ -238,7 +238,9 @@ impl CrosstermContext {
                 Mode::Paste if cfg!(windows) => {}
                 // Optional, as above: not reported.
                 Mode::Kitty => drop(self.enable_kitty_protocol()),
-                _ => result = result.and(self.session(|s| s.turn_on(mode))),
+                Mode::Paste | Mode::Mouse | Mode::Focus => {
+                    result = result.and(self.session(|s| s.turn_on(mode)));
+                }
             }
         }
         result
@@ -261,7 +263,7 @@ impl CrosstermContext {
             if !matches!(&probe, Err(err) if err.kind() == io::ErrorKind::WouldBlock) {
                 let probed = match probe {
                     Ok(true) => KittyState::Supported,
-                    _ => KittyState::Unsupported,
+                    Ok(false) | Err(_) => KittyState::Unsupported,
                 };
                 self.session(|s| {
                     if s.kitty == KittyState::Unprobed {
@@ -273,8 +275,8 @@ impl CrosstermContext {
             probe?;
         }
         self.session(|s| match s.kitty {
-            KittyState::Unsupported => Ok(false),
-            _ => s.turn_on(Mode::Kitty).map(|()| true),
+            KittyState::Unprobed | KittyState::Unsupported => Ok(false),
+            KittyState::Supported | KittyState::Enabled => s.turn_on(Mode::Kitty).map(|()| true),
         })
     }
 
