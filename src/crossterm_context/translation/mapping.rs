@@ -2,7 +2,6 @@ use bevy::input::{
     ButtonState,
     keyboard::{Key, KeyCode, KeyboardInput, NativeKey, NativeKeyCode},
 };
-use bevy::prelude::Entity;
 use ratatui::crossterm::event::{
     KeyCode as TermKey, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers as Mods, MediaKeyCode,
     ModifierKeyCode,
@@ -133,7 +132,7 @@ fn keypad_navigation(code: KeyCode) -> KeyCode {
     }
 }
 
-pub(super) fn map(event: KeyEvent, window: Entity) -> (KeyboardInput, Mods) {
+pub(super) fn map(event: KeyEvent) -> (KeyboardInput, Mods) {
     use TermKey::*;
     let mut mods = event.modifiers;
     let mut text = None;
@@ -192,8 +191,9 @@ pub(super) fn map(event: KeyEvent, window: Entity) -> (KeyboardInput, Mods) {
             key_code,
             logical_key,
             text,
-            window,
-            repeat: false,
+            window: super::WINDOW,
+            // Inferred for a repeated press of an existing hold, too.
+            repeat: event.kind == KeyEventKind::Repeat,
             state: if event.kind == KeyEventKind::Release {
                 ButtonState::Released
             } else {

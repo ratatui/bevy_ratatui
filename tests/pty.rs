@@ -36,8 +36,8 @@ mod scenario {
         prelude::*,
     };
     use bevy_ratatui::{
-        ContextSystems, CrosstermContext, TerminalMousePlugin, TerminalPlugins,
-        context::TerminalContextPlugin, translation::TranslationPlugin,
+        ContextSystems, CrosstermContext, TerminalKeysPlugin, TerminalMousePlugin, TerminalPlugins,
+        context::TerminalContextPlugin,
     };
 
     fn report(phase: &str) {
@@ -210,6 +210,22 @@ mod scenario {
             "paste" => paste(),
             "mouse_sessions" => mouse_sessions(),
             "key_sessions" => key_sessions(),
+            "capture_retry" => {
+                // Stdout is a non-blocking pipe: the driver fills it, so enabling capture and focus
+                // fails, without a panic; once it is drained, capture is retried.
+                let mut app = App::new();
+                app.add_plugins((MinimalPlugins, TerminalMousePlugin))
+                    .insert_resource(CrosstermContext::init().expect("a context"));
+                app.finish();
+                let captured =
+                    |app: &App| app.world().resource::<CrosstermContext>().mouse_enabled();
+                handshake("<FILL>");
+                app.update();
+                assert!(!captured(&app), "captured into a full pipe");
+                handshake("<DRAIN>");
+                app.update();
+                assert!(captured(&app), "capture not retried");
+            }
             "suspend" => {
                 use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
                 use std::io::Read;
@@ -273,11 +289,11 @@ mod scenario {
                 new.enable_bracketed_paste().expect("resumed paste");
                 assert!(new.enable_kitty_protocol().expect("kitty resumed"));
                 new.enable_mouse_capture().expect("mouse resumed");
-                // `TranslationPlugin` starts on a context that cannot report focus, the neutral
+                // `TerminalKeysPlugin` starts on a context that cannot report focus, the neutral
                 // draw refuses it without rendering, and the app then drops that stale context.
                 let mut app = App::new();
                 app.insert_resource(old)
-                    .add_plugins(TranslationPlugin)
+                    .add_plugins(TerminalKeysPlugin)
                     .add_systems(Update, |mut context: bevy_ratatui::RatatuiContext| {
                         let drawn = context.draw(|_| panic!("drew with a stale context"));
                         assert!(drawn.is_err(), "a stale context drew");
@@ -353,6 +369,10 @@ mod scenario {
         app.add_plugins((MinimalPlugins, plugins(false, false)));
         app.finish();
         app.update();
+        // A session the app resumes by hand gets bracketed paste before its first poll.
+        drop(app.world_mut().remove_resource::<CrosstermContext>());
+        app.insert_resource(CrosstermContext::init().expect("a resumed context"));
+        app.update();
         eprint!("<SEND-PASTE>");
         assert!(event::poll(Duration::from_secs(5)).expect("driver input"));
         app.update();
@@ -425,7 +445,7 @@ mod scenario {
         app.add_plugins((
             TerminalMousePlugin,
             MinimalPlugins,
-            plugins(false, false).disable::<TranslationPlugin>(),
+            plugins(false, false).disable::<TerminalKeysPlugin>(),
         ));
         app.finish();
         let captured = |app: &App| app.world().resource::<CrosstermContext>().mouse_enabled();
@@ -494,8 +514,10 @@ mod scenario {
         }
     }
 
-    /// Held keys are per session: suspended, or replaced, the old session's holds are released,
-    /// its staged keys and keys read for no session dropped, and `Detected` set afresh.
+    /// Held keys are per session: suspended, replaced, or ended by a caught panic, the old
+    /// session's holds are released, its staged keys and keys read for no session dropped, and
+    /// `Detected` set afresh from the new session's Kitty mode, which `TerminalContextPlugin` turns
+    /// on before the session's first keys are read.
     fn key_sessions() {
         use bevy_ratatui::{
             crossterm::event::{
@@ -509,7 +531,7 @@ mod scenario {
         };
 
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, plugins(false, false)));
+        app.add_plugins((MinimalPlugins, plugins(true, false)));
         app.finish();
         let send = |app: &mut App, keys: &[(char, KeyEventKind)]| {
             for &(c, kind) in keys {
@@ -519,10 +541,10 @@ mod scenario {
         };
         let keys = |app: &App| app.world().resource::<ButtonInput<KeyCode>>().clone();
         let detected = |app: &App| app.world().resource::<Detected>().key_release;
-        // A release report makes the session report releases, as Kitty does, so no timer releases
-        // `a`. Then `c` is tapped in one poll, so its release and the press of `d` are staged.
+        // Kitty reports releases, so no timer releases `a`. Then `c` is tapped in one poll, so its
+        // release and the press of `d` are staged.
         let hold = |app: &mut App| {
-            send(app, &[('z', Release), ('a', Press)]);
+            send(app, &[('a', Press)]);
             app.update();
             send(app, &[('c', Press), ('c', Release), ('d', Press)]);
             app.update();
@@ -530,11 +552,15 @@ mod scenario {
             assert!(detected(app) && keys.all_pressed([KeyCode::KeyA, KeyCode::KeyC]));
             assert!(!keys.pressed(KeyCode::KeyD));
         };
-        let released = |app: &App, what: &str| {
+        let released = |app: &App, what: &str, kitty: bool| {
             let keys = keys(app);
             assert!(keys.just_released(KeyCode::KeyA), "{what}: a not released");
             assert_eq!(keys.get_pressed().count(), 0, "{what}: still held");
-            assert!(!detected(app), "{what}: Detected kept");
+            assert_eq!(
+                detected(app),
+                kitty,
+                "{what}: Detected not from the session"
+            );
         };
 
         app.update();
@@ -543,19 +569,30 @@ mod scenario {
         drop(app.world_mut().remove_resource::<CrosstermContext>());
         send(&mut app, &[('b', Press)]);
         app.update();
-        released(&app, "suspended");
-        // The resumed session has no Kitty, so the timer releases its keys.
+        released(&app, "suspended", false);
+        // Resumed by hand: Kitty is back before the first key, so no timer releases it.
         app.insert_resource(CrosstermContext::init().expect("a resumed context"));
         send(&mut app, &[('a', Press)]);
         app.update();
-        assert!(!detected(&app) && keys(&app).pressed(KeyCode::KeyA));
         app.update();
-        assert!(!keys(&app).pressed(KeyCode::KeyA), "no timer on resume");
+        assert!(
+            detected(&app) && keys(&app).pressed(KeyCode::KeyA),
+            "no Kitty on resume"
+        );
         hold(&mut app);
         drop(app.world_mut().remove_resource::<CrosstermContext>());
         app.insert_resource(CrosstermContext::init().expect("a new context"));
         app.update();
-        released(&app, "replaced");
+        released(&app, "replaced", true);
+        // A caught panic ends the session but leaves its context installed.
+        eprint!("<UNWIND:{}>", cfg!(panic = "unwind"));
+        #[cfg(panic = "unwind")]
+        {
+            hold(&mut app);
+            let _ = thread::spawn(|| panic!("end the session")).join();
+            app.update();
+            released(&app, "ended", false);
+        }
     }
 
     fn plugins(kitty: bool, mouse: bool) -> PluginGroupBuilder {
@@ -597,7 +634,12 @@ mod scenario {
     }
 
     fn snapshot() {
-        eprint!("<SNAP>");
+        handshake("<SNAP>");
+    }
+
+    /// Writes `marker` for the driver and waits for its reply.
+    fn handshake(marker: &str) {
+        eprint!("{marker}");
         let _ = std::io::stderr().flush();
         stdin().read_line(&mut String::new()).expect("driver reply");
     }

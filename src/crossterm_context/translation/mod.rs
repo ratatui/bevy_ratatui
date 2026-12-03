@@ -1,65 +1,73 @@
-//! Forwards terminal input to Bevy's input types: keys with [`TranslationPlugin`], which is on in
+//! Forwards terminal input to Bevy's input types: keys with
+//! [`TerminalKeysPlugin`](crate::TerminalKeysPlugin), which is on in
 //! [`TerminalPlugins`](crate::TerminalPlugins), and the mouse with the opt-in
-//! [`TerminalMousePlugin`]. Opting out with `TerminalPlugins.build().disable::<TranslationPlugin>()`
-//! keeps the raw messages in [`event`](crate::event) and Ctrl+C handling.
+//! [`TerminalMousePlugin`](crate::TerminalMousePlugin). Opting out with
+//! `TerminalPlugins.build().disable::<TerminalKeysPlugin>()` keeps the raw messages in
+//! [`event`](crate::event) and Ctrl+C handling.
 //!
 //! Physical and logical [`ButtonInput`](bevy::input::ButtonInput) are ready in [`InputSet::Post`]
 //! and `Update` on the frame the terminal reports a press;
-//! [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) carries each transition and repeat.
+//! [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) carries each transition and repeat, so
+//! counting its presses counts repeats too: filter `!repeat` for one action per press.
 //!
 //! A tap received in one poll normally spans two updates, so state-based readers see the key down;
 //! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
-//! every held key and button; of several focus messages in one update only the last counts. Both
-//! plugins turn on focus reporting for each session, including a context the app inserted. When
-//! the session ends or another replaces it, [`TranslationPlugin`] releases every held key, drops
-//! staged keys and sets [`Detected`] from whether Kitty is on at the new session's first update
-//! (so Kitty enabled during `Startup` is seen); a suspend never leaves a key pressed.
+//! every held key and button. Both plugins turn on focus reporting for each session, including a
+//! context the app inserted. When the session ends or another replaces it, the key plugin releases
+//! every held key, drops staged keys and sets [`Detected`] from whether Kitty is on at the new
+//! session's first update (so Kitty enabled during `Startup` is seen); a suspend never leaves a key
+//! pressed. Suspend or replace a context in `Update`, after the frame's input has been forwarded.
 //!
-//! Terminals without key releases report a held key only as autorepeat presses: under
-//! [`ReleaseKey::Immediate`] it toggles between repeats, so use a [`ReleaseKey::Duration`] longer
-//! than the repeat delay for a sustained hold. Crossterm carries no scan codes, so physical
-//! positions are inferred from a US layout and shifted symbols on other layouts may map to the
-//! wrong [`KeyCode`].
+//! Terminals without key releases (no Kitty protocol, for example xterm) report a held key only as
+//! repeated presses: under the default [`ReleaseKey::Immediate`] it turns off and on at each gap
+//! between repeats (see [`ReleaseKey`] for steady holds). Crossterm carries no scan codes, so
+//! physical positions are inferred from a US layout and shifted symbols on other layouts may map to
+//! the wrong [`KeyCode`].
+//!
+//! Terminal input names no window: its `window` is [`Entity::PLACEHOLDER`].
 //!
 //! # Mouse
 //!
 //! Each press, release and wheel step is written once, in report order, as
 //! [`MouseButtonInput`](bevy::input::mouse::MouseButtonInput) and
-//! [`MouseWheel`](bevy::input::mouse::MouseWheel) (one `MouseScrollUnit::Line` per step, with
-//! winit's signs), and [`MouseCell`] follows the reported cell. Like a key tap, a click or drag
-//! read in one poll spans two updates: the press update has the button `pressed` and
-//! [`MouseCell`] on the press's cell, and the release, motion and later reports come in the next.
+//! [`MouseWheel`](bevy::input::mouse::MouseWheel), and [`MouseCell`] follows the reported cell. A
+//! terminal wheel step is one `MouseScrollUnit::Line` of ±1 with winit's signs, while a window
+//! forwards winit's own `Line` or `Pixel` deltas.
+//!
+//! Like a key tap, a click or drag read in one poll spans two updates: the press update has the
+//! button `pressed` and [`MouseCell`] on the press's cell, and the release, motion and later reports
+//! come in the next. Focus loss and bursts of more than 32 reports forward everything at once. When
+//! the session ends or another replaces it, held buttons are released, staged reports dropped and
+//! [`MouseCell`] set to `None`.
 //!
 //! Where the terminal leaves the button unknown, recovery is best effort: a drag of a button not
 //! held presses it, a press of a held button (its release was missed) releases it first so
 //! `MouseButtonInput` stays paired, and plain motion releases every button. A release naming a
 //! button that is not held releases the one held button, and none when several are held. This
-//! covers a legacy X10/RXVT release, which names no button and parses as `Up(Left)`.
+//! covers a legacy X10/RXVT release, which names no button and parses as `Up(Left)`. On Windows, a
+//! console event that changes two buttons at once reports only one, so chords there are best
+//! effort.
 //!
-//! Key and mouse messages name the entity of the `PrimaryWindow` when there is one (only builds
-//! with the `windowed` feature can see it), else a stand-in entity.
+//! [`MouseCell`]: crate::MouseCell
 //!
 //! # Plugin order
 //!
-//! Both plugins add `InputPlugin` and `TimePlugin` in [`Plugin::finish`] if absent, so plugin order
-//! does not matter, but their resources do not exist while plugins build: a plugin that needs them
-//! in its own `build` must have the app add them first. An app that calls [`App::update`] itself
-//! must call [`App::finish`] first, as `App::run` does.
+//! In [`Plugin::finish`], both plugins add `InputPlugin` and the key plugin adds `TimePlugin`, if
+//! absent, so plugin order does not matter, but their resources do not exist while plugins build: a
+//! plugin that needs them in its own `build` must have the app add them first. An app that calls
+//! [`App::update`] itself must call [`App::finish`] first, as `App::run` does.
 
-mod keyboard_translation;
+pub(crate) mod keyboard_translation;
 mod mapping;
-mod mouse_translation;
+pub(crate) mod mouse_translation;
 
 use crate::{
-    MouseCell,
     context::CrosstermContext,
-    event::{FocusMessage, InputSet, KeyMessage, MouseMessage},
+    event::{FocusMessage, InputSet},
 };
 use bevy::{
-    ecs::system::SystemParam,
     input::{InputPlugin, InputSystems},
     prelude::*,
-    time::TimePlugin,
 };
 use std::time::Duration;
 
@@ -67,111 +75,80 @@ use std::time::Duration;
 // bounds latency and storage at the cost of per-tap visibility for large pastes.
 const MAX_PENDING: usize = 32;
 
-/// Translates terminal keys into Bevy keyboard input during `PreUpdate`.
-pub struct TranslationPlugin;
+/// The window terminal input names: there is none.
+const WINDOW: Entity = Entity::PLACEHOLDER;
 
-impl Plugin for TranslationPlugin {
-    fn build(&self, app: &mut App) {
-        build_shared(app);
-        app.add_message::<KeyMessage>()
-            .init_resource::<ReleaseKey>()
-            .init_resource::<Detected>()
-            .add_systems(
-                PreUpdate,
-                keyboard_translation::forward_keys.in_set(InputSet::EmitBevy),
-            );
-    }
-
-    fn finish(&self, app: &mut App) {
-        finish_shared(app);
-    }
-}
-
-/// Terminal mouse input as Bevy input, with or without [`TranslationPlugin`]. It inserts
-/// [`MouseCell`] as it builds, captures the mouse for every session from its first update
-/// (including one the app inserts, as on resuming from a suspend), and forwards [`MouseMessage`]s
-/// in `PreUpdate`. When the session ends or another replaces it, held buttons are released,
-/// staged reports dropped and [`MouseCell`] set to `None`. Without it, a terminal app gets no
-/// mouse capture, Bevy mouse input or [`MouseCell`].
-pub struct TerminalMousePlugin;
-
-impl Plugin for TerminalMousePlugin {
-    fn build(&self, app: &mut App) {
-        build_shared(app);
-        app.add_message::<MouseMessage>()
-            .init_resource::<MouseCell>()
-            .add_systems(
-                PreUpdate,
-                mouse_translation::forward_mouse.in_set(InputSet::EmitBevy),
-            );
-    }
-
-    fn finish(&self, app: &mut App) {
-        finish_shared(app);
-    }
-}
-
-/// The stand-in window entity for terminal input when there is no `PrimaryWindow`.
-#[derive(Resource)]
-struct TerminalWindow(Entity);
-
-/// What both plugins need, added by whichever builds first.
+/// What both plugins need; adding it twice is harmless.
 fn build_shared(app: &mut App) {
-    if app.world().contains_resource::<TerminalWindow>() {
-        return;
-    }
-    let window = app.world_mut().spawn_empty().id();
-    app.insert_resource(TerminalWindow(window))
-        .add_message::<FocusMessage>()
-        .configure_sets(
-            PreUpdate,
-            (
-                InputSet::EmitBevy.before(InputSystems),
-                InputSet::Post.after(InputSystems),
-            ),
-        )
-        .add_systems(PreUpdate, report_focus.in_set(InputSet::EmitBevy));
+    app.add_message::<FocusMessage>().configure_sets(
+        PreUpdate,
+        (
+            InputSet::EmitBevy.before(InputSystems),
+            InputSet::Post.after(InputSystems),
+        ),
+    );
 }
 
-/// Adds the plugins both need here rather than in `build`, so the app may add them afterwards.
+/// Adds `InputPlugin` in `finish` rather than in `build`, so the app may add it afterwards.
 fn finish_shared(app: &mut App) {
     if !app.is_plugin_added::<InputPlugin>() {
         app.add_plugins(InputPlugin);
     }
-    if !app.is_plugin_added::<TimePlugin>() {
-        app.add_plugins(TimePlugin);
-    }
 }
 
-/// Turns on focus reporting once for each new session. It is optional: terminals without it
-/// simply never lose focus.
-fn report_focus(context: Option<Res<CrosstermContext>>, mut seen: Local<Option<u64>>) {
-    if let Some(context) = context
-        && let Some(id) = context.active_id()
-        && seen.replace(id) != Some(id)
-    {
-        let _ = context.enable_focus_reporting();
-    }
+/// A forwarder's session: the one its input comes from, and input staged for the next update.
+struct Staged<T> {
+    session: Option<u64>,
+    pending: Vec<T>,
 }
 
-/// The window entity terminal input names: the `PrimaryWindow` if there is one, else the stand-in.
-#[derive(SystemParam)]
-struct InputWindow<'w, 's> {
-    stand_in: Res<'w, TerminalWindow>,
-    #[cfg(feature = "windowed")]
-    primary: Query<'w, 's, Entity, With<bevy::window::PrimaryWindow>>,
-    #[cfg(not(feature = "windowed"))]
-    primary: std::marker::PhantomData<&'s ()>,
-}
-
-impl InputWindow<'_, '_> {
-    fn entity(&self) -> Entity {
-        #[cfg(feature = "windowed")]
-        if let Ok(primary) = self.primary.single() {
-            return primary;
+impl<T> Default for Staged<T> {
+    fn default() -> Self {
+        Self {
+            session: None,
+            pending: Vec::new(),
         }
-        self.stand_in.0
     }
+}
+
+impl<T> Staged<T> {
+    /// Follows the active session (an inactive context, ended by a caught panic, has none), and
+    /// returns whether it changed. A change drops staged input. A new session gets focus reporting,
+    /// which is optional: terminals without it never lose focus. With no session, `input` already
+    /// read is dropped: a suspended app is not polled, so only input it writes itself arrives.
+    fn follow<M: Message>(
+        &mut self,
+        context: Option<&CrosstermContext>,
+        input: &mut MessageReader<M>,
+    ) -> bool {
+        let session = context.and_then(CrosstermContext::active_id);
+        if session == self.session {
+            return false;
+        }
+        self.session = session;
+        self.pending.clear();
+        if let Some(context) = context
+            && session.is_some()
+        {
+            let _ = context.enable_focus_reporting();
+        } else {
+            input.clear();
+        }
+        true
+    }
+
+    /// Takes the staged input, and whether to forward it and `incoming` more at once: on focus
+    /// loss, or for a burst of more than [`MAX_PENDING`].
+    fn take(&mut self, incoming: usize, lost: bool) -> (Vec<T>, bool) {
+        let pending = std::mem::take(&mut self.pending);
+        let flush = lost || pending.len().saturating_add(incoming) > MAX_PENDING;
+        (pending, flush)
+    }
+}
+
+/// Whether the terminal lost focus. A live terminal sends at most one focus change per poll.
+fn focus_lost(focus: &mut MessageReader<FocusMessage>) -> bool {
+    focus.read().last() == Some(&FocusMessage::Lost)
 }
 
 /// Keyboard capabilities observed in this terminal session. Key releases are emulated with
@@ -182,8 +159,13 @@ pub struct Detected {
     pub key_release: bool,
 }
 
-/// When to release a key on terminals without native releases. A different
-/// key press supersedes the previous timer-managed non-modifier key.
+/// When to release a key on terminals without native releases (no Kitty protocol, for example
+/// xterm), which report a held key only as repeated presses. A different key press supersedes the
+/// previous timer-managed non-modifier key.
+///
+/// Under the default, [`Immediate`](Self::Immediate), a held key turns off and on at each gap
+/// between repeats. For steady holds (movement, say), use a [`Duration`](Self::Duration) longer
+/// than the terminal's repeat delay, or a terminal with the Kitty protocol.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ReleaseKey {
     /// Release after this much real time since the last press or repeat.

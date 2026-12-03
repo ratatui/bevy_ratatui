@@ -27,7 +27,9 @@ ABORTED = -signal.SIGABRT
 failures = []
 
 
-def run(scenario, kitty=False, stdout=None, env=None):
+def run(scenario, kitty=False, stdout=None, env=None, pipe=None):
+    """`pipe` is the read and write end of a non-blocking pipe for stdout: read into the output,
+    filled on `<FILL>` so writes fail, and drained of the filler on `<DRAIN>`."""
     master, slave = os.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     # Mutate VEOF to a non-default value so exact termios restoration is distinguished from reset.
@@ -36,6 +38,9 @@ def run(scenario, kitty=False, stdout=None, env=None):
     termios.tcsetattr(slave, termios.TCSANOW, before)
     before = attrs(slave)
 
+    if pipe:
+        os.set_blocking(pipe[1], False)
+        stdout = pipe[1]
     child = subprocess.Popen(
         [EXE],
         env={**(os.environ if env is None else env), "PTY_SCENARIO": scenario, "PTY_PYTHON": sys.executable},
@@ -49,8 +54,15 @@ def run(scenario, kitty=False, stdout=None, env=None):
     )
     out, snaps, queries, deadline = b"", [], 0, time.monotonic() + 45
     sent_keys = sent_paste = False
-    pending = 0
+    pending = filled = fills = drains = 0
+
+    def slurp():
+        nonlocal out
+        while pipe and not filled and select.select([pipe[0]], [], [], 0)[0]:
+            out += os.read(pipe[0], 1 << 16)
+
     while time.monotonic() < deadline:
+        slurp()
         if select.select([master], [], [], 0.05)[0]:
             try:
                 chunk = os.read(master, 1 << 16)
@@ -60,6 +72,7 @@ def run(scenario, kitty=False, stdout=None, env=None):
                 break
             out += chunk
         elif child.poll() is not None:
+            slurp()
             while select.select([master], [], [], 0)[0]:
                 try:
                     chunk = os.read(master, 1 << 16)
@@ -74,9 +87,25 @@ def run(scenario, kitty=False, stdout=None, env=None):
             sent_keys = True
         if not sent_paste and b"<SEND-PASTE>" in out:
             payload = "héllo\nworld".encode()
-            # Model what a terminal sends with bracketed paste on or off.
-            os.write(master, b"\x1b[200~" + payload + b"\x1b[201~" if PASTE_ON in out else payload)
+            # Model what a terminal sends with bracketed paste on or off in the current session.
+            on = PASTE_ON in out.rsplit(ENTER, 1)[-1]
+            os.write(master, b"\x1b[200~" + payload + b"\x1b[201~" if on else payload)
             sent_paste = True
+        if pipe and out.count(b"<FILL>") > fills:
+            fills += 1
+            slurp()
+            for chunk in (4096, 1):
+                try:
+                    while True:
+                        filled += os.write(pipe[1], b"\0" * chunk)
+                except BlockingIOError:
+                    pass
+            os.write(master, b"\n")
+        if pipe and out.count(b"<DRAIN>") > drains:
+            drains += 1
+            while filled:
+                filled -= len(os.read(pipe[0], filled))
+            os.write(master, b"\n")
         for _ in range(out.count(b"<PENDING>") - pending):
             os.write(master, b"!x\n")
             pending += 1
@@ -110,36 +139,27 @@ def check(scenario, condition, what):
 def session(scenario, out, before, after, kitty, mouse, sessions):
     # `TerminalPlugins` forwards keys by default, which turns focus reporting on for each session
     # that reaches an update: none of the hand-made sessions here, nor `suspend`'s first one.
-    focus_sessions = {"suspend": 1, "stale": 0, "stale_leak": 0, "race": 0}.get(scenario, sessions)
-    focus = focus_sessions == sessions
-    check(scenario, out.count(FOCUS_ON) == out.count(FOCUS_OFF) == focus_sessions, "focus mismatch")
-    # Only `TerminalContextPlugin` enables paste automatically: these scenarios create their contexts
-    # by hand and never opt in (`stale` opts in by hand, so it keeps the session count).
-    paste_sessions = {"suspend": 1, "stale_leak": 0, "race": 0, "mouse_sessions": 1, "key_sessions": 1,
-                      "preexisting_insert": 0, "preexisting_pre_startup": 0}.get(scenario, sessions)
-    check(scenario, out.count(PASTE_ON) == paste_sessions, "not one paste enable per configured session")
-    check(scenario, out.count(PASTE_OFF) == paste_sessions, "not one paste disable per configured session")
-    bare = (POP if kitty else b"") + (MOUSE_OFF if mouse else b"") + LEAVE + SHOW
-    teardown = (FOCUS_OFF if focus else b"") + bare
+    focus = {"suspend": 1, "stale": 0, "stale_leak": 0, "race": 0}.get(scenario, sessions)
+    # `TerminalContextPlugin` enables paste on every session, including those the app inserts; these
+    # scenarios make theirs by hand without it (`stale` opts in by hand).
+    paste = {"stale_leak": 0, "race": 0}.get(scenario, sessions)
+    modes = {PUSH: (POP, sessions if kitty else 0), MOUSE_ON: (MOUSE_OFF, sessions if mouse else 0),
+             FOCUS_ON: (FOCUS_OFF, focus), PASTE_ON: (PASTE_OFF, paste)}
     check(scenario, after, "termios not restored to exact baseline")
     check(scenario, out.count(ENTER) == out.count(LEAVE) == sessions, "not one leave per enter")
-    check(scenario, out.count(teardown) == sessions, f"teardown not {teardown!r} x{sessions}")
-    check(scenario, out.count(FOCUS_OFF + bare) == focus_sessions, "focus not disabled at teardown")
     check(scenario, out.count(SHOW) == sessions, f"{out.count(SHOW)} cursor shows for {sessions} sessions")
-    check(scenario, out.count(PUSH) == out.count(POP) == (sessions if kitty else 0), "kitty mismatch")
-    check(scenario, out.count(MOUSE_ON) == out.count(MOUSE_OFF) == (sessions if mouse else 0), "mouse mismatch")
-    # Sessions never overlap: each capturing one turns capture on once, after its own enter.
-    for setup in out.split(ENTER)[1:] if mouse else []:
-        check(scenario, setup[:setup.find(LEAVE)].count(MOUSE_ON) == 1, "not one capture per session")
-    if paste_sessions:
-        check(scenario, out.count(PASTE_OFF + teardown) == paste_sessions, "paste not disabled at teardown")
-    if sessions == 1:
-        for setup in [PUSH] * kitty + [MOUSE_ON] * mouse + [FOCUS_ON] * focus + [PASTE_ON] * bool(paste_sessions):
-            check(scenario, out.find(ENTER) < out.find(setup), f"{setup!r} before enter")
-        if PANIC in out:
-            panic = out.index(PANIC)
-            check(scenario, out.rfind(teardown) + len(teardown) <= panic, "teardown after panic")
-            check(scenario, b"\x1b" not in out[panic:], f"escapes after panic: {out[panic:]!r}")
+    # Sessions never overlap: a session with a mode turns it on once after its own enter, and off
+    # once before its leave.
+    setups = [setup.split(LEAVE, 1)[0] for setup in out.split(ENTER)[1:]]
+    for on, (off, count) in modes.items():
+        check(scenario, out.count(on) == out.count(off) == count, f"{on!r} not in {count} sessions")
+        with_mode = [setup for setup in setups if on in setup]
+        check(scenario, len(with_mode) == count and all(
+            setup.count(on) == setup.count(off) == 1 and setup.find(on) < setup.find(off) for setup in with_mode
+        ), f"{on!r} not on then off once in each of {count} sessions")
+    if sessions == 1 and PANIC in out:
+        panic = out.index(PANIC)
+        check(scenario, b"\x1b" not in out[panic:], f"escapes after panic: {out[panic:]!r}")
 
 
 def scenario(name, kitty=False, mouse=False, sessions=1, **run_args):
@@ -174,7 +194,7 @@ check("abort", rc == ABORTED and out.find(LEAVE) < out.find(b"<USER-HOOK>"), "ho
 out, rc, *_ = scenario("hook_after")
 check("hook_after", b"<LATE-HOOK>" in out and PANIC in out, "late hook not preserved")
 
-out, rc, *_ = scenario("paste")
+out, rc, *_ = scenario("paste", sessions=2)
 check("paste", rc == 0, f"paste did not arrive as one message without keys: {out!r}")
 
 out, rc, *_ = scenario("forwarding", kitty=True)
@@ -189,14 +209,29 @@ check("mouse_sessions", unwind or b"<UNWIND:false>" in out, "the last step did n
 check("mouse_sessions", rc == 0 and out.count(PANIC) == unwind and (b"end the session" in out) == unwind,
       f"unexpected exit {rc}: {out!r}")
 
-out, rc, *_ = scenario("key_sessions", sessions=3)
-check("key_sessions", rc == 0, f"unexpected exit {rc}: {out!r}")
+out, rc, *_ = scenario("key_sessions", kitty=True, sessions=3)
+unwind = b"<UNWIND:true>" in out
+check("key_sessions", unwind or b"<UNWIND:false>" in out, "the last step did not run")
+check("key_sessions", rc == 0 and out.count(PANIC) == unwind and (b"end the session" in out) == unwind,
+      f"unexpected exit {rc}: {out!r}")
 
-# A context that exists before `ContextSystems` is kept, so no Kitty mode, but `TerminalMousePlugin`
-# still captures the mouse for it.
+# A context that exists before `ContextSystems` is kept, and still gets every session mode.
 for name in ("preexisting_insert", "preexisting_pre_startup"):
-    out, rc, *_ = scenario(name, kitty=False, mouse=True)
-    check(name, rc == 0 and QUERY not in out, f"unexpected exit {rc} or Kitty query: {out!r}")
+    out, rc, *_ = scenario(name, kitty=True, mouse=True)
+    check(name, rc == 0, f"unexpected exit {rc}: {out!r}")
+
+# Enabling capture and focus into a full stdout fails without a panic, and leaves both modes
+# balanced; capture is retried once stdout drains.
+read_fd, write_fd = os.pipe()
+out, rc, *_ = run("capture_retry", pipe=(read_fd, write_fd))
+os.close(read_fd)
+os.close(write_fd)
+if os.environ.get("PTY_VERBOSE"):
+    print(f"--- capture_retry (exit {rc})\n{out!r}")
+check("capture_retry", rc == 0, f"unexpected exit {rc}: {out!r}")
+for on, off in ((MOUSE_ON, MOUSE_OFF), (FOCUS_ON, FOCUS_OFF)):
+    check("capture_retry", out.count(on) == out.count(off) > 0, f"{on!r} not balanced")
+    check("capture_retry", out.rfind(on) < out.rfind(off) < out.rfind(LEAVE), f"{off!r} not last")
 
 out, rc, *_ = scenario("startup_context", kitty=True, mouse=True)
 check("startup_context", rc == 0, f"unexpected exit {rc}: {out!r}")

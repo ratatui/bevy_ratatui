@@ -124,19 +124,19 @@ fn image(app: &mut App) -> Handle<Image> {
 #[test]
 fn groups_only_install_their_own_backend() {
     use bevy_ratatui::{
-        TerminalContextPlugin, TerminalPlugins, WindowedContextPlugin, WindowedPlugins,
-        event::EventPlugin, translation::TranslationPlugin,
+        TerminalContextPlugin, TerminalKeysPlugin, TerminalPlugins, WindowedContextPlugin,
+        WindowedPlugins, event::EventPlugin,
     };
     // Neither group names the other backend's plugins, not even disabled.
     let group = WindowedPlugins.build();
-    assert!(!group.contains::<EventPlugin>() && !group.contains::<TranslationPlugin>());
+    assert!(!group.contains::<EventPlugin>() && !group.contains::<TerminalKeysPlugin>());
     assert!(!group.contains::<TerminalContextPlugin>());
     let group = TerminalPlugins.build();
     assert!(!group.contains::<WindowedPlugin>() && !group.contains::<WindowedContextPlugin>());
 
     let mut windowed = app();
     assert!(!windowed.is_plugin_added::<EventPlugin>());
-    assert!(!windowed.is_plugin_added::<TranslationPlugin>());
+    assert!(!windowed.is_plugin_added::<TerminalKeysPlugin>());
     windowed.update();
     assert!(windowed.world().contains_resource::<WindowedContext>());
     assert!(

@@ -6,7 +6,7 @@ use bevy::{
     prelude::*,
 };
 use bevy_ratatui::{
-    TerminalPlugins, context::CrosstermContext, event::KeyMessage, translation::TranslationPlugin,
+    TerminalKeysPlugin, TerminalPlugins, context::CrosstermContext, event::KeyMessage,
 };
 use ratatui::crossterm::event::KeyEventKind;
 use ratatui::text::Text;
@@ -19,7 +19,7 @@ fn main() -> Result<()> {
         .add_plugins((
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(wait_duration)),
             // Raw crossterm messages only: no forwarding to Bevy's input.
-            TerminalPlugins.build().disable::<TranslationPlugin>(),
+            TerminalPlugins.build().disable::<TerminalKeysPlugin>(),
         ))
         .add_systems(Update, (keyboard_input_system, draw_scene_system).chain())
         .run();

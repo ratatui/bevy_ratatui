@@ -13,7 +13,7 @@ use bevy::{
     app::AppExit,
     input::{
         ButtonState,
-        mouse::{MouseButtonInput, MouseWheel},
+        mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel},
     },
     prelude::*,
 };
@@ -34,8 +34,11 @@ const COLORS: [Color; 4] = [
 #[derive(Resource, Default)]
 struct Canvas {
     cells: HashMap<Position, Color>,
-    color: usize,
+    /// The paint color is the first.
+    colors: [Color; 4],
     clicks: usize,
+    /// Wheel lines not yet applied.
+    scroll: f32,
 }
 
 fn main() -> AppExit {
@@ -60,9 +63,12 @@ fn main() -> AppExit {
         app.add_plugins((DefaultPlugins, bevy_ratatui::WindowedPlugins));
     }
 
-    app.init_resource::<Canvas>()
-        .add_systems(Update, (input, draw).chain())
-        .run()
+    app.insert_resource(Canvas {
+        colors: COLORS,
+        ..default()
+    })
+    .add_systems(Update, (input, draw).chain())
+    .run()
 }
 
 fn input(
@@ -83,12 +89,24 @@ fn input(
     // Messages count every click, even two in one frame.
     canvas.clicks += clicks
         .read()
-        .filter(|click| click.state == ButtonState::Pressed)
+        .filter(|click| click.button == MouseButton::Left && click.state == ButtonState::Pressed)
         .count();
-    // Only vertical steps change the color.
-    for step in wheel.read().filter(|step| step.y != 0.0) {
-        let steps = if step.y > 0.0 { 1 } else { COLORS.len() - 1 };
-        canvas.color = (canvas.color + steps) % COLORS.len();
+    // Each vertical line changes the color. A terminal step is one line; a window may send a
+    // touchpad's pixels, which add up to lines.
+    for step in wheel.read() {
+        canvas.scroll += match step.unit {
+            MouseScrollUnit::Line => step.y,
+            MouseScrollUnit::Pixel => step.y / 20.0,
+        };
+    }
+    while canvas.scroll.abs() >= 1.0 {
+        let line = canvas.scroll.signum();
+        canvas.scroll -= line;
+        if line > 0.0 {
+            canvas.colors.rotate_left(1);
+        } else {
+            canvas.colors.rotate_right(1);
+        }
     }
     // `None` while the mouse is over no cell.
     let Some(cell) = cell.0 else {
@@ -97,7 +115,7 @@ fn input(
     // `just_pressed` too: a window click within one frame is never `pressed`.
     let down = |button| buttons.pressed(button) || buttons.just_pressed(button);
     if down(MouseButton::Left) {
-        let color = COLORS[canvas.color % COLORS.len()];
+        let color = canvas.colors[0];
         canvas.cells.insert(cell, color);
     } else if down(MouseButton::Right) {
         canvas.cells.remove(&cell);

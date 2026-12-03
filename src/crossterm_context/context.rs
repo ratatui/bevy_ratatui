@@ -104,11 +104,11 @@ impl Session {
 /// Dropping it restores the terminal (`commands.remove_resource` drops it). To suspend (to run
 /// `$EDITOR`, say), remove the `CrosstermContext`, then insert a fresh [`init`](Self::init) once
 /// the removal has been applied: `commands.remove_resource` is deferred, so `init` in the same
-/// system is refused. Re-enable any Kitty or bracketed paste modes on the new session. Focus
-/// reporting and mouse capture follow every session while the plugins that use them
-/// ([`TranslationPlugin`](crate::translation::TranslationPlugin),
-/// [`TerminalMousePlugin`](crate::TerminalMousePlugin)) are added. See
-/// [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
+/// system is refused; do both in `Update`. The modes of the plugins in use follow every session:
+/// bracketed paste and Kitty ([`TerminalContextPlugin`](crate::TerminalContextPlugin)), focus
+/// reporting ([`TerminalKeysPlugin`](crate::TerminalKeysPlugin) or
+/// [`TerminalMousePlugin`](crate::TerminalMousePlugin)) and mouse capture (`TerminalMousePlugin`).
+/// See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
 #[derive(Resource, Deref, DerefMut, Debug)]
 pub struct CrosstermContext {
     #[deref]
@@ -219,7 +219,12 @@ impl CrosstermContext {
     pub fn enable_focus_reporting(&self) -> io::Result<()> {
         self.session(|session| {
             if !session.focus {
-                stdout().execute(EnableFocusChange)?;
+                let mut out = stdout();
+                if let Err(err) = out.execute(EnableFocusChange) {
+                    // A failed flush may still send the escape.
+                    let _ = out.execute(DisableFocusChange);
+                    return Err(err);
+                }
                 session.focus = true;
             }
             Ok(())
@@ -235,7 +240,12 @@ impl CrosstermContext {
     pub fn enable_mouse_capture(&self) -> io::Result<()> {
         self.session(|session| {
             if !session.mouse {
-                stdout().execute(EnableMouseCapture)?;
+                let mut out = stdout();
+                if let Err(err) = out.execute(EnableMouseCapture) {
+                    // A failed flush may still send the escape.
+                    let _ = out.execute(DisableMouseCapture);
+                    return Err(err);
+                }
                 session.mouse = true;
             }
             Ok(())

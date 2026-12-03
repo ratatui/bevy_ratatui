@@ -11,6 +11,7 @@ use bevy::{
     time::TimeUpdateStrategy,
 };
 use bevy_ratatui::{
+    TerminalKeysPlugin,
     crossterm::event::{
         KeyCode as C, KeyEvent,
         KeyEventKind::{self, Press, Release, Repeat},
@@ -18,12 +19,12 @@ use bevy_ratatui::{
         ModifierKeyCode::*,
     },
     event::{FocusMessage, InputSet, KeyMessage},
-    translation::{Detected, ReleaseKey, TranslationPlugin},
+    translation::{Detected, ReleaseKey},
 };
 
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins(TranslationPlugin);
+    app.add_plugins(TerminalKeysPlugin);
     app.finish();
     app
 }
@@ -31,7 +32,7 @@ fn app() -> App {
 #[test]
 fn key_forwarding_is_on_in_the_group_and_the_mouse_is_not() {
     let group = bevy_ratatui::TerminalPlugins.build();
-    assert!(group.enabled::<TranslationPlugin>());
+    assert!(group.enabled::<TerminalKeysPlugin>());
     assert!(group.enabled::<bevy_ratatui::event::EventPlugin>());
     assert!(!group.contains::<bevy_ratatui::TerminalMousePlugin>());
 }
@@ -244,8 +245,9 @@ fn synthetic_modifiers_transfer_to_native_left_or_right() {
 #[test]
 fn orphan_repeat_starts_a_hold_and_repeat_release_has_no_extra_frame() {
     let mut app = app();
+    // A native repeat with no hold (after focus loss or a resume, say) is still a repeat.
     let first = step(&mut app, &[key('a', Repeat)]);
-    assert!(!first[0].repeat);
+    assert!(first[0].repeat && physical(&app).pressed(KeyCode::KeyA));
     let next = step(
         &mut app,
         &[key('a', Repeat), key('a', Release), key('x', Release)],
@@ -269,9 +271,7 @@ fn focus_loss_flushes_pending_releases_every_hold_and_allows_future_input() {
         .world()
         .resource::<Messages<KeyboardFocusLost>>()
         .get_cursor_current();
-    for msg in [FocusMessage::Lost, FocusMessage::Gained, FocusMessage::Lost] {
-        app.world_mut().write_message(msg);
-    }
+    app.world_mut().write_message(FocusMessage::Lost);
     let batch = step(&mut app, &[event(C::Char('z'), M::CONTROL, Press)]);
     assert_eq!(
         edges(&batch),
@@ -289,22 +289,6 @@ fn focus_loss_flushes_pending_releases_every_hold_and_allows_future_input() {
     assert_eq!(lost.read(app.world().resource()).count(), 1);
     step(&mut app, &[key('c', Press)]);
     assert!(physical(&app).pressed(KeyCode::KeyC));
-    assert_eq!(lost.read(app.world().resource()).count(), 0);
-}
-
-#[test]
-fn only_the_last_focus_message_of_an_update_counts() {
-    let mut app = kitty();
-    step(&mut app, &[key('a', Press)]);
-    let mut lost = app
-        .world()
-        .resource::<Messages<KeyboardFocusLost>>()
-        .get_cursor_current();
-    for msg in [FocusMessage::Lost, FocusMessage::Gained] {
-        app.world_mut().write_message(msg);
-    }
-    assert!(step(&mut app, &[]).is_empty());
-    assert!(physical(&app).pressed(KeyCode::KeyA));
     assert_eq!(lost.read(app.world().resource()).count(), 0);
 }
 

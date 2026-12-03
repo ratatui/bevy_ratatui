@@ -11,39 +11,58 @@ use ratatui::{
     layout::Position,
 };
 
-use super::{InputWindow, MAX_PENDING};
+use super::{Staged, WINDOW, build_shared, finish_shared, focus_lost};
 use crate::{
     MouseCell,
     context::CrosstermContext,
-    event::{FocusMessage, MouseMessage},
+    event::{FocusMessage, InputSet, MouseMessage},
 };
 
-const BUTTONS: [MouseButton; 3] = [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
+/// Terminal mouse input as Bevy input, with or without
+/// [`TerminalKeysPlugin`](crate::TerminalKeysPlugin). It inserts [`MouseCell`] as it builds,
+/// captures the mouse for every session from its first update (including one the app inserts, as
+/// on resuming from a suspend), and forwards [`MouseMessage`]s in `PreUpdate`, as the
+/// [`translation`](crate::translation#mouse) docs describe. Without it, a terminal app gets no Bevy
+/// mouse input or [`MouseCell`].
+pub struct TerminalMousePlugin;
 
-const fn bit(button: TermButton) -> u8 {
-    match button {
-        TermButton::Left => 1,
-        TermButton::Right => 2,
-        TermButton::Middle => 4,
+impl Plugin for TerminalMousePlugin {
+    fn build(&self, app: &mut App) {
+        build_shared(app);
+        app.add_message::<MouseMessage>()
+            .init_resource::<MouseCell>()
+            .add_systems(PreUpdate, forward_mouse.in_set(InputSet::EmitBevy));
+    }
+
+    fn finish(&self, app: &mut App) {
+        finish_shared(app);
     }
 }
 
+/// Each terminal button and its Bevy button; a button's bit in a mask is its index here.
+const BUTTONS: [(TermButton, MouseButton); 3] = [
+    (TermButton::Left, MouseButton::Left),
+    (TermButton::Right, MouseButton::Right),
+    (TermButton::Middle, MouseButton::Middle),
+];
+
+fn bit(button: TermButton) -> u8 {
+    BUTTONS
+        .iter()
+        .position(|&(term, _)| term == button)
+        .map_or(0, |index| 1 << index)
+}
+
 #[derive(Default)]
-pub(super) struct Mouse {
+struct Mouse {
     /// The buttons believed down, as `bit`s.
     held: u8,
-    /// Reports staged for the next update, in wire order.
-    pending: Vec<MouseEvent>,
-    /// The active session these reports come from.
-    session: Option<u64>,
+    /// The session, and reports staged for the next update, in wire order.
+    staged: Staged<MouseEvent>,
 }
 
 impl Mouse {
-    /// The held buttons that `kind` releases. Where the terminal leaves the button unknown, this
-    /// is best effort: a press of a held button means its release was missed, plain motion is
-    /// only reported with no button down, and a release naming a button not held (as a legacy
-    /// X10/RXVT release, which names none and parses as `Up(Left)`) releases the one held
-    /// button, and none when several are held.
+    /// The held buttons that `kind` releases, best effort as the module docs describe.
     fn releases(&self, kind: MouseEventKind) -> u8 {
         match kind {
             MouseEventKind::Down(button) => self.held & bit(button),
@@ -64,39 +83,28 @@ impl Mouse {
     }
 
     /// Releases every held button.
-    fn release_all(&mut self, out: &mut MessageWriter<MouseButtonInput>, window: Entity) {
-        write_buttons(out, self.held, ButtonState::Released, window);
+    fn release_all(&mut self, out: &mut MessageWriter<MouseButtonInput>) {
+        write_buttons(out, self.held, ButtonState::Released);
         self.held = 0;
     }
 }
 
-fn write_buttons(
-    out: &mut MessageWriter<MouseButtonInput>,
-    mask: u8,
-    state: ButtonState,
-    window: Entity,
-) {
-    for (index, button) in BUTTONS.into_iter().enumerate() {
+fn write_buttons(out: &mut MessageWriter<MouseButtonInput>, mask: u8, state: ButtonState) {
+    for (index, (_, button)) in BUTTONS.into_iter().enumerate() {
         if mask & (1 << index) != 0 {
             out.write(MouseButtonInput {
                 button,
                 state,
-                window,
+                window: WINDOW,
             });
         }
     }
 }
 
-/// Translates terminal [`MouseMessage`]s and [`FocusMessage::Lost`] into `MouseButtonInput`,
-/// `MouseWheel` and [`MouseCell`], and captures the mouse for each new session.
-///
-/// Every report is forwarded once, in wire order. A report that would release a button pressed
-/// in this update, or move off the cell of an explicit press in it, is staged, with every report
-/// after it, for the next update: so a click or drag read in one poll is `pressed` for an update
-/// with [`MouseCell`] on its cell. Focus loss (the last focus message of the update) and bursts of
-/// more than [`MAX_PENDING`] reports forward everything at once.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn forward_mouse(
+/// Forwards [`MouseMessage`]s and focus loss as the module docs describe, and keeps the mouse
+/// captured for the session. A report that would release a button pressed in this update, or move
+/// off the cell of an explicit press in it, is staged, with every report after it.
+fn forward_mouse(
     mut mouse: Local<Mouse>,
     context: Option<Res<CrosstermContext>>,
     mut reports: MessageReader<MouseMessage>,
@@ -104,30 +112,16 @@ pub(super) fn forward_mouse(
     mut buttons: MessageWriter<MouseButtonInput>,
     mut wheel: MessageWriter<MouseWheel>,
     mut cell: ResMut<MouseCell>,
-    window: InputWindow,
-) -> Result {
-    let window = window.entity();
-    // Only the last focus change counts; reading it drains the rest.
-    let lost = focus.read().last() == Some(&FocusMessage::Lost);
-
+) {
+    let lost = focus_lost(&mut focus);
     let mouse = &mut *mouse;
+    let context = context.as_deref();
     let mut last = None;
-    // The state is per session, and an inactive context (ended by a caught panic) has none.
-    let session = context.as_ref().and_then(|context| context.active_id());
-    let begun = session != mouse.session;
-    if begun {
-        mouse.session = session;
-        mouse.pending.clear();
-        mouse.release_all(&mut buttons, window);
+    if mouse.staged.follow(context, &mut reports) {
+        mouse.release_all(&mut buttons);
         last = Some(None);
-        // Reports read in the update the session ends would latch a button and cell nothing will
-        // release.
-        if session.is_none() {
-            reports.clear();
-        }
     }
-    let pending = std::mem::take(&mut mouse.pending);
-    let flush = lost || pending.len().saturating_add(reports.len()) > MAX_PENDING;
+    let (pending, flush) = mouse.staged.take(reports.len(), lost);
     let mut events = pending.into_iter().chain(reports.read().map(|m| m.0));
     let mut pressed_now = 0;
     let mut down_at = None;
@@ -136,33 +130,33 @@ pub(super) fn forward_mouse(
         let released = mouse.releases(event.kind);
         let moved_off = down_at.is_some_and(|down| down != at);
         if !flush && (released & pressed_now != 0 || moved_off) {
-            mouse.pending.push(event);
-            mouse.pending.extend(events);
+            mouse.staged.pending.push(event);
+            mouse.staged.pending.extend(events);
             break;
         }
-        write_buttons(&mut buttons, released, ButtonState::Released, window);
+        write_buttons(&mut buttons, released, ButtonState::Released);
         mouse.held &= !released;
         let pressed = mouse.presses(event.kind);
-        write_buttons(&mut buttons, pressed, ButtonState::Pressed, window);
+        write_buttons(&mut buttons, pressed, ButtonState::Pressed);
         mouse.held |= pressed;
         pressed_now |= pressed;
         if matches!(event.kind, MouseEventKind::Down(_)) {
             down_at = Some(at);
         }
         // Winit's signs: positive lines reveal content above and to the left.
-        let (x, y) = match event.kind {
-            MouseEventKind::ScrollUp => (0.0, 1.0),
-            MouseEventKind::ScrollDown => (0.0, -1.0),
-            MouseEventKind::ScrollLeft => (1.0, 0.0),
-            MouseEventKind::ScrollRight => (-1.0, 0.0),
-            _ => (0.0, 0.0),
+        let step = match event.kind {
+            MouseEventKind::ScrollUp => Some((0.0, 1.0)),
+            MouseEventKind::ScrollDown => Some((0.0, -1.0)),
+            MouseEventKind::ScrollLeft => Some((1.0, 0.0)),
+            MouseEventKind::ScrollRight => Some((-1.0, 0.0)),
+            _ => None,
         };
-        if (x, y) != (0.0, 0.0) {
+        if let Some((x, y)) = step {
             wheel.write(MouseWheel {
                 unit: MouseScrollUnit::Line,
                 x,
                 y,
-                window,
+                window: WINDOW,
                 phase: TouchPhase::Moved,
             });
         }
@@ -170,15 +164,18 @@ pub(super) fn forward_mouse(
     }
 
     if lost {
-        mouse.release_all(&mut buttons, window);
+        mouse.release_all(&mut buttons);
         last = Some(None);
     }
     if let Some(last) = last {
         cell.set_if_neq(MouseCell(last));
     }
-    // After the alternate screen, which `init` entered; the session turns it off at teardown.
-    if begun && let Some(context) = context.filter(|_| session.is_some()) {
-        context.enable_mouse_capture()?;
+    // After the alternate screen, which `init` entered; retried until it succeeds, and the session
+    // turns it off at teardown.
+    if let Some(context) = context
+        && mouse.staged.session.is_some()
+        && !context.mouse_enabled()
+    {
+        let _ = context.enable_mouse_capture();
     }
-    Ok(())
 }

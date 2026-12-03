@@ -4,12 +4,17 @@ pub mod translation;
 
 pub use ratatui::crossterm;
 
+use std::io;
+
 use bevy::{app::PluginGroupBuilder, prelude::*};
 
-use crate::{ContextSystems, CrosstermContext, event::EventPlugin, translation::TranslationPlugin};
+use crate::{
+    ContextSystems, CrosstermContext, TerminalKeysPlugin,
+    event::{EventPlugin, InputSet},
+};
 
 /// Install the terminal backend, forwarding keys to Bevy's keyboard input, in any order with
-/// `MinimalPlugins`. Opt out of forwarding with `.build().disable::<TranslationPlugin>()`. Mouse
+/// `MinimalPlugins`. Opt out of forwarding with `.build().disable::<TerminalKeysPlugin>()`. Mouse
 /// input is opt-in: add [`TerminalMousePlugin`](crate::TerminalMousePlugin) too.
 pub struct TerminalPlugins;
 
@@ -17,16 +22,18 @@ impl PluginGroup for TerminalPlugins {
     fn build(self) -> PluginGroupBuilder {
         PluginGroupBuilder::start::<Self>()
             .add(EventPlugin::default())
-            .add(TranslationPlugin)
+            .add(TerminalKeysPlugin)
             .add(TerminalContextPlugin::default())
     }
 }
 
 /// Create the terminal session in [`ContextSystems`] unless one exists, and end it in
 /// [`bevy::app::OnAppExitSystems`]: following Bevy's convention, write [`AppExit`] before that set.
-/// Bracketed paste is enabled where supported, so a paste arrives as one `PasteMessage`, not as
-/// key input (nor as Bevy `KeyboardInput` when forwarding). This and the flags apply only to a
-/// context this plugin creates, not to one the app inserted first. Mouse capture belongs to
+///
+/// Every session gets bracketed paste where supported, so a paste arrives as one `PasteMessage`,
+/// not as key input (nor as Bevy `KeyboardInput` when forwarding), and the Kitty protocol if
+/// enabled: a session this plugin creates as it starts, and one the app inserts (on resuming from a
+/// suspend, say) at its first update, before it is polled. Mouse capture belongs to
 /// [`TerminalMousePlugin`](crate::TerminalMousePlugin).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TerminalContextPlugin {
@@ -44,19 +51,15 @@ impl Default for TerminalContextPlugin {
 
 impl Plugin for TerminalContextPlugin {
     fn build(&self, app: &mut App) {
-        let settings = *self;
+        app.insert_resource(SessionModes {
+            kitty: self.enable_kitty_protocol,
+            applied: None,
+        });
         app.add_systems(
             PreStartup,
-            (move |mut commands: Commands| -> Result {
+            (|mut commands: Commands, mut modes: ResMut<SessionModes>| -> Result {
                 let context = CrosstermContext::init()?;
-                if let Err(err) = context.enable_bracketed_paste()
-                    && err.kind() != std::io::ErrorKind::Unsupported
-                {
-                    return Err(err.into());
-                }
-                if settings.enable_kitty_protocol {
-                    let _ = context.enable_kitty_protocol();
-                }
+                modes.apply(&context)?;
                 commands.insert_resource(context);
                 Ok(())
             })
@@ -64,10 +67,47 @@ impl Plugin for TerminalContextPlugin {
             .in_set(ContextSystems),
         );
         app.add_systems(
+            PreUpdate,
+            // Best effort, like focus reporting: a failure leaves the mode off.
+            (|context: Option<Res<CrosstermContext>>, mut modes: ResMut<SessionModes>| {
+                if let Some(context) = context {
+                    let _ = modes.apply(&context);
+                }
+            })
+            .before(InputSet::EmitCrossterm),
+        );
+        app.add_systems(
             Last,
             (|mut commands: Commands| commands.remove_resource::<CrosstermContext>())
                 .run_if(on_message::<AppExit>)
                 .in_set(bevy::app::OnAppExitSystems),
         );
+    }
+}
+
+/// The modes of [`TerminalContextPlugin`], and the last session they were applied to.
+#[derive(Resource)]
+struct SessionModes {
+    kitty: bool,
+    applied: Option<u64>,
+}
+
+impl SessionModes {
+    /// Applies the modes once to each active session; the session turns them off at teardown.
+    fn apply(&mut self, context: &CrosstermContext) -> io::Result<()> {
+        let session = context.active_id();
+        if session.is_none() || session == self.applied {
+            return Ok(());
+        }
+        self.applied = session;
+        if let Err(err) = context.enable_bracketed_paste()
+            && err.kind() != io::ErrorKind::Unsupported
+        {
+            return Err(err);
+        }
+        if self.kitty {
+            let _ = context.enable_kitty_protocol();
+        }
+        Ok(())
     }
 }

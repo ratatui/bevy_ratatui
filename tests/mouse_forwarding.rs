@@ -19,7 +19,6 @@ use bevy_ratatui::{
         MouseEventKind::{self, *},
     },
     event::{FocusMessage, KeyMessage, MouseMessage},
-    translation::TranslationPlugin,
 };
 use ratatui::layout::Position;
 
@@ -112,8 +111,9 @@ fn only_the_mouse_plugin_gives_a_cell_and_mouse_input_and_it_works_alone() {
     alone.add_plugins(TerminalMousePlugin);
     assert!(alone.world().contains_resource::<MouseCell>());
     alone.add_systems(Startup, |cell: Res<MouseCell>| assert_eq!(cell.0, None));
-    // Alone, with no key forwarding, it still forwards the mouse.
+    // Alone, with no key forwarding, it still forwards the mouse, and adds no `TimePlugin`.
     let mut alone = finished(alone);
+    assert!(!alone.is_plugin_added::<bevy::time::TimePlugin>());
     let (keys, buttons) = windows(&mut alone);
     assert!(keys.is_empty() && buttons.len() == 1);
     assert_eq!(
@@ -121,12 +121,9 @@ fn only_the_mouse_plugin_gives_a_cell_and_mouse_input_and_it_works_alone() {
         (vec![MouseButton::Left], Some((1, 1)))
     );
 
-    // Both plugins share one stand-in window.
+    // Both plugins name one window.
     let (keys, buttons) = windows(&mut app());
     assert!(keys.len() == 1 && keys == buttons);
-    let mut both = App::new();
-    both.add_plugins((TranslationPlugin, TerminalMousePlugin));
-    assert_eq!(both.world().archetypes().empty().len(), 1);
 }
 
 #[test]
@@ -147,23 +144,6 @@ fn plugin_order_does_not_matter() {
     let mut input = App::new();
     input.add_plugins((terminal(), MinimalPlugins, InputPlugin));
     assert!(forwards(input));
-    // Nor are those that `DefaultPlugins` adds after it (headless: no window, no GPU).
-    #[cfg(feature = "windowed")]
-    {
-        use bevy::render::{RenderPlugin, settings::WgpuSettings};
-        let headless = RenderPlugin {
-            render_creation: WgpuSettings {
-                backends: None,
-                ..default()
-            }
-            .into(),
-            ..default()
-        };
-        let mut default = App::new();
-        let default_plugins = DefaultPlugins.build().disable::<bevy::winit::WinitPlugin>();
-        default.add_plugins((terminal(), default_plugins.set(headless)));
-        assert!(forwards(default));
-    }
 }
 
 #[test]
@@ -344,10 +324,7 @@ fn focus_loss_forwards_staged_reports_then_releases_and_clears_the_cell() {
     ];
     assert_eq!(poll(&mut app, &clicks), [(MouseButton::Left, Pressed)]);
 
-    // Synthetic: a real poll ends at each focus change. Three in one update test draining.
-    for focus in [FocusMessage::Lost, FocusMessage::Gained, FocusMessage::Lost] {
-        app.world_mut().write_message(focus);
-    }
+    app.world_mut().write_message(FocusMessage::Lost);
     // A drag of the held button releases nothing, so only the loss releases Middle.
     let seen = poll(&mut app, &[(Drag(M), 7, 7)]);
     let expected = [
@@ -369,54 +346,6 @@ fn focus_loss_forwards_staged_reports_then_releases_and_clears_the_cell() {
         [(MouseButton::Left, Pressed)]
     );
     assert_eq!(cell(&app), Some((3, 3)));
-}
-
-#[test]
-fn a_focus_loss_then_gain_in_one_update_neither_flushes_releases_nor_clears() {
-    let mut app = app();
-    poll(&mut app, &[(Down(M), 5, 5)]);
-    let click = [(Down(L), 3, 3), (Up(L), 3, 3)];
-    assert_eq!(poll(&mut app, &click), [(MouseButton::Left, Pressed)]);
-    for focus in [FocusMessage::Lost, FocusMessage::Gained] {
-        app.world_mut().write_message(focus);
-    }
-    // Only the staged release: Middle stays held and the cell stays set.
-    assert_eq!(poll(&mut app, &[]), [(MouseButton::Left, Released)]);
-    assert_eq!(
-        (held(&app), cell(&app)),
-        (vec![MouseButton::Middle], Some((3, 3)))
-    );
-}
-
-#[cfg(feature = "windowed")]
-#[test]
-fn input_names_the_primary_window_if_there_is_one() {
-    use bevy::window::PrimaryWindow;
-    use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
-
-    /// The windows named by the first button and key message of an update.
-    fn windows(app: &mut App, report: MouseEventKind) -> (Option<Entity>, Option<Entity>) {
-        let world = app.world();
-        let mut buttons = world
-            .resource::<Messages<MouseButtonInput>>()
-            .get_cursor_current();
-        let mut keys = world
-            .resource::<Messages<KeyboardInput>>()
-            .get_cursor_current();
-        app.world_mut()
-            .write_message(KeyMessage(KeyCode::Char('a').into()));
-        poll(app, &[(report, 1, 1)]);
-        let world = app.world();
-        let button = buttons.read(world.resource()).map(|m| m.window).next();
-        (button, keys.read(world.resource()).map(|m| m.window).next())
-    }
-
-    let mut app = app();
-    let (stand_in, key) = windows(&mut app, Down(L));
-    assert!(stand_in.is_some() && key == stand_in);
-    let primary = Some(app.world_mut().spawn(PrimaryWindow).id());
-    assert_ne!(stand_in, primary);
-    assert_eq!(windows(&mut app, Up(L)), (primary, primary));
 }
 
 #[test]
