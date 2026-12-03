@@ -5,18 +5,19 @@
 //! `TerminalPlugins.build().disable::<TerminalKeysPlugin>()` keeps the raw messages in
 //! [`event`](crate::event) and Ctrl+C handling.
 //!
-//! Physical and logical [`ButtonInput`](bevy::input::ButtonInput) are ready in [`InputSet::Post`]
-//! and `Update` on the frame the terminal reports a press;
-//! [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) carries each transition and repeat, so
-//! counting its presses counts repeats too: filter `!repeat` for one action per press.
+//! Physical and logical [`ButtonInput`](bevy::input::ButtonInput) are ready in
+//! [`InputSet::Post`](crate::event::InputSet::Post) and `Update` on the frame the terminal reports
+//! a press; [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) carries each transition and
+//! repeat, so counting its presses counts repeats too: filter `!repeat` for one action per press.
 //!
 //! A tap received in one poll normally spans two updates, so state-based readers see the key down;
 //! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
 //! every held key and button. Both plugins turn on focus reporting for each session, including a
-//! context the app inserted. When the session ends or another replaces it, the key plugin releases
-//! every held key, drops staged keys and sets [`Detected`] from whether the new session reports key
-//! releases: the Windows console always does, other terminals when Kitty is on at the session's
-//! first update (so Kitty enabled during `Startup` is seen); a suspend never leaves a key pressed.
+//! context the app inserted, before it is polled, and retry a failed write each update. When the
+//! session ends or another replaces it, the key plugin releases every held key, drops staged keys
+//! and sets [`Detected`] from whether the new session reports key releases: the Windows console
+//! always does, other terminals when Kitty is on at the session's first update (so Kitty enabled
+//! during `Startup` is seen); a suspend never leaves a key pressed.
 //! Suspend or replace a context in `Update`, after the frame's input has been forwarded.
 //!
 //! Terminals without key releases (no Kitty protocol, for example xterm) report a held key only as
