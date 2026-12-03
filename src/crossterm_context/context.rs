@@ -35,19 +35,14 @@ fn active() -> MutexGuard<'static, Option<Session>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Runs `f` on stdout while `id` is the active session. Every output takes stdout's lock, then
-/// `ACTIVE`, and holds both throughout: the panic hook does the same, so a thread that panics
-/// holding stdout's lock (in a `print!`, say) still restores, while a draw waits holding nothing.
-fn output<R>(
-    id: SessionId,
-    f: impl FnOnce(&mut StdoutLock<'static>, &mut Session) -> io::Result<R>,
-) -> io::Result<R> {
-    let mut out = stdout().lock();
-    let mut guard = active();
-    match guard.as_mut() {
-        Some(session) if session.id == id => f(&mut out, session),
-        Some(_) | None => Err(io::Error::other("crossterm session is not active")),
-    }
+/// Runs `f` on the session `id` if it is active. `ACTIVE` is a leaf lock: `f` only reads or records
+/// state, with no I/O or caller code, so the panic hook can always take it.
+fn session<R>(id: SessionId, f: impl FnOnce(&mut Session) -> R) -> io::Result<R> {
+    active()
+        .as_mut()
+        .filter(|s| s.id == id)
+        .map(f)
+        .ok_or_else(|| io::Error::other("crossterm session is not active"))
 }
 
 /// A session's id, unique to each [`CrosstermContext::init`].
@@ -116,32 +111,13 @@ impl Session {
         }
     }
 
-    fn turn_on(&mut self, out: &mut impl Write, mode: TerminalMode) -> io::Result<()> {
-        if self.is_on(mode) {
-            return Ok(());
-        }
-        // Bytes stuck from an earlier failure fail this first, so nothing more queues.
-        out.flush()?;
-        if let Err(err) = mode.write(out, true) {
-            // A failed flush may still send the escape; the rollback is best effort, and the
-            // enable's error is the one to report.
-            let _ = mode.write(out, false);
-            return Err(err);
-        }
-        match mode {
-            Kitty => self.kitty = KittyState::Enabled,
-            Paste | Mouse | Focus => self.modes.push(mode),
-        }
-        Ok(())
-    }
-
-    /// End the active session with this `id`, or for the panic hook (`None`) any. Holds stdout's
-    /// lock, then `ACTIVE`, throughout so a racing hook, `Drop`, `init` or draw cannot overtake it.
-    /// Every step is tried, as one can fail and the next still work; returns the first error.
+    /// End the active session with this `id`, or for the panic hook (`None`) any. Takes it out under
+    /// stdout's lock, which it holds through teardown, so a racing hook, `Drop`, `init` or draw
+    /// cannot overtake it. Every step is tried, as one can fail and the next still work; returns
+    /// the first error.
     fn end(id: Option<SessionId>) -> io::Result<()> {
         let mut out = stdout().lock();
-        let mut guard = active();
-        let Some(session) = guard.take_if(|s| id.is_none_or(|id| id == s.id)) else {
+        let Some(session) = active().take_if(|s| id.is_none_or(|id| id == s.id)) else {
             return Ok(());
         };
         let mut first_err = None;
@@ -165,10 +141,14 @@ impl Session {
 }
 
 /// The Ratatui backend of a [`CrosstermContext`]: crossterm's, writing to stdout, each call (and
-/// each [`io::Write`] call) under stdout's lock and the session's. Once its session has ended (a
-/// caught panic, a replacement), every call returns an error before it writes or queries anything.
-/// It buffers nothing of its own; bytes that std's stdout buffer keeps after a failed write (a
-/// full non-blocking stdout) are std's, and a later flush of stdout can send them, as before.
+/// each [`io::Write`] call) under stdout's lock while its session is active. Once its session has
+/// ended (a caught panic, a replacement), every call returns an error before it writes or queries
+/// anything. It buffers no output of its own; bytes that std's stdout buffer keeps after a failed
+/// write (a full non-blocking stdout) are std's, and a later flush of stdout can send them, as
+/// before. `draw` collects the cells into a `Vec` (an allocation per draw) before it takes stdout,
+/// so the iterator, which may be caller code, never runs under that lock; it is consumed even if
+/// the draw then fails. A coordinate of `u16::MAX`, in `draw` or `set_cursor_position`, fails with
+/// [`io::ErrorKind::InvalidInput`], as crossterm cannot move there.
 #[derive(Debug)]
 pub struct SessionBackend {
     id: SessionId,
@@ -177,16 +157,30 @@ pub struct SessionBackend {
 }
 
 impl SessionBackend {
-    /// Runs `f` on stdout if this session is active, holding the locks throughout; muted, nothing.
+    /// Runs `f` on stdout if this session is active, holding stdout's lock throughout; muted,
+    /// nothing. No session can end or begin while stdout is held.
     fn gate<R: Default>(
         &mut self,
-        f: impl FnOnce(&mut StdoutLock<'static>) -> io::Result<R>,
+        f: impl FnOnce(&mut CrosstermBackend<&mut StdoutLock<'static>>) -> io::Result<R>,
     ) -> io::Result<R> {
         if self.muted {
             return Ok(R::default());
         }
-        output(self.id, |out, _| f(out))
+        let mut out = stdout().lock();
+        session(self.id, |_| ())?;
+        f(&mut CrosstermBackend::new(&mut out))
     }
+}
+
+/// Crossterm's `MoveTo` adds one to each coordinate, which overflows at `u16::MAX`.
+fn movable(x: u16, y: u16) -> io::Result<Position> {
+    if x == u16::MAX || y == u16::MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cannot move the cursor to u16::MAX",
+        ));
+    }
+    Ok(Position { x, y })
 }
 
 impl Write for SessionBackend {
@@ -195,7 +189,7 @@ impl Write for SessionBackend {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.gate(|out| out.flush())
+        self.gate(|out| Write::flush(out))
     }
 }
 
@@ -206,28 +200,38 @@ impl Backend for SessionBackend {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
-        self.gate(|out| CrosstermBackend::new(out).draw(content))
+        // Refuse before advancing the iterator, then run it before taking stdout: caller code that
+        // catches its own panic must not resume under the lock the hook restored with.
+        if !self.muted {
+            session(self.id, |_| ())?;
+        }
+        let cells: Vec<_> = content
+            .map(|(x, y, cell)| movable(x, y).map(|_| (x, y, cell)))
+            .collect::<io::Result<_>>()?;
+        self.gate(|out| out.draw(cells.into_iter()))
     }
 
     fn append_lines(&mut self, n: u16) -> io::Result<()> {
-        self.gate(|out| CrosstermBackend::new(out).append_lines(n))
+        self.gate(|out| out.append_lines(n))
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
-        self.gate(|out| CrosstermBackend::new(out).hide_cursor())
+        self.gate(|out| out.hide_cursor())
     }
 
     fn show_cursor(&mut self) -> io::Result<()> {
-        self.gate(|out| CrosstermBackend::new(out).show_cursor())
+        self.gate(|out| out.show_cursor())
     }
 
-    /// Crossterm queries the cursor through stdout, under the locks held here.
+    /// Crossterm queries the cursor through stdout, under the lock held here.
     fn get_cursor_position(&mut self) -> io::Result<Position> {
-        self.gate(|out| CrosstermBackend::new(out).get_cursor_position())
+        self.gate(|out| out.get_cursor_position())
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
-        self.gate(|out| CrosstermBackend::new(out).set_cursor_position(position))
+        let Position { x, y } = position.into();
+        let position = movable(x, y)?;
+        self.gate(|out| out.set_cursor_position(position))
     }
 
     fn clear(&mut self) -> io::Result<()> {
@@ -235,7 +239,7 @@ impl Backend for SessionBackend {
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
-        self.gate(|out| CrosstermBackend::new(out).clear_region(clear_type))
+        self.gate(|out| out.clear_region(clear_type))
     }
 
     fn size(&self) -> io::Result<Size> {
@@ -252,12 +256,12 @@ impl Backend for SessionBackend {
 
     #[cfg(feature = "scrolling-regions")]
     fn scroll_region_up(&mut self, region: std::ops::Range<u16>, n: u16) -> io::Result<()> {
-        self.gate(|out| CrosstermBackend::new(out).scroll_region_up(region, n))
+        self.gate(|out| out.scroll_region_up(region, n))
     }
 
     #[cfg(feature = "scrolling-regions")]
     fn scroll_region_down(&mut self, region: std::ops::Range<u16>, n: u16) -> io::Result<()> {
-        self.gate(|out| CrosstermBackend::new(out).scroll_region_down(region, n))
+        self.gate(|out| out.scroll_region_down(region, n))
     }
 }
 
@@ -272,10 +276,12 @@ impl Backend for SessionBackend {
 /// See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
 ///
 /// Once its session has ended, it writes nothing more by any path (see [`SessionBackend`]). All its
-/// output, and the panic hook's restore, takes stdout's lock first, so a thread that panics while
-/// holding it (in a `print!`, say) still restores. A thread that holds `stdout().lock()` while it
-/// waits for a thread that panics deadlocks, as that hook needs the lock. A hook on another thread
-/// also waits for a cursor query or Kitty probe in progress, which waits for the terminal's reply.
+/// output, and the panic hook's restore, holds stdout's lock throughout; the session lock is only
+/// taken briefly inside it, never across I/O or caller code. So a panic inside a draw, or on a
+/// thread that holds stdout's lock (in a `print!`, say), still restores. A thread that holds
+/// `stdout().lock()` while it waits for a thread that panics deadlocks, as that hook needs the
+/// lock. A hook on another thread also waits for a cursor query or Kitty probe in progress, which
+/// waits for the terminal's reply.
 #[derive(Resource, Deref, DerefMut, Debug)]
 pub struct CrosstermContext {
     #[deref]
@@ -295,9 +301,9 @@ impl CrosstermContext {
         }
         let id = SessionId(NEXT_ID.fetch_add(1, Ordering::Relaxed));
         let terminal = Terminal::new(SessionBackend { id, muted: false })?;
+        // No session can begin or end while stdout is held: this check holds to the publish.
         let mut out = stdout().lock();
-        let mut guard = active();
-        if guard.is_some() {
+        if active().is_some() {
             return Err("a crossterm session is already active".into());
         }
         let raw = !terminal::is_raw_mode_enabled()?;
@@ -310,7 +316,7 @@ impl CrosstermContext {
             }
             return Err(err.into());
         }
-        *guard = Some(Session {
+        *active() = Some(Session {
             id,
             raw,
             modes: Vec::new(),
@@ -323,15 +329,26 @@ impl CrosstermContext {
     /// This context's session id while it owns the active session; a caught panic can end it early.
     pub(crate) fn active_id(&self) -> Option<SessionId> {
         // The only error is that this session is not active.
-        self.session(|_| Ok(self.id)).ok()
+        session(self.id, |s| s.id).ok()
     }
 
-    fn session<R>(&self, f: impl FnOnce(&mut Session) -> io::Result<R>) -> io::Result<R> {
-        active()
-            .as_mut()
-            .filter(|s| s.id == self.id)
-            .ok_or_else(|| io::Error::other("crossterm session is not active"))
-            .and_then(f)
+    /// Turns `mode` on, with `out` held throughout: `ACTIVE` only to read, then record, the state.
+    fn turn_on(&self, out: &mut StdoutLock<'static>, mode: TerminalMode) -> io::Result<()> {
+        if session(self.id, |s| s.is_on(mode))? {
+            return Ok(());
+        }
+        // Bytes stuck from an earlier failure fail this first, so nothing more queues.
+        out.flush()?;
+        if let Err(err) = mode.write(out, true) {
+            // A failed flush may still send the escape; the rollback is best effort, and the
+            // enable's error is the one to report.
+            let _ = mode.write(out, false);
+            return Err(err);
+        }
+        session(self.id, |s| match mode {
+            Kitty => s.kitty = KittyState::Enabled,
+            Paste | Mouse | Focus => s.modes.push(mode),
+        })
     }
 
     /// Turns on each of `modes` not yet on, in order, and returns each mode's first failure in the
@@ -343,14 +360,14 @@ impl CrosstermContext {
                 // Crossterm cannot read pastes on Windows.
                 Paste if cfg!(windows) => Ok(()),
                 Kitty => self.enable_kitty_protocol().map(drop),
-                Paste | Mouse | Focus => output(self.id, |out, s| s.turn_on(out, mode)),
+                Paste | Mouse | Focus => self.turn_on(&mut stdout().lock(), mode),
             };
             // Kitty is optional: only a failed push, once the probe found it, is reported.
             let report = |s: &mut Session| {
-                Ok((mode != Kitty || s.kitty == KittyState::Supported) && s.reported.insert(mode))
+                (mode != Kitty || s.kitty == KittyState::Supported) && s.reported.insert(mode)
             };
             if let Err(error) = result
-                && self.session(report).is_ok_and(|r| r)
+                && session(self.id, report).is_ok_and(|r| r)
             {
                 failed.push(TerminalModeFailed { mode, error });
             }
@@ -359,33 +376,35 @@ impl CrosstermContext {
     }
 
     fn enabled(&self, mode: TerminalMode) -> bool {
-        self.session(|s| Ok(s.is_on(mode))).is_ok_and(|on| on)
+        session(self.id, |s| s.is_on(mode)).is_ok_and(|on| on)
     }
 
     /// Enable the Kitty keyboard protocol if supported; returns whether it is enabled. The terminal
     /// is probed once per session: a failed probe, which may have waited for a reply, returns its
     /// error, and later calls return `Ok(false)` without probing again, unless the probe failed
-    /// because output would block. The probe holds the session's locks, so no restore can come
-    /// between it and the push; a panic hook on another thread waits for it.
+    /// because output would block. The probe holds stdout's lock, so no restore can come between it
+    /// and the push; a panic hook on another thread waits for it.
     pub fn enable_kitty_protocol(&self) -> io::Result<bool> {
-        output(self.id, |out, s| {
-            if s.kitty == KittyState::Unprobed {
-                // Bytes stuck from an earlier failure fail this first, as for the enables.
-                out.flush()?;
-                let probe = terminal::supports_keyboard_enhancement();
-                if !matches!(&probe, Err(err) if err.kind() == io::ErrorKind::WouldBlock) {
-                    s.kitty = match probe {
-                        Ok(true) => KittyState::Supported,
-                        Ok(false) | Err(_) => KittyState::Unsupported,
-                    };
-                }
-                probe?;
+        let mut out = stdout().lock();
+        if session(self.id, |s| s.kitty)? == KittyState::Unprobed {
+            // Bytes stuck from an earlier failure fail this first, as for the enables.
+            out.flush()?;
+            let probe = terminal::supports_keyboard_enhancement();
+            if !matches!(&probe, Err(err) if err.kind() == io::ErrorKind::WouldBlock) {
+                let probed = match probe {
+                    Ok(true) => KittyState::Supported,
+                    Ok(false) | Err(_) => KittyState::Unsupported,
+                };
+                session(self.id, |s| s.kitty = probed)?;
             }
-            match s.kitty {
-                KittyState::Unprobed | KittyState::Unsupported => Ok(false),
-                KittyState::Supported | KittyState::Enabled => s.turn_on(out, Kitty).map(|()| true),
+            probe?;
+        }
+        match session(self.id, |s| s.kitty)? {
+            KittyState::Unprobed | KittyState::Unsupported => Ok(false),
+            KittyState::Supported | KittyState::Enabled => {
+                self.turn_on(&mut out, Kitty).map(|()| true)
             }
-        })
+        }
     }
 
     /// Whether this session has the Kitty keyboard protocol enabled.
@@ -400,12 +419,12 @@ impl CrosstermContext {
         if cfg!(windows) {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        output(self.id, |out, s| s.turn_on(out, Paste))
+        self.turn_on(&mut stdout().lock(), Paste)
     }
 
     /// Enable focus reporting for this session.
     pub fn enable_focus_reporting(&self) -> io::Result<()> {
-        output(self.id, |out, s| s.turn_on(out, Focus))
+        self.turn_on(&mut stdout().lock(), Focus)
     }
 
     /// Whether this session reports focus changes.
@@ -415,7 +434,7 @@ impl CrosstermContext {
 
     /// Enable mouse capture for this session.
     pub fn enable_mouse_capture(&self) -> io::Result<()> {
-        output(self.id, |out, s| s.turn_on(out, Mouse))
+        self.turn_on(&mut stdout().lock(), Mouse)
     }
 
     /// Whether this session captures mouse input.

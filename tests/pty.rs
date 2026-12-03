@@ -21,11 +21,11 @@ fn main() {
 mod scenario {
     use std::{
         alloc::{GlobalAlloc, Layout, System},
-        io::{Write, stdin},
+        io::{ErrorKind::InvalidInput, Write, stdin},
         panic, process,
         sync::{
             Barrier,
-            atomic::{AtomicUsize, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         thread,
     };
@@ -474,6 +474,7 @@ mod scenario {
                     refused.push(old.backend_mut().flush().is_err());
                 };
                 stale(&mut old, &mut refused);
+                std::io::stdout().flush().expect("flushed");
                 eprint!("<STALE-END>");
                 // The same again, and its `Drop`, with a replacement session live and in paste mode.
                 let new = CrosstermContext::init().expect("a replacement session");
@@ -481,6 +482,7 @@ mod scenario {
                 eprint!("<NEW-BEGIN>");
                 stale(&mut old, &mut refused);
                 drop(old);
+                std::io::stdout().flush().expect("flushed");
                 eprint!("<NEW-END>");
                 drop(new);
                 assert_eq!(refused, [true; 20], "a stale write reported success");
@@ -489,19 +491,56 @@ mod scenario {
                 // A thread panics holding stdout's lock while a draw waits for it: its hook still
                 // restores, and the draw fails. A draw locking the session first would hang here.
                 let mut context = CrosstermContext::init().expect("a context");
-                let barrier = Barrier::new(2);
+                let (barrier, rendered) = (Barrier::new(2), AtomicBool::new(false));
+                let stat = std::fs::read_link("/proc/thread-self")
+                    .map(|task| std::path::Path::new("/proc").join(task).join("stat"));
                 thread::scope(|scope| {
                     let holder = scope.spawn(|| {
                         let _out = std::io::stdout().lock();
                         barrier.wait();
-                        thread::sleep(std::time::Duration::from_millis(300));
+                        while !rendered.load(Ordering::Acquire) {
+                            thread::yield_now();
+                        }
+                        // Past its render, the drawer sleeps only on stdout's lock: wait for that.
+                        if cfg!(target_os = "linux") {
+                            let stat = stat.as_ref().expect("a tid");
+                            while !std::fs::read_to_string(stat).is_ok_and(|s| s.contains(") S ")) {
+                                thread::yield_now();
+                            }
+                        } else {
+                            thread::sleep(std::time::Duration::from_millis(300));
+                        }
                         panic!("panic holding stdout");
                     });
                     barrier.wait();
-                    let drawn = context.draw(|frame| frame.render_widget("late", frame.area()));
+                    let drawn = context.draw(|_| rendered.store(true, Ordering::Release));
                     assert!(drawn.is_err(), "drew into an ended session");
                     holder.join().expect_err("the intended panic");
                 });
+            }
+            "dispatch_panic" => {
+                use ratatui::{backend::Backend, buffer::Cell};
+                let (mut context, cell) = (CrosstermContext::init().expect("init"), Cell::new("x"));
+                // Crossterm cannot move to `u16::MAX`: refused, where it would overflow.
+                let max = |r: std::io::Result<()>| r.is_err_and(|e| e.kind() == InvalidInput);
+                assert!(max(context.set_cursor_position((u16::MAX, 0))));
+                let edge = [(0, u16::MAX, &cell)].into_iter();
+                assert!(max(context.backend_mut().draw(edge)));
+                // Caught in `next`, a panic ends the session: no byte of the draw may follow.
+                #[cfg(panic = "unwind")]
+                {
+                    let cells = (0..1).map(|x| {
+                        panic::catch_unwind(|| panic!("caught in next")).expect_err("caught");
+                        eprint!("<CAUGHT>");
+                        (x, 0, &cell)
+                    });
+                    assert!(context.backend_mut().draw(cells).is_err());
+                    std::io::stdout().flush().expect("flushed");
+                    eprint!("<DRAWN>");
+                    context = CrosstermContext::init().expect("a new context");
+                }
+                // The driver's reply to this query underflows crossterm's parser, in dispatch.
+                unreachable!("no panic: {:?}", context.get_cursor_position());
             }
             "rollback" => {
                 // Stdout is a closed pipe: init fails writing `EnterAlternateScreen`; failing the
