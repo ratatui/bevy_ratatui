@@ -36,8 +36,10 @@ mod scenario {
         prelude::*,
     };
     use bevy_ratatui::{
-        ContextSystems, CrosstermContext, TerminalKeysPlugin, TerminalMousePlugin, TerminalPlugins,
-        context::TerminalContextPlugin,
+        ContextSystems, CrosstermContext, TerminalContextPlugin, TerminalKeysPlugin,
+        TerminalMode::{self, Focus, Kitty, Mouse, Paste},
+        TerminalMousePlugin, TerminalPlugins,
+        event::TerminalModeFailed,
     };
 
     fn report(phase: &str) {
@@ -211,8 +213,8 @@ mod scenario {
             "mouse_sessions" => mouse_sessions(),
             "key_sessions" => key_sessions(),
             "capture_retry" => {
-                // Stdout is a non-blocking pipe: the driver fills it, so enabling focus fails,
-                // without a panic, and is rolled back; capture, behind those stuck bytes, adds none.
+                // Stdout is a non-blocking pipe: the driver fills it, so enabling capture fails,
+                // without a panic, and is rolled back; focus, behind those stuck bytes, adds none.
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, TerminalMousePlugin))
                     .insert_resource(CrosstermContext::init().expect("a context"));
@@ -222,26 +224,49 @@ mod scenario {
                 handshake("<FILL>");
                 app.update();
                 assert!(!captured(&app), "captured into a full pipe");
+                assert_eq!(failed(&mut app), [Mouse, Focus]);
                 handshake("<DRAIN>");
-                // Send the stuck focus bytes, so capture alone fails next: rolled back once, then
-                // refused while its own bytes are stuck. Without that refusal, 80 bytes per update
+                // Send the stuck bytes, so capture fails next: rolled back once, then refused
+                // while its own bytes are stuck. Without that refusal, 80 bytes per update
                 // overflow stdout's 1024-byte buffer on the 13th, which drops a rollback.
                 std::io::stdout().flush().expect("a drained pipe");
                 handshake("<FILL>");
                 for _ in 0..15 {
                     app.update();
+                    assert_eq!(failed(&mut app), [], "reported again in the session");
                 }
                 assert!(!captured(&app), "captured into a full pipe");
                 handshake("<DRAIN>");
                 app.update();
                 assert!(captured(&app), "capture not retried");
+                assert_eq!(failed(&mut app), []);
+                // Focus is retried too: on a session with capture on, it fails, then comes on.
+                drop(app.world_mut().remove_resource::<CrosstermContext>());
+                let context = CrosstermContext::init().expect("a resumed context");
+                context.enable_mouse_capture().expect("mouse");
+                app.insert_resource(context);
+                let focus = |app: &App| {
+                    app.world()
+                        .resource::<CrosstermContext>()
+                        .focus_reporting_enabled()
+                };
+                handshake("<FILL>");
+                app.update();
+                assert!(!focus(&app), "focus into a full pipe");
+                assert_eq!(failed(&mut app), [Focus], "not reported in a new session");
+                handshake("<DRAIN>");
+                // The driver checks that the failed enable was rolled back before this retry.
+                std::io::stdout().flush().expect("a drained pipe");
+                handshake("<ROLLED-BACK>");
+                app.update();
+                assert!(focus(&app), "focus not retried");
             }
             "modes_retry" => {
-                // The same for the session modes of contexts the app inserted. In the first, paste
-                // fails and is rolled back, and Kitty is refused behind it; both are retried.
+                // The same for the session modes. In the first, which the plugin creates, paste
+                // goes on and the pipe fills while Kitty is probed, so Kitty is rolled back,
+                // reported once from `PreStartup`, then retried without another probe.
                 let mut app = App::new();
-                app.add_plugins((MinimalPlugins, plugins(true, false)))
-                    .insert_resource(CrosstermContext::init().expect("a context"));
+                app.add_plugins((MinimalPlugins, plugins(true, false)));
                 app.finish();
                 let kitty = |app: &App| app.world().resource::<CrosstermContext>().kitty_enabled();
                 // Kitty turned on by a retry, within the same session, must reach the key
@@ -252,9 +277,12 @@ mod scenario {
                         .resource::<bevy_ratatui::translation::Detected>();
                     detected.key_release
                 };
-                handshake("<FILL>");
+                eprint!("<FILL-AT-QUERY>");
                 app.update();
                 assert!(!kitty(&app), "Kitty into a full pipe");
+                assert_eq!(failed(&mut app), [Kitty, Focus], "Kitty push not reported");
+                app.update();
+                assert_eq!(failed(&mut app), []);
                 handshake("<DRAIN>");
                 app.update();
                 assert!(kitty(&app), "Kitty not retried");
@@ -262,13 +290,14 @@ mod scenario {
                     releases(&app),
                     "Kitty retried but key releases not detected"
                 );
-                // In the second, paste goes on and the pipe fills while Kitty is probed, so Kitty
-                // is rolled back, then retried without another probe.
+                // In the second, which the app inserts, paste fails and is rolled back, and Kitty
+                // is refused behind it; both are retried.
                 drop(app.world_mut().remove_resource::<CrosstermContext>());
                 app.insert_resource(CrosstermContext::init().expect("a resumed context"));
-                eprint!("<FILL-AT-QUERY>");
+                handshake("<FILL>");
                 app.update();
                 assert!(!kitty(&app), "Kitty into a full pipe");
+                assert_eq!(failed(&mut app), [Paste, Focus], "Kitty reported unprobed");
                 handshake("<DRAIN>");
                 app.update();
                 assert!(kitty(&app), "Kitty not retried");
@@ -285,6 +314,7 @@ mod scenario {
                 handshake("<FILL>");
                 app.update();
                 assert!(!kitty(&app), "Kitty into a full pipe");
+                assert_eq!(failed(&mut app), [Focus], "an unwritten probe reported");
                 handshake("<DRAIN>");
                 app.update();
                 assert!(kitty(&app), "Kitty probe not retried");
@@ -444,16 +474,18 @@ mod scenario {
         use std::time::Duration;
 
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, plugins(false, false)));
+        app.add_plugins((MinimalPlugins, plugins(false, true)));
         app.finish();
         app.update();
-        // A session the app resumes by hand gets bracketed paste before its first poll: the driver
-        // pastes on that first update, after `InputSet::Pre` and before the poll.
+        // A session the app resumes by hand gets paste, capture and focus before its first poll:
+        // the driver pastes on that first update, after `InputSet::Pre` and before the poll.
         drop(app.world_mut().remove_resource::<CrosstermContext>());
         app.insert_resource(CrosstermContext::init().expect("a resumed context"));
         app.add_systems(
             PreUpdate,
-            (|| {
+            (|context: Res<CrosstermContext>| {
+                assert!(context.mouse_enabled(), "capture off at the poll");
+                assert!(context.focus_reporting_enabled(), "focus off at the poll");
                 eprint!("<SEND-PASTE>");
                 assert!(event::poll(Duration::from_secs(5)).expect("driver input"));
             })
@@ -679,6 +711,13 @@ mod scenario {
             app.update();
             released(&app, "ended", false);
         }
+    }
+
+    fn failed(app: &mut App) -> Vec<TerminalMode> {
+        let mut failed = app
+            .world_mut()
+            .resource_mut::<Messages<TerminalModeFailed>>();
+        failed.drain().map(|failed| failed.mode).collect()
     }
 
     fn plugins(kitty: bool, mouse: bool) -> PluginGroupBuilder {

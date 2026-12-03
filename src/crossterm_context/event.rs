@@ -1,11 +1,11 @@
 //! Terminal events, read from crossterm and sent as Bevy messages.
-use std::time::Duration;
+use std::{io, time::Duration};
 
-use bevy::{app::AppExit, prelude::*};
+use bevy::{app::AppExit, input::InputSystems, prelude::*};
 use ratatui::crossterm::event::{self, Event::Key, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::Size;
 
-use crate::context::CrosstermContext;
+use crate::{CrosstermContext, TerminalMode};
 
 /// Reads terminal events in `PreUpdate`, only while a [`CrosstermContext`] owns the terminal, and
 /// sends each as a [`CrosstermMessage`] and as the message for its kind.
@@ -29,13 +29,16 @@ impl Plugin for EventPlugin {
             .add_message::<FocusMessage>()
             .add_message::<ResizeMessage>()
             .add_message::<PasteMessage>()
-            .add_message::<CrosstermMessage>();
+            .add_message::<CrosstermMessage>()
+            .add_message::<TerminalModeFailed>();
 
         configure_input_sets(app);
         app.add_systems(
             PreUpdate,
             crossterm_event_system
-                .run_if(|ctx: Option<Res<CrosstermContext>>| ctx.is_some_and(|c| c.is_active()))
+                .run_if(|ctx: Option<Res<CrosstermContext>>| {
+                    ctx.and_then(|c| c.active_id()).is_some()
+                })
                 .in_set(InputSet::EmitCrossterm),
         );
 
@@ -45,14 +48,16 @@ impl Plugin for EventPlugin {
     }
 }
 
-fn configure_input_sets(app: &mut App) {
+/// Orders the input sets, with Bevy's input systems between `EmitBevy` and `Post`; every plugin
+/// that uses them calls it, and calling it twice is harmless.
+pub(crate) fn configure_input_sets(app: &mut App) {
     app.configure_sets(
         PreUpdate,
         (
             InputSet::Pre,
             InputSet::EmitCrossterm,
-            InputSet::EmitBevy,
-            InputSet::Post,
+            InputSet::EmitBevy.before(InputSystems),
+            InputSet::Post.after(InputSystems),
         )
             .chain(),
     );
@@ -99,6 +104,19 @@ pub struct ResizeMessage(pub Size);
 /// Text was pasted into the terminal.
 #[derive(Message, Deref, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct PasteMessage(pub String);
+
+/// Turning on a session's [`TerminalMode`] failed (into a full pipe, say); it is retried each
+/// update. Written once per mode per active session, in `PreStartup` or [`InputSet::Pre`]; quiet
+/// with no active session, for paste on Windows, and for a Kitty probe that fails, cannot be
+/// written or finds no support (a failed push after a positive probe is reported). A paste failure
+/// in the plugin's `PreStartup` is that system's error instead, and no context is installed.
+#[derive(Message, Debug)]
+pub struct TerminalModeFailed {
+    /// The mode that did not turn on.
+    pub mode: TerminalMode,
+    /// Its first write error in the session.
+    pub error: io::Error,
+}
 
 /// Reads pending crossterm events and sends them as Bevy messages. A batch ends after a focus
 /// change, so input on either side of it is handled on separate frames.

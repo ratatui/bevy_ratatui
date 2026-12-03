@@ -57,7 +57,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
     )
     out, snaps, queries, deadline = b"", [], 0, time.monotonic() + 45
     sent_keys = sent_paste = False
-    pending = filled = fills = query_fills = drains = 0
+    pending = filled = fills = query_fills = drains = rollbacks = 0
 
     def slurp():
         nonlocal out
@@ -111,6 +111,12 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
             drains += 1
             while filled:
                 filled -= len(os.read(pipe[0], filled))
+            os.write(master, b"\n")
+        if pipe and out.count(b"<ROLLED-BACK>") > rollbacks:
+            rollbacks += 1
+            slurp()
+            focus = re.findall(re.escape(FOCUS_ON) + b"|" + re.escape(FOCUS_OFF), out.rsplit(ENTER, 1)[-1])
+            check(scenario, focus == [FOCUS_ON, FOCUS_OFF], f"focus not rolled back before its retry: {focus!r}")
             os.write(master, b"\n")
         for _ in range(out.count(b"<PENDING>") - pending):
             os.write(master, b"!x\n")
@@ -214,7 +220,7 @@ check("abort", rc == ABORTED and out.find(LEAVE) < out.find(b"<USER-HOOK>"), "ho
 out, rc, *_ = scenario("hook_after")
 check("hook_after", b"<LATE-HOOK>" in out and PANIC in out, "late hook not preserved")
 
-out, rc, *_ = scenario("paste", sessions=2)
+out, rc, *_ = scenario("paste", mouse=True, sessions=2)
 check("paste", rc == 0, f"paste did not arrive as one message without keys: {out!r}")
 
 out, rc, *_ = scenario("forwarding", kitty=True)
@@ -258,11 +264,11 @@ def retry(name, kitty, counts):
     return out
 
 
-# Focus once (not retried), capture twice: rolled back, then retried.
-retry("capture_retry", False, {(MOUSE_ON, MOUSE_OFF): 2, (FOCUS_ON, FOCUS_OFF): 1})
-# Three sessions: paste rolled back with Kitty refused behind it, then both on; paste on with Kitty
-# rolled back, then Kitty on; with paste on, a probe that would block, then Kitty on. A completed
-# probe is not repeated in its session.
+# Capture rolled back twice, then on, then on by hand; focus on, then rolled back and retried.
+retry("capture_retry", False, {(MOUSE_ON, MOUSE_OFF): 4, (FOCUS_ON, FOCUS_OFF): 3})
+# Three sessions: the plugin's, paste on with Kitty rolled back, then Kitty on; paste rolled back
+# with Kitty refused behind it, then both on; with paste on, a probe that would block, then Kitty
+# on. A completed probe is not repeated in its session.
 out = retry("modes_retry", True, {(PASTE_ON, PASTE_OFF): 4, (PUSH, POP): 4})
 check("modes_retry", out.count(QUERY) == 4, f"{out.count(QUERY)} Kitty probes, not 1 + 1 + 2")
 

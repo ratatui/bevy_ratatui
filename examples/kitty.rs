@@ -5,9 +5,7 @@ use bevy::{
     app::{AppExit, ScheduleRunnerPlugin},
     prelude::*,
 };
-use bevy_ratatui::{
-    TerminalKeysPlugin, TerminalPlugins, context::CrosstermContext, event::KeyMessage,
-};
+use bevy_ratatui::{CrosstermContext, TerminalKeysPlugin, TerminalPlugins, event::KeyMessage};
 use ratatui::crossterm::event::KeyEventKind;
 use ratatui::text::Text;
 

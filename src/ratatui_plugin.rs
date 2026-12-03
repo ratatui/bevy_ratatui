@@ -29,7 +29,7 @@ impl RatatuiContext<'_> {
         }
         #[cfg(feature = "crossterm")]
         if let Some(ctx) = &mut self.terminal {
-            if !ctx.is_active() {
+            if ctx.active_id().is_none() {
                 return Err("terminal session is not active".into());
             }
             return Ok(ctx.draw(render)?);

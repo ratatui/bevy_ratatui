@@ -11,10 +11,10 @@ use bevy::{
 };
 use ratatui::crossterm::event::{KeyCode as TermKey, KeyEvent, KeyEventKind, KeyModifiers as Mods};
 
-use super::{Detected, ReleaseKey, Staged, build_shared, finish_shared, focus_lost, mapping};
+use super::{Detected, ReleaseKey, Staged, TerminalInput, build_shared, finish_shared, mapping};
 use crate::{
-    context::CrosstermContext,
-    event::{FocusMessage, InputSet, KeyMessage},
+    CrosstermContext, TerminalMode,
+    event::{InputSet, KeyMessage},
 };
 
 /// Terminal keys as Bevy keyboard input, forwarded in `PreUpdate` as the
@@ -28,7 +28,7 @@ pub struct TerminalKeysPlugin;
 
 impl Plugin for TerminalKeysPlugin {
     fn build(&self, app: &mut App) {
-        build_shared(app);
+        build_shared(app, &[TerminalMode::Focus]);
         app.add_message::<KeyMessage>()
             .init_resource::<ReleaseKey>()
             .init_resource::<Detected>()
@@ -138,14 +138,12 @@ impl Held {
     /// Releases the selected holds and strips the flags of released native modifiers.
     fn release(&mut self, select: impl Fn(&mut Down) -> bool, out: &mut Vec<KeyboardInput>) {
         let mut stripped = Mods::empty();
-        // A synthetic modifier is only dropped while the real one owning its key is pressed.
-        let mut real = Vec::new();
+        let (start, mut synthetic) = (out.len(), false);
         for d in self.0.extract_if(.., select) {
-            if let Role::Native(bit, _) = d.role {
-                stripped |= bit;
-            }
-            if !matches!(d.role, Role::Synthetic(_)) {
-                real.push(d.press.clone());
+            match d.role {
+                Role::Native(bit, _) => stripped |= bit,
+                Role::Synthetic(_) => synthetic = true,
+                Role::Key(..) => {}
             }
             out.push(KeyboardInput {
                 state: ButtonState::Released,
@@ -154,12 +152,16 @@ impl Held {
                 ..d.press
             });
         }
-        // Bevy releases the key code and logical key outright, so re-press any hold sharing one.
-        for d in &self.0 {
-            if real
-                .iter()
-                .any(|up| up.key_code == d.press.key_code || up.logical_key == d.press.logical_key)
-            {
+        // Bevy releases the key code and logical key outright, so re-press any hold sharing one
+        // with a real release. A synthetic modifier is only dropped while the real one owning its
+        // key is pressed, so it re-presses nothing: a call that releases one releases only those
+        // (`sync_modifiers`) or every hold (`release_all`).
+        let end = out.len();
+        for d in self.0.iter().filter(|_| !synthetic) {
+            let shared = |up: &KeyboardInput| {
+                up.key_code == d.press.key_code || up.logical_key == d.press.logical_key
+            };
+            if out.get(start..end).into_iter().flatten().any(shared) {
                 out.push(KeyboardInput {
                     text: None,
                     repeat: true,
@@ -306,54 +308,41 @@ struct Keyboard {
     staged: Staged<KeyEvent>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn forward_keys(
     mut keyboard: Local<Keyboard>,
-    context: Option<Res<CrosstermContext>>,
-    mut keys: MessageReader<KeyMessage>,
-    mut focus: MessageReader<FocusMessage>,
+    mut input: TerminalInput<KeyMessage>,
     mut output: MessageWriter<KeyboardInput>,
     mut focus_lost_out: MessageWriter<KeyboardFocusLost>,
     time: Res<Time<Real>>,
     timer: Res<ReleaseKey>,
     mut detected: ResMut<Detected>,
 ) {
-    let lost = focus_lost(&mut focus);
-
     let keyboard = &mut *keyboard;
     keyboard.frame = keyboard.frame.wrapping_add(1);
     let frame = Stamp(keyboard.frame, time.elapsed());
     let held = &mut keyboard.held;
     let mut edges = Vec::new();
+    let mut begin = input.begin(&mut keyboard.staged);
+    // The Windows console reports releases without Kitty; no session reports none.
+    let kitty = || begin.context.is_some_and(CrosstermContext::kitty_enabled);
+    let releases = || keyboard.staged.session.is_some() && (cfg!(windows) || kitty());
 
     // A new session, or none, releases every hold.
-    if keyboard.staged.follow(context.as_deref(), &mut keys) {
+    if begin.changed {
         held.release_all(&mut edges);
         output.write_batch(edges.drain(..));
         detected.set_if_neq(Detected {
-            // The Windows console reports releases without Kitty; no session reports none.
-            key_release: keyboard.staged.session.is_some()
-                && (cfg!(windows)
-                    || context
-                        .as_deref()
-                        .is_some_and(CrosstermContext::kitty_enabled)),
+            key_release: releases(),
         });
-    } else if keyboard.staged.session.is_some()
-        && !detected.key_release
-        && context
-            .as_deref()
-            .is_some_and(CrosstermContext::kitty_enabled)
-    {
+    } else if !detected.key_release && releases() {
         // Kitty turned on later in the same session, by a retried enable.
         detected.key_release = true;
     }
 
-    let (pending, flush) = keyboard.staged.take(keys.len(), lost);
-    let mut events = pending.into_iter().chain(keys.read().map(|m| m.0));
     // Stays empty while flushing, so nothing is staged or deferred then.
     let mut out: Vec<KeyboardInput> = Vec::new();
     let mut staged = Held::default();
-    while let Some(event) = events.next() {
+    while let Some(event) = begin.events.next() {
         let observed = Detected {
             key_release: detected.key_release || event.kind != KeyEventKind::Press,
         };
@@ -367,11 +356,11 @@ fn forward_keys(
         if stage && edges.iter().any(|edge| staged.hides(edge, &out, frame.0)) {
             std::mem::swap(&mut staged, held);
             keyboard.staged.pending.push(event);
-            keyboard.staged.pending.extend(events);
+            keyboard.staged.pending.extend(&mut begin.events);
             break;
         }
         detected.set_if_neq(observed);
-        if flush {
+        if begin.flush {
             output.write_batch(edges.drain(..));
         } else {
             out.append(&mut edges);
@@ -400,11 +389,11 @@ fn forward_keys(
         &mut out,
     );
     held.sync_modifiers(frame, true, &mut out);
-    if lost {
+    if begin.lost {
         held.release_all(&mut out);
     }
     output.write_batch(out);
-    if lost {
+    if begin.lost {
         focus_lost_out.write(KeyboardFocusLost);
     }
 }
