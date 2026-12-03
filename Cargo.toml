@@ -15,7 +15,7 @@ keywords = ["cli", "ratatui", "terminal", "tui", "bevy"]
 exclude = ["assets/"]
 
 [package.metadata.docs.rs]
-features = ["windowed", "scrolling-regions"]
+features = ["windowed"]
 
 [dependencies]
 bevy = { version = "0.20.0", default-features = false }
@@ -106,7 +106,16 @@ debug-assertions = false
 default = ["crossterm"]
 # One backend (`crossterm` or `windowed`) is required. Both enable `bevy/std` so
 # Bevy uses its standard-library clock rather than the non-std tick fallback.
-crossterm = ["ratatui/crossterm", "bevy/std", "bevy/keyboard", "bevy/mouse"]
+# Both backends turn on Ratatui's scrolling regions, so this crate's backends always implement the
+# scroll methods that Ratatui's extended backend trait then requires, whatever else in the build
+# enables `ratatui/scrolling-regions` (Cargo unifies the feature).
+crossterm = [
+  "ratatui/crossterm",
+  "ratatui/scrolling-regions",
+  "bevy/std",
+  "bevy/keyboard",
+  "bevy/mouse",
+]
 # The windowed backend renders the Ratatui buffer into a texture on the GPU
 # with `bevy_terminal` and displays it in a window, using Bevy's built-in
 # default monospace font (ASCII coverage, paired with procedural box-drawing,
@@ -120,6 +129,8 @@ crossterm = ["ratatui/crossterm", "bevy/std", "bevy/keyboard", "bevy/mouse"]
 # both Linux window protocols, WebGL2 on the web, and multithreading.
 windowed = [
   "dep:bevy_terminal_ratatui",
+  "bevy_terminal_ratatui/scrolling-regions",
+  "ratatui/scrolling-regions",
   # platform
   "bevy/std",
   "bevy/multi_threaded",
@@ -139,11 +150,4 @@ windowed = [
   # `ImageNode` / `Node` used to present the texture
   "bevy/bevy_ui",
   "bevy/bevy_ui_render",
-]
-# Ratatui's extended backend trait, whose scroll methods every backend in the
-# build must then implement: enabling `ratatui/scrolling-regions` directly would
-# leave the windowed backend without them.
-scrolling-regions = [
-  "ratatui/scrolling-regions",
-  "bevy_terminal_ratatui?/scrolling-regions",
 ]

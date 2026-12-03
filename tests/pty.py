@@ -56,7 +56,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
         preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
     )
     out, snaps, queries, deadline = b"", [], 0, time.monotonic() + 45
-    sent_keys = sent_paste = False
+    sent_keys = sent_paste = sent_cursor = False
     pending = filled = fills = query_fills = drains = rollbacks = 0
 
     def slurp():
@@ -118,6 +118,8 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
             focus = re.findall(re.escape(FOCUS_ON) + b"|" + re.escape(FOCUS_OFF), out.rsplit(ENTER, 1)[-1])
             check(scenario, focus == [FOCUS_ON, FOCUS_OFF], f"focus not rolled back before its retry: {focus!r}")
             os.write(master, b"\n")
+        if scenario == "dispatch_panic" and not sent_cursor and b"\x1b[6n" in out:  # Row 0: underflows.
+            sent_cursor = os.write(master, b"\x1b[0;1R")
         for _ in range(out.count(b"<PENDING>") - pending):
             os.write(master, b"!x\n")
             pending += 1
@@ -155,10 +157,10 @@ def check(scenario, condition, what):
 def session(scenario, out, before, after, kitty, mouse, sessions):
     # `TerminalPlugins` forwards keys by default, which turns focus reporting on for each session
     # that reaches an update: none of the hand-made sessions here, nor `suspend`'s first one.
-    focus = {"suspend": 1, "stale": 0, "stale_leak": 0, "race": 0}.get(scenario, sessions)
+    focus = {"suspend": 1, "stale": 0, "stale_leak": 0, "stale_write": 0, "lock_order": 0, "dispatch_panic": 0, "race": 0}.get(scenario, sessions)
     # `TerminalContextPlugin` enables paste on every session, including those the app inserts; these
     # scenarios make theirs by hand without it (`stale` opts in by hand).
-    paste = {"stale_leak": 0, "race": 0}.get(scenario, sessions)
+    paste = {"stale_leak": 0, "stale_write": sessions - 1, "lock_order": 0, "dispatch_panic": 0, "race": 0}.get(scenario, sessions)
     modes = {PUSH: (POP, sessions if kitty else 0), MOUSE_ON: (MOUSE_OFF, sessions if mouse else 0),
              FOCUS_ON: (FOCUS_OFF, focus), PASTE_ON: (PASTE_OFF, paste)}
     check(scenario, after, "termios not restored to exact baseline")
@@ -298,6 +300,24 @@ check(
     rc == ABORTED or not any(off in out[second:stale] for off in (LEAVE, POP, MOUSE_OFF, PASTE_OFF, SHOW)),
     "stale drop wrote to the new session",
 )
+
+# Not a byte from a context whose session ended mid-render, with no session or a replacement live.
+out, rc, *_ = scenario("stale_write", sessions=2)
+check("stale_write", rc == ABORTED or out.rfind(ENTER) < out.find(b"<NEW-BEGIN>") < out.rfind(LEAVE),
+      "no replacement session around the stale writes")
+for first, last in ((b"<STALE-BEGIN>", b"<STALE-END>"), (b"<NEW-BEGIN>", b"<NEW-END>")):
+    begin, end = out.find(first), out.find(last)
+    check("stale_write", rc == ABORTED or (rc == 0 and -1 < begin < end), f"a stale write succeeded: {out!r}")
+    check("stale_write", rc == ABORTED or out[begin + len(first):end] == b"",
+          f"stale context wrote: {out[begin:end + len(last)]!r}")
+if sys.platform.startswith("linux"):  # The exact rendezvous reads the drawer's `/proc` stat.
+    out, rc, *_ = scenario("lock_order")
+    check("lock_order", rc in (0, ABORTED) and b"panic holding stdout" in out, f"unexpected exit {rc}: {out!r}")
+out, rc, *_ = scenario("dispatch_panic", sessions=2)
+# The overflow message is crossterm 0.29's cursor-reply parser; an upgrade that fixes it fails here.
+caught, drawn = out.find(b"<CAUGHT>"), out.find(b"<DRAWN>")
+check("dispatch_panic", b"subtract with overflow" in out and (rc == ABORTED or rc == 101 and -1 < caught < drawn
+      and out[caught + 8:drawn] == b""), f"exit {rc}, no panic in dispatch, or wrote after the restore: {out!r}")
 
 out, rc, *_ = scenario("stale_leak", sessions=8)
 check("stale_leak", rc in (0, ABORTED), f"stale drops leaked their buffers: {out!r}")
