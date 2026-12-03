@@ -32,7 +32,10 @@ impl PluginGroup for TerminalPlugins {
 /// not as key input (nor as Bevy `KeyboardInput` when forwarding), and the Kitty protocol if
 /// enabled: a session this plugin creates as it starts, and one the app inserts (on resuming from a
 /// suspend, say) in [`InputSet::Pre`] of its first update, before it is polled; a failed write is
-/// retried each update, and its first failure in a session is a [`TerminalModeFailed`] message.
+/// retried each update. A paste failure as this plugin creates its session is that system's error,
+/// and no context is installed; otherwise a mode's first failure in an active session is a
+/// [`TerminalModeFailed`] message, except paste on Windows (not tried) and a Kitty probe that
+/// fails, cannot be written or finds no support (a failed push after a positive probe is reported).
 /// Turning off `enable_kitty_protocol` keeps paste: omit this plugin to opt out of both. Mouse
 /// capture belongs to [`TerminalMousePlugin`](crate::TerminalMousePlugin).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

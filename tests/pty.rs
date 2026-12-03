@@ -262,11 +262,11 @@ mod scenario {
                 assert!(focus(&app), "focus not retried");
             }
             "modes_retry" => {
-                // The same for the session modes of contexts the app inserted. In the first, paste
-                // fails and is rolled back, and Kitty is refused behind it; both are retried.
+                // The same for the session modes. In the first, which the plugin creates, paste
+                // goes on and the pipe fills while Kitty is probed, so Kitty is rolled back,
+                // reported once from `PreStartup`, then retried without another probe.
                 let mut app = App::new();
-                app.add_plugins((MinimalPlugins, plugins(true, false)))
-                    .insert_resource(CrosstermContext::init().expect("a context"));
+                app.add_plugins((MinimalPlugins, plugins(true, false)));
                 app.finish();
                 let kitty = |app: &App| app.world().resource::<CrosstermContext>().kitty_enabled();
                 // Kitty turned on by a retry, within the same session, must reach the key
@@ -277,10 +277,12 @@ mod scenario {
                         .resource::<bevy_ratatui::translation::Detected>();
                     detected.key_release
                 };
-                handshake("<FILL>");
+                eprint!("<FILL-AT-QUERY>");
                 app.update();
                 assert!(!kitty(&app), "Kitty into a full pipe");
-                assert_eq!(failed(&mut app), [Paste, Focus], "Kitty reported unprobed");
+                assert_eq!(failed(&mut app), [Kitty, Focus], "Kitty push not reported");
+                app.update();
+                assert_eq!(failed(&mut app), []);
                 handshake("<DRAIN>");
                 app.update();
                 assert!(kitty(&app), "Kitty not retried");
@@ -288,16 +290,14 @@ mod scenario {
                     releases(&app),
                     "Kitty retried but key releases not detected"
                 );
-                // In the second, paste goes on and the pipe fills while Kitty is probed, so Kitty
-                // is rolled back, then retried without another probe.
+                // In the second, which the app inserts, paste fails and is rolled back, and Kitty
+                // is refused behind it; both are retried.
                 drop(app.world_mut().remove_resource::<CrosstermContext>());
                 app.insert_resource(CrosstermContext::init().expect("a resumed context"));
-                eprint!("<FILL-AT-QUERY>");
+                handshake("<FILL>");
                 app.update();
                 assert!(!kitty(&app), "Kitty into a full pipe");
-                assert_eq!(failed(&mut app), [Kitty, Focus], "Kitty push not reported");
-                app.update();
-                assert_eq!(failed(&mut app), []);
+                assert_eq!(failed(&mut app), [Paste, Focus], "Kitty reported unprobed");
                 handshake("<DRAIN>");
                 app.update();
                 assert!(kitty(&app), "Kitty not retried");

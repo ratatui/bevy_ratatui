@@ -29,7 +29,8 @@ impl Plugin for EventPlugin {
             .add_message::<FocusMessage>()
             .add_message::<ResizeMessage>()
             .add_message::<PasteMessage>()
-            .add_message::<CrosstermMessage>();
+            .add_message::<CrosstermMessage>()
+            .add_message::<TerminalModeFailed>();
 
         configure_input_sets(app);
         app.add_systems(
@@ -105,10 +106,15 @@ pub struct ResizeMessage(pub Size);
 pub struct PasteMessage(pub String);
 
 /// Turning on a session's [`TerminalMode`] failed (into a full pipe, say); it is retried each
-/// update. Written once per mode per session, in `PreStartup` or [`InputSet::Pre`].
+/// update. Written once per mode per active session, in `PreStartup` or [`InputSet::Pre`]; quiet
+/// with no active session, for paste on Windows, and for a Kitty probe that fails, cannot be
+/// written or finds no support (a failed push after a positive probe is reported). A paste failure
+/// in the plugin's `PreStartup` is that system's error instead, and no context is installed.
 #[derive(Message, Debug)]
 pub struct TerminalModeFailed {
+    /// The mode that did not turn on.
     pub mode: TerminalMode,
+    /// Its first write error in the session.
     pub error: io::Error,
 }
 

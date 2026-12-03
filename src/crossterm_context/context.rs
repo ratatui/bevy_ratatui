@@ -43,9 +43,13 @@ pub(crate) struct SessionId(u64);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum TerminalMode {
+    /// Bracketed paste, so a paste arrives as one `PasteMessage`.
     Paste,
+    /// The Kitty keyboard protocol, if the terminal supports it.
     Kitty,
+    /// Mouse capture.
     Mouse,
+    /// Focus reporting.
     Focus,
 }
 
@@ -245,10 +249,11 @@ impl CrosstermContext {
             };
             // Kitty is optional: only a failed push, once the probe found it, is reported.
             let report = |s: &mut Session| {
-                let reportable = mode != Kitty || s.kitty == KittyState::Supported;
-                Ok(result.is_err() && reportable && s.reported.insert(mode))
+                Ok((mode != Kitty || s.kitty == KittyState::Supported) && s.reported.insert(mode))
             };
-            if let (Ok(true), Err(error)) = (self.session(report), result) {
+            if let Err(error) = result
+                && self.session(report).is_ok_and(|r| r)
+            {
                 failed.push(TerminalModeFailed { mode, error });
             }
         }
