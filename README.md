@@ -136,9 +136,8 @@ Bevy's.
 
   Features only compile backends. Add `TerminalPlugins` with `MinimalPlugins` or
   `WindowedPlugins` with `DefaultPlugins`. Try `cargo run --example demo --features windowed -- --windowed`, then omit `--windowed` to run the same binary in a terminal.
-- `scrolling-regions`: Ratatui's scrolling regions for every backend. Use this
-  rather than `ratatui/scrolling-regions`, which leaves the windowed backend
-  without the methods Ratatui then requires.
+- Both backends turn on Ratatui's `scrolling-regions` feature, so an application
+  or another crate may enable `ratatui/scrolling-regions` freely.
 
 ## see also
 

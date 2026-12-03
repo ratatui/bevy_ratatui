@@ -119,6 +119,6 @@ jobs:
       - name: cargo doc (windowed)
         run: cargo doc --locked --no-deps --no-default-features --features windowed
       - name: cargo doc (docs.rs features)
-        run: cargo doc --locked --no-deps --features windowed,scrolling-regions
+        run: cargo doc --locked --no-deps --features windowed
       - name: cargo doc (all-features)
         run: cargo doc --locked --no-deps --all-features

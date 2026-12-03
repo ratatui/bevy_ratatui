@@ -259,12 +259,10 @@ impl Backend for SessionBackend {
         Write::flush(self)
     }
 
-    #[cfg(feature = "scrolling-regions")]
     fn scroll_region_up(&mut self, region: std::ops::Range<u16>, n: u16) -> io::Result<()> {
         self.gate(|out| out.scroll_region_up(region, n))
     }
 
-    #[cfg(feature = "scrolling-regions")]
     fn scroll_region_down(&mut self, region: std::ops::Range<u16>, n: u16) -> io::Result<()> {
         self.gate(|out| out.scroll_region_down(region, n))
     }
