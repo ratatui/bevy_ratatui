@@ -41,6 +41,7 @@ pub(crate) struct SessionId(u64);
 /// A terminal mode that the plugins turn on for each session, in this order, as their docs say, and
 /// that the session turns off at teardown.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum TerminalMode {
     Paste,
     Kitty,
