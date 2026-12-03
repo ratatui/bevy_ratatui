@@ -1,6 +1,6 @@
 use std::{
     io::{self, Write, stderr, stdout},
-    mem, panic,
+    panic,
     sync::{
         Mutex, MutexGuard, Once,
         atomic::{AtomicU64, Ordering},
@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use ratatui::{
     Terminal,
     backend::{Backend, ClearType, CrosstermBackend, WindowSize},
-    buffer::{Buffer, Cell},
+    buffer::Cell,
     crossterm::{
         ExecutableCommand, QueueableCommand, cursor,
         event::{
@@ -21,9 +21,9 @@ use ratatui::{
             EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags,
             PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
         },
-        terminal::{self, Clear, EnterAlternateScreen, LeaveAlternateScreen},
+        terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
     },
-    layout::{Position, Rect, Size},
+    layout::{Position, Size},
 };
 
 static ACTIVE: Mutex<Option<Session>> = Mutex::new(None);
@@ -149,33 +149,30 @@ impl Session {
             .and_then(|()| restore.queue(cursor::Show).map(drop));
         let mut out = stdout().lock();
         let sent = out.write_all(&restore).and_then(|()| out.flush());
-        let raw = if session.raw {
-            terminal::disable_raw_mode()
-        } else {
-            Ok(())
-        };
+        let raw = session
+            .raw
+            .then(terminal::disable_raw_mode)
+            .unwrap_or(Ok(()));
         queued.and(sent).and(raw)
     }
 }
 
-/// The unsent bytes past which a [`SessionBackend`] drops them.
+/// The unsent bytes past which a [`SessionBackend`] refuses more.
 const MAX_HELD: usize = 1 << 20;
+type Queue<'a> = CrosstermBackend<&'a mut Vec<u8>>;
 
 /// The Ratatui backend of a [`CrosstermContext`]: crossterm's, over a writer (its [`io::Write`])
 /// that holds the bytes until a flush, then sends them only while the context's session is
 /// active. Once that session has ended (a caught panic, a replacement), every write is dropped
-/// with an error, and the cursor is not queried. If stdout stays stuck with over 1 MiB unsent,
-/// those bytes are dropped with an error too, and the next frame clears and repaints the screen.
+/// with an error, and the cursor is not queried. Over 1 MiB unsent, a draw, command or write
+/// retries them, then fails with `WouldBlock` if stdout is still stuck, queuing nothing; Ratatui
+/// redraws a refused frame's changes. At most 1 MiB plus one frame's diff (or write) is held.
 #[derive(Debug)]
 pub struct SessionBackend {
     id: SessionId,
     buf: Vec<u8>,
     /// Set as its context drops: Ratatui's own `Drop` follows, and must write nothing.
     muted: bool,
-    /// Whether held bytes were dropped, and so the next frame repaints `screen`.
-    redraw: bool,
-    /// The screen as drawn: a backend cannot reset Ratatui's buffers.
-    screen: Buffer,
 }
 
 impl SessionBackend {
@@ -198,23 +195,28 @@ impl SessionBackend {
             }
             out.flush()
         })();
-        if self.buf.len() > MAX_HELD {
-            self.buf.clear();
-            self.redraw = true;
-        }
         session.stuck = !self.buf.is_empty();
         sent
     }
 
-    /// Crossterm's backend over this one's writer, built per call to keep its fields in reach.
-    fn crossterm(&mut self) -> CrosstermBackend<&mut Self> {
-        CrosstermBackend::new(self)
+    /// The held bytes, to queue more; over the cap, a failed retry refuses before anything queues.
+    fn held(&mut self) -> io::Result<&mut Vec<u8>> {
+        if self.buf.len() > MAX_HELD {
+            Write::flush(self)?;
+        }
+        Ok(&mut self.buf)
+    }
+
+    /// Queues a crossterm command whole (the cap is checked once), then flushes.
+    fn command(&mut self, f: impl FnOnce(&mut Queue) -> io::Result<()>) -> io::Result<()> {
+        f(&mut CrosstermBackend::new(self.held()?))?;
+        Write::flush(self)
     }
 }
 
 impl Write for SessionBackend {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.buf.extend_from_slice(bytes);
+        self.held()?.extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -234,36 +236,22 @@ impl Backend for SessionBackend {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
-        let screen = &mut self.screen;
-        let content = content.inspect(|&(x, y, cell)| {
-            if let Some(drawn) = screen.cell_mut((x, y)) {
-                drawn.clone_from(cell);
-            }
-        });
-        // Drawing only queues, so straight into the held bytes.
-        if !mem::take(&mut self.redraw) {
-            return CrosstermBackend::new(&mut self.buf).draw(content);
-        }
-        content.for_each(drop);
-        self.buf.queue(Clear(terminal::ClearType::All))?;
-        let blank = Buffer::empty(self.screen.area);
-        CrosstermBackend::new(&mut self.buf).draw(blank.diff(&self.screen).into_iter())
+        CrosstermBackend::new(self.held()?).draw(content)
     }
 
     fn append_lines(&mut self, n: u16) -> io::Result<()> {
-        self.crossterm().append_lines(n)
+        self.command(|c| c.append_lines(n))
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
-        self.crossterm().hide_cursor()
+        self.command(|c| c.hide_cursor())
     }
 
     fn show_cursor(&mut self) -> io::Result<()> {
-        self.crossterm().show_cursor()
+        self.command(|c| c.show_cursor())
     }
 
-    /// Crossterm queries through its own stdout, past the writer: this checks the session (and
-    /// sends what the writer holds) first, and holds `ACTIVE` across the query.
+    /// Crossterm queries via stdout: check the session, send what is held, and hold `ACTIVE`.
     fn get_cursor_position(&mut self) -> io::Result<Position> {
         let mut guard = active();
         self.send(&mut guard)?;
@@ -271,7 +259,7 @@ impl Backend for SessionBackend {
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
-        self.crossterm().set_cursor_position(position)
+        self.command(|c| c.set_cursor_position(position))
     }
 
     fn clear(&mut self) -> io::Result<()> {
@@ -279,10 +267,7 @@ impl Backend for SessionBackend {
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
-        if clear_type == ClearType::All {
-            self.screen = Buffer::empty(Rect::from(self.size()?));
-        }
-        self.crossterm().clear_region(clear_type)
+        self.command(|c| c.clear_region(clear_type))
     }
 
     fn size(&self) -> io::Result<Size> {
@@ -290,7 +275,7 @@ impl Backend for SessionBackend {
     }
 
     fn window_size(&mut self) -> io::Result<WindowSize> {
-        self.crossterm().window_size()
+        CrosstermBackend::new(io::sink()).window_size()
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -299,12 +284,12 @@ impl Backend for SessionBackend {
 
     #[cfg(feature = "scrolling-regions")]
     fn scroll_region_up(&mut self, region: std::ops::Range<u16>, n: u16) -> io::Result<()> {
-        self.crossterm().scroll_region_up(region, n)
+        self.command(|c| c.scroll_region_up(region, n))
     }
 
     #[cfg(feature = "scrolling-regions")]
     fn scroll_region_down(&mut self, region: std::ops::Range<u16>, n: u16) -> io::Result<()> {
-        self.crossterm().scroll_region_down(region, n)
+        self.command(|c| c.scroll_region_down(region, n))
     }
 }
 
@@ -339,13 +324,10 @@ impl CrosstermContext {
             return Err("a crossterm session is already active".into());
         }
         let id = SessionId(NEXT_ID.fetch_add(1, Ordering::Relaxed));
-        let screen = Buffer::empty(Rect::from(CrosstermBackend::new(io::sink()).size()?));
         let terminal = Terminal::new(SessionBackend {
             id,
             buf: Vec::new(),
             muted: false,
-            redraw: false,
-            screen,
         })?;
         let mut guard = active();
         if guard.is_some() {

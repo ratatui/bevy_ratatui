@@ -265,9 +265,11 @@ def retry(name, kitty, counts):
 
 
 # Capture rolled back twice, then on, then on by hand; focus on, then rolled back and retried.
-# Then 2 MiB held for a full pipe are dropped, not sent, and the next frame repaints `kept`.
+# Then a write and a frame past the held cap are refused, and all held bytes arrive in order.
 out = retry("capture_retry", False, {(MOUSE_ON, MOUSE_OFF): 4, (FOCUS_ON, FOCUS_OFF): 3})
-check("capture_retry", out.count(b"kept") == 2 and b" " * 64 not in out, "held bytes not dropped and repainted")
+held, pipe = b"".join(b"%06d," % i for i in range(160_000)), re.sub(rb"<[^>]*>", b"", out)
+check("capture_retry", -1 < pipe.find(b"kept") < pipe.find(held) < pipe.find(b"done"), "held bytes lost")
+check("capture_retry", b"<REFUSED>" not in out and b"lost" not in out, "refused bytes queued")
 # Three sessions: the plugin's, paste on with Kitty rolled back, then Kitty on; paste rolled back
 # with Kitty refused behind it, then both on; with paste on, a probe that would block, then Kitty
 # on. A completed probe is not repeated in its session.

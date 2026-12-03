@@ -21,7 +21,7 @@ fn main() {
 mod scenario {
     use std::{
         alloc::{GlobalAlloc, Layout, System},
-        io::{Write, stdin},
+        io::{ErrorKind::WouldBlock, Write, stdin},
         panic, process,
         sync::{
             Barrier,
@@ -260,15 +260,23 @@ mod scenario {
                 handshake("<ROLLED-BACK>");
                 app.update();
                 assert!(focus(&app), "focus not retried");
-                // Bytes held past the cap are dropped, and the next frame repaints the screen.
+                // Past the held cap, writes and draws are refused unqueued; held bytes all arrive.
                 let mut context = app.world_mut().resource_mut::<CrosstermContext>();
-                let kept = |frame: &mut ratatui::Frame| frame.render_widget("kept", frame.area());
-                context.draw(kept).expect("drawn");
+                let text = |t| move |f: &mut ratatui::Frame| f.render_widget(t, f.area());
+                context.draw(text("kept")).expect("drawn");
                 handshake("<FILL>");
-                let held = context.backend_mut().write_all(&vec![b' '; 2 << 20]);
-                assert!(held.and_then(|()| context.backend_mut().flush()).is_err());
+                let held: String = (0..160_000).map(|i| format!("{i:06},")).collect();
+                let backend = context.backend_mut();
+                backend.write_all(held.as_bytes()).expect("under the cap");
+                assert!(backend.flush().is_err(), "flushed into a full pipe");
+                assert_eq!(backend.write(b"<REFUSED>").unwrap_err().kind(), WouldBlock);
+                assert_eq!(context.draw(text("lost")).unwrap_err().kind(), WouldBlock);
                 handshake("<DRAIN>");
-                context.draw(kept).expect("redrawn");
+                while let Err(err) = context.backend_mut().flush() {
+                    assert_eq!(err.kind(), WouldBlock);
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
+                context.draw(text("done")).expect("drawn after the drain");
             }
             "modes_retry" => {
                 // The same for the session modes. In the first, which the plugin creates, paste
@@ -445,7 +453,6 @@ mod scenario {
                 use bevy::ecs::system::RunSystemOnce;
                 use bevy_ratatui::RatatuiContext;
                 use ratatui::widgets::Widget;
-
                 // A live frame hides the cursor, so Ratatui's own `Drop` will try to show it.
                 let mut live = CrosstermContext::init().expect("a context");
                 live.draw(|_| {}).expect("drawn");
@@ -467,10 +474,7 @@ mod scenario {
                 let mut refused = vec![world.run_system_once(draw(true)).expect("ran")];
                 refused.push(world.run_system_once(draw(false)).expect("ran"));
                 let mut old = world.remove_resource::<CrosstermContext>().expect("stale");
-                refused.push(
-                    old.draw(|frame| frame.render_widget("direct", frame.area()))
-                        .is_err(),
-                );
+                refused.push(old.draw(|f| f.render_widget("direct", f.area())).is_err());
                 let area = old.current_buffer_mut().area;
                 "applied".render(area, old.current_buffer_mut());
                 refused.push(old.apply_buffer_with_cursor(Some(default())).is_err());
