@@ -14,9 +14,10 @@
 //! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
 //! every held key and button. Both plugins turn on focus reporting for each session, including a
 //! context the app inserted. When the session ends or another replaces it, the key plugin releases
-//! every held key, drops staged keys and sets [`Detected`] from whether Kitty is on at the new
-//! session's first update (so Kitty enabled during `Startup` is seen); a suspend never leaves a key
-//! pressed. Suspend or replace a context in `Update`, after the frame's input has been forwarded.
+//! every held key, drops staged keys and sets [`Detected`] from whether the new session reports key
+//! releases: the Windows console always does, other terminals when Kitty is on at the session's
+//! first update (so Kitty enabled during `Startup` is seen); a suspend never leaves a key pressed.
+//! Suspend or replace a context in `Update`, after the frame's input has been forwarded.
 //!
 //! Terminals without key releases (no Kitty protocol, for example xterm) report a held key only as
 //! repeated presses: under the default [`ReleaseKey::Immediate`] it turns off and on at each gap

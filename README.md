@@ -45,7 +45,7 @@ fn draw_system(mut context: RatatuiContext) -> Result {
 Read input with Bevy's own types in either backend: `ButtonInput<KeyCode>`,
 `KeyboardInput`, `ButtonInput<MouseButton>`, `MouseButtonInput` and
 `MouseWheel`, plus `bevy_ratatui::MouseCell`, the terminal cell under the mouse.
-A window gets Bevy's input from Bevy, and `MouseCell` from `WindowedPlugins`. In
+A window gets Bevy's input from Bevy, and `MouseCell` from `WindowedPlugin`. In
 a terminal, `TerminalPlugins` forwards keys by default; add `TerminalMousePlugin`
 for the mouse, which turns on mouse capture for every session and inserts
 `MouseCell`. Plugin order does not matter (a loop that calls `App::update` by
@@ -76,17 +76,21 @@ fn draw(cell: Res<MouseCell>, mut context: RatatuiContext) -> Result {
 
 To count presses, read `KeyboardInput` or `MouseButtonInput` messages with
 `ButtonState::Pressed`, and skip `KeyboardInput` with `repeat` for one action
-per key press. `ButtonInput::pressed` stays true while a button is held, and
-misses a press released within its frame (`just_pressed` still sees it, so the
-[mouse](examples/mouse.rs) example paints on `pressed || just_pressed`). A
-terminal wheel step is one `MouseScrollUnit::Line` of ±1, while a window
-forwards winit's deltas, which may be pixels.
+per key press. `!repeat` filters the repeats a terminal reports or this crate
+recognizes: on terminals without key releases, an autorepeat that arrives after
+an `Immediate` release looks like a fresh press. `ButtonInput::pressed` stays
+true while a button is held, and misses a press released within its frame
+(`just_pressed` still sees it, so the [mouse](examples/mouse.rs) example paints
+on `pressed || just_pressed`). A terminal wheel step is one
+`MouseScrollUnit::Line` of ±1, while a window forwards winit's deltas, which may
+be pixels.
 
-**Held keys:** terminals without key releases (no Kitty protocol, for example
-xterm) report a held key only as repeated presses. Under the default
-`ReleaseKey::Immediate`, such a key turns off and on at each gap between
-repeats. For steady holds, insert a `ReleaseKey::Duration` longer than the
-terminal's repeat delay, or use a terminal with the Kitty protocol.
+**Held keys:** the Windows console always reports key releases. Terminals
+without them (no Kitty protocol, for example xterm) report a held key only as
+repeated presses. Under the default `ReleaseKey::Immediate`, such a key turns
+off and on at each gap between repeats. For steady holds, insert a
+`ReleaseKey::Duration` longer than the terminal's repeat delay, or use a
+terminal with the Kitty protocol.
 
 To read only the raw crossterm messages in `bevy_ratatui::event`, opt out of
 forwarding with `TerminalPlugins.build().disable::<TerminalKeysPlugin>()`

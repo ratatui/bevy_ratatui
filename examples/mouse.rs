@@ -99,15 +99,16 @@ fn input(
             MouseScrollUnit::Pixel => step.y / 20.0,
         };
     }
-    while canvas.scroll.abs() >= 1.0 {
-        let line = canvas.scroll.signum();
-        canvas.scroll -= line;
-        if line > 0.0 {
-            canvas.colors.rotate_left(1);
-        } else {
-            canvas.colors.rotate_right(1);
-        }
+    // Whole lines turn the colors and the fraction is kept; a non-finite delta is dropped.
+    if !canvas.scroll.is_finite() {
+        canvas.scroll = 0.0;
     }
+    let lines = canvas.scroll.trunc();
+    canvas.scroll -= lines;
+    let len = canvas.colors.len();
+    canvas
+        .colors
+        .rotate_left(lines.rem_euclid(len as f32) as usize % len);
     // `None` while the mouse is over no cell.
     let Some(cell) = cell.0 else {
         return;

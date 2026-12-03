@@ -331,8 +331,9 @@ fn forward_keys(
         held.release_all(&mut edges);
         output.write_batch(edges.drain(..));
         detected.set_if_neq(Detected {
-            // The Windows console reports releases without Kitty.
-            key_release: cfg!(windows) || context.is_some_and(|context| context.kitty_enabled()),
+            // The Windows console reports releases without Kitty; no session reports none.
+            key_release: keyboard.staged.session.is_some()
+                && (cfg!(windows) || context.is_some_and(|context| context.kitty_enabled())),
         });
     }
 

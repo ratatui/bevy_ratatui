@@ -121,9 +121,9 @@ fn only_the_mouse_plugin_gives_a_cell_and_mouse_input_and_it_works_alone() {
         (vec![MouseButton::Left], Some((1, 1)))
     );
 
-    // Both plugins name one window.
+    // Both plugins name one window, the placeholder.
     let (keys, buttons) = windows(&mut app());
-    assert!(keys.len() == 1 && keys == buttons);
+    assert!(keys == [Entity::PLACEHOLDER] && keys == buttons);
 }
 
 #[test]

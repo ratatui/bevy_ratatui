@@ -211,8 +211,8 @@ mod scenario {
             "mouse_sessions" => mouse_sessions(),
             "key_sessions" => key_sessions(),
             "capture_retry" => {
-                // Stdout is a non-blocking pipe: the driver fills it, so enabling capture and focus
-                // fails, without a panic; once it is drained, capture is retried.
+                // Stdout is a non-blocking pipe: the driver fills it, so enabling focus fails,
+                // without a panic, and is rolled back; capture, behind those stuck bytes, adds none.
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, TerminalMousePlugin))
                     .insert_resource(CrosstermContext::init().expect("a context"));
@@ -223,8 +223,66 @@ mod scenario {
                 app.update();
                 assert!(!captured(&app), "captured into a full pipe");
                 handshake("<DRAIN>");
+                // Send the stuck focus bytes, so capture alone fails next: rolled back once, then
+                // refused while its own bytes are stuck. Without that refusal, 80 bytes per update
+                // overflow stdout's 1024-byte buffer on the 13th, which drops a rollback.
+                std::io::stdout().flush().expect("a drained pipe");
+                handshake("<FILL>");
+                for _ in 0..15 {
+                    app.update();
+                }
+                assert!(!captured(&app), "captured into a full pipe");
+                handshake("<DRAIN>");
                 app.update();
                 assert!(captured(&app), "capture not retried");
+            }
+            "modes_retry" => {
+                // The same for the session modes of contexts the app inserted. In the first, paste
+                // fails and is rolled back, and Kitty is refused behind it; both are retried.
+                let mut app = App::new();
+                app.add_plugins((MinimalPlugins, plugins(true, false)))
+                    .insert_resource(CrosstermContext::init().expect("a context"));
+                app.finish();
+                let kitty = |app: &App| app.world().resource::<CrosstermContext>().kitty_enabled();
+                handshake("<FILL>");
+                app.update();
+                assert!(!kitty(&app), "Kitty into a full pipe");
+                handshake("<DRAIN>");
+                app.update();
+                assert!(kitty(&app), "Kitty not retried");
+                // In the second, paste goes on and the pipe fills while Kitty is probed, so Kitty
+                // is rolled back, then retried without another probe.
+                drop(app.world_mut().remove_resource::<CrosstermContext>());
+                app.insert_resource(CrosstermContext::init().expect("a resumed context"));
+                eprint!("<FILL-AT-QUERY>");
+                app.update();
+                assert!(!kitty(&app), "Kitty into a full pipe");
+                handshake("<DRAIN>");
+                app.update();
+                assert!(kitty(&app), "Kitty not retried");
+                // In the third, with paste already on, the probe itself cannot be written, so it
+                // is retried.
+                drop(app.world_mut().remove_resource::<CrosstermContext>());
+                let context = CrosstermContext::init().expect("a resumed context");
+                context.enable_bracketed_paste().expect("paste");
+                app.insert_resource(context);
+                handshake("<FILL>");
+                app.update();
+                assert!(!kitty(&app), "Kitty into a full pipe");
+                handshake("<DRAIN>");
+                app.update();
+                assert!(kitty(&app), "Kitty probe not retried");
+            }
+            "silent" => {
+                // A terminal that never answers the Kitty probe: it costs one timeout, startup goes
+                // on without Kitty, and the probe is not repeated.
+                let mut app = App::new();
+                app.add_plugins((MinimalPlugins, plugins(true, false)));
+                app.finish();
+                for _ in 0..3 {
+                    app.update();
+                }
+                assert!(!app.world().resource::<CrosstermContext>().kitty_enabled());
             }
             "suspend" => {
                 use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
@@ -361,7 +419,7 @@ mod scenario {
     fn paste() {
         use bevy_ratatui::{
             crossterm::event,
-            event::{KeyMessage, PasteMessage},
+            event::{InputSet, KeyMessage, PasteMessage},
         };
         use std::time::Duration;
 
@@ -369,12 +427,20 @@ mod scenario {
         app.add_plugins((MinimalPlugins, plugins(false, false)));
         app.finish();
         app.update();
-        // A session the app resumes by hand gets bracketed paste before its first poll.
+        // A session the app resumes by hand gets bracketed paste before its first poll: the driver
+        // pastes on that first update, after `InputSet::Pre` and before the poll.
         drop(app.world_mut().remove_resource::<CrosstermContext>());
         app.insert_resource(CrosstermContext::init().expect("a resumed context"));
-        app.update();
-        eprint!("<SEND-PASTE>");
-        assert!(event::poll(Duration::from_secs(5)).expect("driver input"));
+        app.add_systems(
+            PreUpdate,
+            (|| {
+                eprint!("<SEND-PASTE>");
+                assert!(event::poll(Duration::from_secs(5)).expect("driver input"));
+            })
+            .run_if(bevy::ecs::schedule::common_conditions::run_once)
+            .after(InputSet::Pre)
+            .before(InputSet::EmitCrossterm),
+        );
         app.update();
         let world = app.world_mut();
         assert_eq!(

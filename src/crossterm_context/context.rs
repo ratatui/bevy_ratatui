@@ -37,6 +37,8 @@ struct Session {
     raw: bool,
     focus: bool,
     kitty: bool,
+    /// Whether the terminal supports Kitty, once probed.
+    kitty_supported: Option<bool>,
     mouse: bool,
     paste: bool,
 }
@@ -146,6 +148,7 @@ impl CrosstermContext {
             id,
             raw,
             kitty: false,
+            kitty_supported: None,
             focus: false,
             mouse: false,
             paste: false,
@@ -171,18 +174,46 @@ impl CrosstermContext {
             .and_then(f)
     }
 
-    /// Enable the Kitty keyboard protocol if supported; returns whether it is enabled.
+    /// Enable the Kitty keyboard protocol if supported; returns whether it is enabled. The terminal
+    /// is probed once per session: after a failed probe, which may have waited for a reply, this
+    /// returns `Ok(false)`, unless the probe failed because output would block.
     pub fn enable_kitty_protocol(&self) -> io::Result<bool> {
-        if self.session(|s| Ok(s.kitty))? {
+        let (enabled, supported) = self.session(|s| Ok((s.kitty, s.kitty_supported)))?;
+        if enabled {
             return Ok(true);
         }
-        // Probe without holding `ACTIVE` so a blocking terminal query cannot stall a panic hook.
-        if !terminal::supports_keyboard_enhancement()? {
+        let supported = match supported {
+            Some(supported) => supported,
+            None => {
+                // Bytes stuck from an earlier failure fail this first, as for the enables. Probe
+                // without holding `ACTIVE` so a blocking terminal query cannot stall a panic hook.
+                stdout().flush()?;
+                let probe = terminal::supports_keyboard_enhancement();
+                if !matches!(&probe, Err(err) if err.kind() == io::ErrorKind::WouldBlock) {
+                    let supported = probe.as_ref().is_ok_and(|&supported| supported);
+                    self.session(|s| {
+                        s.kitty_supported = Some(supported);
+                        Ok(())
+                    })?;
+                }
+                probe?
+            }
+        };
+        if !supported {
             return Ok(false);
         }
         self.session(|session| {
             if !session.kitty {
-                stdout().execute(PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::all()))?;
+                let mut out = stdout();
+                // Bytes stuck from an earlier failure fail this first, so nothing more queues.
+                out.flush()?;
+                if let Err(err) =
+                    out.execute(PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::all()))
+                {
+                    // A failed flush may still send the escape; the rollback is best effort.
+                    let _ = out.execute(PopKeyboardEnhancementFlags);
+                    return Err(err);
+                }
                 session.kitty = true;
             }
             Ok(true)
@@ -204,8 +235,10 @@ impl CrosstermContext {
         self.session(|session| {
             if !session.paste {
                 let mut out = stdout();
+                // Bytes stuck from an earlier failure fail this first, so nothing more queues.
+                out.flush()?;
                 if let Err(err) = out.execute(EnableBracketedPaste) {
-                    // A failed flush may still have sent the escape.
+                    // A failed flush may still send the escape; the rollback is best effort.
                     let _ = out.execute(DisableBracketedPaste);
                     return Err(err);
                 }
@@ -220,8 +253,10 @@ impl CrosstermContext {
         self.session(|session| {
             if !session.focus {
                 let mut out = stdout();
+                // Bytes stuck from an earlier failure fail this first, so nothing more queues.
+                out.flush()?;
                 if let Err(err) = out.execute(EnableFocusChange) {
-                    // A failed flush may still send the escape.
+                    // A failed flush may still send the escape; the rollback is best effort.
                     let _ = out.execute(DisableFocusChange);
                     return Err(err);
                 }
@@ -241,8 +276,10 @@ impl CrosstermContext {
         self.session(|session| {
             if !session.mouse {
                 let mut out = stdout();
+                // Bytes stuck from an earlier failure fail this first, so nothing more queues.
+                out.flush()?;
                 if let Err(err) = out.execute(EnableMouseCapture) {
-                    // A failed flush may still send the escape.
+                    // A failed flush may still send the escape; the rollback is best effort.
                     let _ = out.execute(DisableMouseCapture);
                     return Err(err);
                 }

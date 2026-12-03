@@ -3,7 +3,7 @@
 Usage: python3 tests/pty.py <test binary>. Works for both unwind and `-C panic=abort` builds.
 """
 
-import fcntl, os, re, select, signal, struct, subprocess, sys, termios, time
+import fcntl, itertools, os, re, select, signal, struct, subprocess, sys, termios, time
 
 def attrs(fd):
     *flags_and_speeds, cc = termios.tcgetattr(fd)
@@ -27,9 +27,12 @@ ABORTED = -signal.SIGABRT
 failures = []
 
 
-def run(scenario, kitty=False, stdout=None, env=None, pipe=None):
-    """`pipe` is the read and write end of a non-blocking pipe for stdout: read into the output,
-    filled on `<FILL>` so writes fail, and drained of the filler on `<DRAIN>`."""
+def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
+    """A `silent` terminal answers no queries.
+
+    `pipe` is the read and write end of a non-blocking pipe for stdout: read into the output,
+    filled on `<FILL>` (or, after `<FILL-AT-QUERY>`, as the next Kitty query arrives) so writes fail,
+    and drained of the filler on `<DRAIN>`."""
     master, slave = os.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     # Mutate VEOF to a non-default value so exact termios restoration is distinguished from reset.
@@ -54,12 +57,22 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None):
     )
     out, snaps, queries, deadline = b"", [], 0, time.monotonic() + 45
     sent_keys = sent_paste = False
-    pending = filled = fills = drains = 0
+    pending = filled = fills = query_fills = drains = 0
 
     def slurp():
         nonlocal out
         while pipe and not filled and select.select([pipe[0]], [], [], 0)[0]:
             out += os.read(pipe[0], 1 << 16)
+
+    def fill():
+        nonlocal filled
+        slurp()
+        for chunk in (4096, 1):
+            try:
+                while True:
+                    filled += os.write(pipe[1], b"\0" * chunk)
+            except BlockingIOError:
+                pass
 
     while time.monotonic() < deadline:
         slurp()
@@ -72,7 +85,6 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None):
                 break
             out += chunk
         elif child.poll() is not None:
-            slurp()
             while select.select([master], [], [], 0)[0]:
                 try:
                     chunk = os.read(master, 1 << 16)
@@ -93,13 +105,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None):
             sent_paste = True
         if pipe and out.count(b"<FILL>") > fills:
             fills += 1
-            slurp()
-            for chunk in (4096, 1):
-                try:
-                    while True:
-                        filled += os.write(pipe[1], b"\0" * chunk)
-                except BlockingIOError:
-                    pass
+            fill()
             os.write(master, b"\n")
         if pipe and out.count(b"<DRAIN>") > drains:
             drains += 1
@@ -109,7 +115,10 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None):
         for _ in range(out.count(b"<PENDING>") - pending):
             os.write(master, b"!x\n")
             pending += 1
-        for _ in range(out.count(QUERY) - queries):
+        for _ in range(0 if silent else out.count(QUERY) - queries):
+            if pipe and out.count(b"<FILL-AT-QUERY>") > query_fills:
+                query_fills += 1
+                fill()
             os.write(master, (b"\x1b[?0u" if kitty else b"") + b"\x1b[?62c")
             queries += 1
         for _ in range(out.count(b"<SNAP>") - len(snaps)):
@@ -118,6 +127,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None):
     else:
         child.kill()
         failures.append(f"{scenario}: timed out")
+    slurp()
     os.close(master)
     os.close(slave)
     rc = child.wait()
@@ -148,15 +158,25 @@ def session(scenario, out, before, after, kitty, mouse, sessions):
     check(scenario, after, "termios not restored to exact baseline")
     check(scenario, out.count(ENTER) == out.count(LEAVE) == sessions, "not one leave per enter")
     check(scenario, out.count(SHOW) == sessions, f"{out.count(SHOW)} cursor shows for {sessions} sessions")
-    # Sessions never overlap: a session with a mode turns it on once after its own enter, and off
-    # once before its leave.
-    setups = [setup.split(LEAVE, 1)[0] for setup in out.split(ENTER)[1:]]
+    # Sessions never overlap: each leaves, then shows the cursor, once.
+    chunks = out.split(ENTER)[1:]
+    check(scenario, all(chunk.count(LEAVE) == chunk.count(SHOW) == chunk.count(LEAVE + SHOW) == 1
+                        for chunk in chunks), "not one leave then show per session")
+    # A session with a mode turns it on once after its own enter, and off once before its leave.
+    setups = [chunk.split(LEAVE, 1)[0] for chunk in chunks]
     for on, (off, count) in modes.items():
         check(scenario, out.count(on) == out.count(off) == count, f"{on!r} not in {count} sessions")
         with_mode = [setup for setup in setups if on in setup]
         check(scenario, len(with_mode) == count and all(
             setup.count(on) == setup.count(off) == 1 and setup.find(on) < setup.find(off) for setup in with_mode
         ), f"{on!r} not on then off once in each of {count} sessions")
+    # Its modes stay on until teardown: from its first mode off to its leave, only its offs, in any
+    # order.
+    for setup in setups:
+        offs = [off for on, (off, _) in modes.items() if on in setup]
+        first = min((setup.find(off) for off in offs if off in setup), default=len(setup))
+        check(scenario, any(setup[first:] == b"".join(order) for order in itertools.permutations(offs)),
+              f"not only mode offs before the leave: {setup[first:]!r}")
     if sessions == 1 and PANIC in out:
         panic = out.index(PANIC)
         check(scenario, b"\x1b" not in out[panic:], f"escapes after panic: {out[panic:]!r}")
@@ -220,18 +240,34 @@ for name in ("preexisting_insert", "preexisting_pre_startup"):
     out, rc, *_ = scenario(name, kitty=True, mouse=True)
     check(name, rc == 0, f"unexpected exit {rc}: {out!r}")
 
-# Enabling capture and focus into a full stdout fails without a panic, and leaves both modes
-# balanced; capture is retried once stdout drains.
-read_fd, write_fd = os.pipe()
-out, rc, *_ = run("capture_retry", pipe=(read_fd, write_fd))
-os.close(read_fd)
-os.close(write_fd)
-if os.environ.get("PTY_VERBOSE"):
-    print(f"--- capture_retry (exit {rc})\n{out!r}")
-check("capture_retry", rc == 0, f"unexpected exit {rc}: {out!r}")
-for on, off in ((MOUSE_ON, MOUSE_OFF), (FOCUS_ON, FOCUS_OFF)):
-    check("capture_retry", out.count(on) == out.count(off) > 0, f"{on!r} not balanced")
-    check("capture_retry", out.rfind(on) < out.rfind(off) < out.rfind(LEAVE), f"{off!r} not last")
+
+def retry(name, kitty, counts):
+    """Enabling modes into a full stdout fails without a panic, each failed enable rolled back once
+    (no more queue behind stuck bytes), and they are retried once stdout drains: `counts` maps each
+    mode to its enables, all balanced, the last disable before the leave."""
+    read_fd, write_fd = os.pipe()
+    out, rc, *_ = run(name, kitty, pipe=(read_fd, write_fd))
+    os.close(read_fd)
+    os.close(write_fd)
+    if os.environ.get("PTY_VERBOSE"):
+        print(f"--- {name} (exit {rc})\n{out!r}")
+    check(name, rc == 0, f"unexpected exit {rc}: {out!r}")
+    for (on, off), count in counts.items():
+        check(name, out.count(on) == out.count(off) == count, f"{on!r} not balanced {count} times")
+        check(name, out.rfind(on) < out.rfind(off) < out.rfind(LEAVE), f"{off!r} not last")
+    return out
+
+
+# Focus once (not retried), capture twice: rolled back, then retried.
+retry("capture_retry", False, {(MOUSE_ON, MOUSE_OFF): 2, (FOCUS_ON, FOCUS_OFF): 1})
+# Three sessions: paste rolled back with Kitty refused behind it, then both on; paste on with Kitty
+# rolled back, then Kitty on; with paste on, a probe that would block, then Kitty on. A completed
+# probe is not repeated in its session.
+out = retry("modes_retry", True, {(PASTE_ON, PASTE_OFF): 4, (PUSH, POP): 4})
+check("modes_retry", out.count(QUERY) == 4, f"{out.count(QUERY)} Kitty probes, not 1 + 1 + 2")
+
+out, rc, *_ = scenario("silent", silent=True)
+check("silent", rc == 0 and out.count(QUERY) == 1, f"unexpected exit {rc}, or probed again: {out!r}")
 
 out, rc, *_ = scenario("startup_context", kitty=True, mouse=True)
 check("startup_context", rc == 0, f"unexpected exit {rc}: {out!r}")
