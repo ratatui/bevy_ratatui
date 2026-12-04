@@ -56,8 +56,8 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
         preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
     )
     out, wire, snaps, queries, deadline = b"", b"", [], 0, time.monotonic() + 45
-    sent_keys = sent_paste = sent_cursor = False
-    pending = filled = fills = query_fills = drains = rollbacks = 0
+    sent_keys = sent_paste = sent_cursor = flooding = flood_ended = False
+    pending = filled = fills = query_fills = drains = rollbacks = numbers = 0
 
     def slurp():
         nonlocal out, wire
@@ -77,7 +77,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
 
     while time.monotonic() < deadline:
         slurp()
-        if select.select([master], [], [], 0.05)[0]:
+        if select.select([master], [], [], 0 if flooding else 0.05)[0]:
             try:
                 chunk = os.read(master, 1 << 16)
             except OSError:
@@ -119,6 +119,12 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
             focus = re.findall(re.escape(FOCUS_ON) + b"|" + re.escape(FOCUS_OFF), wire.rsplit(ENTER, 1)[-1])
             check(scenario, focus == [FOCUS_ON, FOCUS_OFF], f"focus not rolled back before its retry: {focus!r}")
             os.write(master, b"\n")
+        # Top up `0,1,2,...,`, never full (crossterm 0.29 reads only on new input), until `<FLOODED>`, then `.`.
+        flooding = b"<FLOOD>" in out and not flood_ended
+        if flooding and struct.unpack("i", fcntl.ioctl(slave, termios.FIONREAD, bytes(4)))[0] < 512:
+            flood_ended = b"<FLOODED>" in out
+            os.write(master, b"." if flood_ended else b"".join(b"%d," % n for n in range(numbers, numbers + 64)))
+            numbers += 64
         if scenario == "dispatch_panic" and not sent_cursor and b"\x1b[6n" in out:  # Row 0: underflows.
             sent_cursor = os.write(master, b"\x1b[0;1R")
         for _ in range(out.count(b"<PENDING>") - pending):
@@ -231,6 +237,8 @@ check("hook_after", b"<LATE-HOOK>" in out and PANIC in out, "late hook not prese
 
 out, rc, *_ = scenario("paste", mouse=True, sessions=2)
 check("paste", rc == 0, f"paste did not arrive as one message without keys: {out!r}")
+
+check("flood", scenario("flood")[1] == 0, "an update read the whole flood, or lost or reordered it")
 
 out, rc, *_ = scenario("forwarding", kitty=True)
 check("forwarding", rc == 0, f"unexpected exit {rc}: {out!r}")

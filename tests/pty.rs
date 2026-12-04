@@ -185,6 +185,28 @@ mod scenario {
             }
             "forwarding" | "forwarding_panic" => forwarding(scenario == "forwarding_panic"),
             "paste" => paste(),
+            "flood" => {
+                // The driver keeps `0,1,2,...,` coming until three updates have read some, then
+                // ends it with `.`: each update ends, and every report arrives once, in order.
+                use bevy_ratatui::event::KeyMessage;
+                let mut app = App::new();
+                app.add_plugins((MinimalPlugins, plugins(false, false)));
+                app.finish();
+                app.update();
+                let (mut text, mut updates) = (String::new(), 0);
+                eprint!("<FLOOD>");
+                while !text.ends_with('.') {
+                    app.update();
+                    let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
+                    let read: String = keys.drain().filter_map(|key| key.code.as_char()).collect();
+                    assert!(read.len() < 4096, "one update read {} reports", read.len());
+                    updates += usize::from(!read.is_empty());
+                    text += &read;
+                    eprint!("{}", if updates == 3 { "<FLOODED>" } else { "" });
+                }
+                let numbers = text.strip_suffix(",.").expect("a flood").split(',');
+                assert!(numbers.map(str::parse).enumerate().all(|(i, n)| n == Ok(i)));
+            }
             "mouse_sessions" => mouse_sessions(),
             "key_sessions" => key_sessions(),
             "capture_retry" => {

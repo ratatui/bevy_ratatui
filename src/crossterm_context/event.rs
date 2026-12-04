@@ -118,8 +118,15 @@ pub struct TerminalModeFailed {
     pub error: io::Error,
 }
 
-/// Reads pending crossterm events and sends them as Bevy messages. A batch ends after a focus
-/// change, so input on either side of it is handled on separate frames.
+/// The most reports one update reads; the rest stay queued in crossterm, in order, for the next. A
+/// report takes on the order of a microsecond to parse and send, so this keeps one update's reads
+/// near a millisecond however fast the terminal sends (a paste flood, a stuck key, a mouse storm),
+/// yet is far more than a person or a terminal sends in one frame.
+const MAX_REPORTS_PER_UPDATE: usize = 1024;
+
+/// Reads pending crossterm events, at most [`MAX_REPORTS_PER_UPDATE`], and sends them as Bevy
+/// messages. A batch ends after a focus change, so input on either side of it is handled on
+/// separate frames.
 fn crossterm_event_system(
     mut messages: MessageWriter<CrosstermMessage>,
     mut keys: MessageWriter<KeyMessage>,
@@ -128,7 +135,10 @@ fn crossterm_event_system(
     mut paste: MessageWriter<PasteMessage>,
     mut resize: MessageWriter<ResizeMessage>,
 ) -> Result {
-    while event::poll(Duration::ZERO)? {
+    for _ in 0..MAX_REPORTS_PER_UPDATE {
+        if !event::poll(Duration::ZERO)? {
+            break;
+        }
         let event = event::read()?;
         match event {
             Key(event) => {
