@@ -1,5 +1,5 @@
 use bevy::{
-    camera::RenderTarget,
+    camera::{CameraUpdateSystems, RenderTarget},
     ecs::query::QueryData,
     input::InputSystems,
     math::DVec2,
@@ -15,12 +15,13 @@ use crate::{MouseCell, WindowedContext};
 /// Renders the [`WindowedContext`] to a texture with `bevy_terminal` and shows it in the primary
 /// window. The grid fills the viewport of the camera showing it (the whole window for a camera
 /// without one) and `TerminalRenderConfig::raster.scale` follows the window's scale factor and
-/// [`UiScale`]; both are overwritten every frame. A texture is shown once it was drawn at a
-/// fitted grid, never at the grid the context starts with.
+/// [`UiScale`]; both are overwritten every frame. A texture is shown only while its grid fills
+/// that viewport with the cells it was drawn with: never an unfitted frame, such as the 80×24 grid
+/// a new context starts with, or a grid fitted to other cells or another viewport.
 ///
 /// Add it, and `Assets<Image>`, before the context is inserted, as
 /// [`WindowedPlugins`](crate::WindowedPlugins) with `DefaultPlugins` does: a context that exists
-/// first is never shown, and the first `PreUpdate` returns an error saying so. Draw in `Update`,
+/// first is never shown, and the next `PreUpdate` returns an error saying so. Draw in `Update`,
 /// or in `PostUpdate` before [`TerminalSystems::Sync`], which reads the grid; a draw in `Last`
 /// shows one frame late.
 ///
@@ -29,16 +30,18 @@ use crate::{MouseCell, WindowedContext};
 /// [`windowed_fonts`](https://github.com/ratatui/bevy_ratatui/blob/main/examples/windowed_fonts.rs)
 /// example).
 ///
-/// Every `PreUpdate` the view is bound with [`UiTargetCamera`] to Bevy UI's default camera if that
-/// is an active [`Camera2d`] or [`Camera3d`] on the primary window, otherwise to the highest-order
-/// such camera, otherwise to a [`Camera2d`] the plugin spawns. The plugin despawns that camera once
-/// the app has one of its own.
+/// Every `PreUpdate`, and again in `PostUpdate` before Bevy updates cameras, the view is bound with
+/// [`UiTargetCamera`] to Bevy UI's default camera if that is an active [`Camera2d`] or [`Camera3d`]
+/// on the primary window whose viewport is not wholly off it, otherwise to the highest-order such
+/// camera, otherwise to a [`Camera2d`] the plugin spawns. The plugin despawns that camera once the
+/// app has one of its own. The view sits in the viewport's top-left corner.
 pub struct WindowedPlugin;
 
 /// [`WindowedPlugin`]'s per-frame `PreUpdate` systems, after Bevy's
 /// [`InputSystems`](bevy::input::InputSystems) and before
 /// [`UiSystems::Focus`](bevy::ui::UiSystems::Focus). A `PreUpdate` system `.after(WindowedSystems)`
-/// sees this frame's input, [`MouseCell`] and resized [`WindowedContext`].
+/// sees this frame's input, [`MouseCell`] and resized [`WindowedContext`]; one that changes cameras
+/// `.before(WindowedSystems)` is followed in the same frame.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WindowedSystems;
 
@@ -50,25 +53,31 @@ impl Plugin for WindowedPlugin {
                 PreUpdate,
                 WindowedSystems.after(InputSystems).before(UiSystems::Focus),
             )
-            // After every startup schedule, so a camera spawned in any of them is seen, and before
-            // the public set, so a camera writer ordered after it is ordered after these.
+            .add_observer(unfit)
+            // After every startup schedule, so a camera spawned in any of them is seen. Before any
+            // `Update` system draws, so a resize never clears a frame already drawn.
+            .add_systems(PreUpdate, setup.before(WindowedSystems))
             .add_systems(
                 PreUpdate,
-                (setup.run_if(run_once), follow_camera)
+                (
+                    follow_camera,
+                    (follow_window_scale, fit_to_window, track_cursor),
+                )
                     .chain()
-                    .before(WindowedSystems),
-            )
-            // Before any `Update` system draws, so a resize never clears a frame already drawn.
-            .add_systems(
-                PreUpdate,
-                (follow_window_scale, fit_to_window, track_cursor).in_set(WindowedSystems),
+                    .in_set(WindowedSystems),
             )
             .add_systems(
                 PostUpdate,
-                // Before Bevy UI measures and lays out the node.
-                present
-                    .after(TerminalSystems::Sync)
-                    .before(UiSystems::Content),
+                (
+                    // For a camera changed since `PreUpdate`, before Bevy sets up cameras and UI.
+                    follow_camera.before(CameraUpdateSystems),
+                    // With the viewport Bevy UI lays out in, before it measures the node.
+                    present
+                        .after(TerminalSystems::Sync)
+                        .after(CameraUpdateSystems)
+                        .before(UiSystems::Content),
+                )
+                    .chain(),
             );
     }
 }
@@ -85,11 +94,18 @@ impl RatatuiSource for WindowedContext {
     }
 }
 
-/// The UI node that displays the terminal texture, and the image of the last context fitted to
-/// its camera: until then the texture holds the 80×24 grid the context starts with.
+/// The UI node that displays the terminal texture, and whether the context was fitted to its
+/// camera since it was inserted: until then the texture holds the 80×24 grid it starts with.
 #[derive(Component, Default)]
 struct TerminalView {
-    fitted: Option<AssetId<Image>>,
+    fitted: bool,
+}
+
+/// Forgets the fit of a context that is replaced or removed.
+fn unfit(_: On<Discard<WindowedContext>>, mut views: Query<&mut TerminalView>) {
+    for mut view in &mut views {
+        view.fitted = false;
+    }
 }
 
 /// A camera the plugin spawned because the primary window had no usable one.
@@ -99,25 +115,31 @@ struct FallbackCamera;
 /// Bevy UI renders only to `Camera2d` and `Camera3d` cameras.
 type UiCameraFilter = Or<(With<Camera2d>, With<Camera3d>)>;
 
-/// Spawns the UI node showing the terminal, and reports a context that can never be shown.
+/// Spawns the UI node showing the terminal, and reports a context inserted since the last check
+/// that can never be shown.
 fn setup(
     mut commands: Commands,
-    unshown: Query<Has<TerminalRenderConfig>, (With<WindowedContext>, Without<TerminalTexture>)>,
+    view: Query<(), With<TerminalView>>,
+    unshown: Query<Has<TerminalRenderConfig>, (Added<WindowedContext>, Without<TerminalTexture>)>,
 ) -> Result {
-    commands.spawn((
-        TerminalView::default(),
-        ImageNode {
-            image_mode: NodeImageMode::Stretch,
-            ..default()
-        },
-        Node {
-            justify_self: JustifySelf::Center,
-            align_self: AlignSelf::Center,
-            ..default()
-        },
-    ));
-    // No match is the valid case: no context yet, or one the renderer took up.
-    if let Ok(configured) = unshown.single() {
+    if view.is_empty() {
+        commands.spawn((
+            TerminalView::default(),
+            ImageNode {
+                image_mode: NodeImageMode::Stretch,
+                ..default()
+            },
+            // From the corner on screen: Bevy UI lays out in the whole viewport, the grid fills
+            // only its part inside the window.
+            Node {
+                justify_self: JustifySelf::Start,
+                align_self: AlignSelf::Start,
+                ..default()
+            },
+        ));
+    }
+    // No match is the valid case: no new context, or one the renderer took up.
+    if let Some(configured) = unshown.iter().next() {
         let missing = if configured {
             "Assets<Image>"
         } else {
@@ -138,9 +160,11 @@ fn follow_camera(
     mut commands: Commands,
     ui_camera: DefaultUiCamera,
     cameras: Query<(Entity, &Camera, &RenderTarget, Has<FallbackCamera>), UiCameraFilter>,
-    primary_window: Query<(), With<PrimaryWindow>>,
+    primary_window: Query<&Window, With<PrimaryWindow>>,
     view: Single<(Entity, Option<&UiTargetCamera>), With<TerminalView>>,
 ) {
+    // Without exactly one primary window there is no window to clip viewports to.
+    let window = primary_window.single().ok();
     let usable = cameras.iter().filter(|(_, camera, target, _)| {
         camera.is_active
             && match target {
@@ -148,6 +172,11 @@ fn follow_camera(
                 RenderTarget::Window(WindowRef::Entity(window)) => primary_window.contains(*window),
                 _ => false,
             }
+            // Not a viewport wholly off a window with room, which Bevy would clamp to a sliver.
+            && window.is_none_or(|window| {
+                visible_size(window, Some(camera)).min_element() > 0
+                    || visible_size(window, None).min_element() == 0
+            })
     });
     let default = ui_camera.get();
     let own = usable.clone().filter(|(.., fallback)| !fallback);
@@ -196,6 +225,35 @@ fn follow_window_scale(
         .set_if_neq(scale);
 }
 
+/// The physical size of the part of `camera`'s viewport (the whole window without one) inside
+/// `window`. A camera despawned since `follow_camera` bound it counts as the whole window.
+fn visible_size(window: &Window, camera: Option<&Camera>) -> UVec2 {
+    let window_size = window.resolution.physical_size();
+    camera
+        .and_then(|camera| camera.viewport.as_ref())
+        .map_or(window_size, |viewport| {
+            viewport
+                .physical_size
+                .min(window_size.saturating_sub(viewport.physical_position))
+        })
+}
+
+/// The grid of the texture's measured cells that fills the visible part of `camera`'s viewport,
+/// or `None` before the cells are measured or when no part is visible.
+fn fitted_grid(
+    window: &Window,
+    ui_scale: Option<&UiScale>,
+    camera: Option<&Camera>,
+    texture: &TerminalTexture,
+) -> Option<GridSize> {
+    let size = visible_size(window, camera).as_vec2();
+    let cell = texture.cell().filter(|_| size.min_element() > 0.0)?;
+    // Convert to raster pixels, which differ from physical ones when `bevy_terminal` clamped the
+    // scale. Whole pixels divide into whole cells exactly; UI pixels at fractional scales do not.
+    let raster_per_window = cell.raster_scale() / ui_scale_factor(window, ui_scale);
+    Some(cell.grid_for(size * raster_per_window))
+}
+
 /// Resizes the grid to fill the camera's viewport. The backend keeps what is drawn until the next
 /// draw.
 fn fit_to_window(
@@ -206,36 +264,17 @@ fn fit_to_window(
     cameras: Query<&Camera>,
     mut context: ResMut<WindowedContext>,
 ) {
-    let (mut view, camera) = view.into_inner();
-    let window_size = window.resolution.physical_size();
-    // Bevy UI lays the view out in the viewport, cut off at the window's edge. A camera despawned
-    // since `follow_camera` bound it counts as the whole window until it is replaced next frame.
-    let viewport = cameras.get(camera.0).ok().and_then(|c| c.viewport.as_ref());
-    let size = viewport.map_or(window_size, |viewport| {
-        viewport
-            .physical_size
-            .min(window_size.saturating_sub(viewport.physical_position))
-    });
-    let window_size = size.as_vec2();
+    let (view, camera) = view.into_inner();
+    let camera = cameras.get(camera.0).ok();
     // A minimized window has no size; keep the grid, and what is drawn in it, until it returns.
-    if window_size.min_element() <= 0.0 {
-        return;
-    }
-    let Some(cell) = texture.cell() else {
+    let Some(grid) = fitted_grid(&window, ui_scale.as_deref(), camera, &texture) else {
         return;
     };
-    // Convert to raster pixels, which differ from physical ones when `bevy_terminal` clamped the
-    // scale. Whole pixels divide into whole cells exactly; UI pixels at fractional scales do not.
-    let raster_per_window = cell.raster_scale() / ui_scale_factor(&window, ui_scale.as_deref());
-    let grid = cell.grid_for(window_size * raster_per_window);
     // Compared first, so that an unchanged context is not marked changed.
     if grid != context.backend().grid().size() {
         context.backend_mut().resize(grid.width, grid.height);
     }
-    let fitted = Some(texture.image().id());
-    if view.fitted != fitted {
-        view.fitted = fitted;
-    }
+    view.map_unchanged(|view| &mut view.fitted).set_if_neq(true);
 }
 
 #[derive(QueryData)]
@@ -348,29 +387,38 @@ fn track_cursor(
     cursor.set_if_neq(MouseCell(cell()));
 }
 
-/// Shows the rendered texture at its measured size once fitted, and nothing once the context is
-/// removed.
+/// Shows the rendered texture at its measured size while it fills the view's camera, and nothing
+/// once the context is removed.
 fn present(
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
+    ui_scale: Option<Res<UiScale>>,
+    cameras: Query<&Camera>,
     texture: Option<Single<&TerminalTexture, With<WindowedContext>>>,
-    view: Single<(&TerminalView, &mut Node, &mut ImageNode)>,
+    view: Single<(
+        &TerminalView,
+        Option<&UiTargetCamera>,
+        &mut Node,
+        &mut ImageNode,
+    )>,
 ) {
-    let (view, mut node, image) = view.into_inner();
+    let (view, camera, mut node, image) = view.into_inner();
+    let camera = camera.and_then(|camera| cameras.get(camera.0).ok());
+    let fit = |texture: &TerminalTexture| {
+        fitted_grid(window.as_deref()?, ui_scale.as_deref(), camera, texture)
+    };
     let (width, height, shown) = match &texture {
-        Some(texture) => {
-            match texture
-                .measured()
-                .filter(|_| view.fitted == Some(texture.image().id()))
-            {
-                Some(geometry) => {
-                    let size = geometry.logical_size();
-                    (px(size.x), px(size.y), texture.image().clone())
-                }
-                // Not drawn at a fitted grid yet, or failed: keep this context's image, drop a replaced one's.
-                None if image.image == *texture.image() => return,
-                None => (Val::Auto, Val::Auto, ImageNode::default().image),
+        Some(texture) if view.fitted => match texture.measured() {
+            Some(geometry) if Some(geometry.grid()) == fit(texture) => {
+                let size = geometry.logical_size();
+                (px(size.x), px(size.y), texture.image().clone())
             }
-        }
-        None => (Val::Auto, Val::Auto, ImageNode::default().image),
+            // Loading or failed: keep the last frame of this context.
+            None if image.image == *texture.image() => return,
+            // Drawn at a grid that does not fit, or another context's image.
+            _ => (Val::Auto, Val::Auto, ImageNode::default().image),
+        },
+        // Not fitted since the context was inserted, or removed.
+        _ => (Val::Auto, Val::Auto, ImageNode::default().image),
     };
     node.reborrow()
         .map_unchanged(|n| &mut n.width)

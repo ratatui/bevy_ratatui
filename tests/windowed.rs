@@ -536,18 +536,27 @@ fn an_inactive_camera_does_not_stand_in_for_one_that_draws() {
 }
 
 #[test]
-fn a_default_ui_camera_on_another_window_does_not_take_the_terminal() {
-    let mut app = app();
-    let other = app.world_mut().spawn(Window::default()).id();
-    app.world_mut().spawn((
-        Camera2d,
-        IsDefaultUiCamera,
-        RenderTarget::Window(WindowRef::Entity(other)),
-    ));
-    let primary = app.world_mut().spawn(Camera2d).id();
-    frames(&mut app, 2);
-    assert_eq!(cameras(&mut app).len(), 2, "none is spawned");
-    assert_eq!(view(&mut app).2, Some(primary));
+fn the_default_ui_camera_takes_the_terminal_only_where_it_can_show_it() {
+    // Ahead of a camera that wins on entity order; on another window; wholly off the window.
+    for case in 0..3 {
+        let mut app = app();
+        let other = app.world_mut().spawn(Window::default()).id();
+        let mut marked = app.world_mut().spawn((Camera2d, IsDefaultUiCamera));
+        if case == 1 {
+            marked.insert(RenderTarget::Window(WindowRef::Entity(other)));
+        } else if case == 2 {
+            marked.get_mut::<Camera>().expect("a camera").viewport = Some(Viewport {
+                physical_position: UVec2::new(640, 0),
+                physical_size: UVec2::new(320, 400),
+                ..default()
+            });
+        }
+        let marked = marked.id();
+        let later = app.world_mut().spawn(Camera2d).id();
+        frames(&mut app, 2);
+        assert_eq!(cameras(&mut app).len(), 2, "none is spawned");
+        assert_eq!(view(&mut app).2, Some([marked, later, later][case]));
+    }
 }
 
 #[test]
@@ -651,7 +660,7 @@ fn cell_at(app: &mut App, pixel: Option<(f64, f64)>) -> Option<(u16, u16)> {
 #[test]
 fn the_cursor_is_mapped_to_the_cell_under_it() {
     let mut app = ui_app();
-    // 645×410 leaves a gutter around the centered terminal, of half a cell at most.
+    // 645×410 leaves a gutter right of and below the terminal, of a cell at most.
     window(&mut app, |window| {
         window.resolution.set_physical_resolution(645, 410);
     });
@@ -659,11 +668,7 @@ fn the_cursor_is_mapped_to_the_cell_under_it() {
     let geometry = ready(&mut app);
     let (cell, grid) = (geometry.physical_cell_size(), geometry.grid());
     let rect = view_rect(&mut app);
-    assert!(
-        rect.min.min_element() >= 1.0,
-        "a gutter on every side: {:?}",
-        rect.min
-    );
+    assert_eq!(rect.min, Vec2::ZERO, "from the top-left corner");
     // A pixel inside the cell at `column`, `row`.
     let inside = |column: u16, row: u16| {
         let pixel = rect.min + (Vec2::new(column.into(), row.into()) + 0.5) * cell;
@@ -671,7 +676,6 @@ fn the_cursor_is_mapped_to_the_cell_under_it() {
     };
 
     assert_eq!(cell_at(&mut app, None), None, "outside the window");
-    assert_eq!(cell_at(&mut app, Some((0.0, 0.0))), None, "in the gutter");
     assert_eq!(
         cell_at(&mut app, Some((644.0, 409.0))),
         None,
@@ -715,6 +719,13 @@ fn cursor_follows_laid_out_view_under_rounding_scaling_and_viewport() {
         window.resolution.set_physical_resolution(size.x, size.y);
     });
     frames(&mut app, 2);
+    // Centered, so that the odd gutter puts the laid-out origin on a half pixel.
+    let mut node = app
+        .world_mut()
+        .query_filtered::<&mut Node, With<ImageNode>>()
+        .single_mut(app.world_mut())
+        .expect("view node");
+    (node.justify_self, node.align_self) = (JustifySelf::Center, AlignSelf::Center);
     configure(&mut app, |config| {
         config.sizing = TerminalSizing::Fixed {
             font_size: 16.0,
@@ -878,7 +889,8 @@ fn cursor_maps_exact_seams_and_ui_transforms() {
                 .query_filtered::<(&mut Node, &mut UiTransform), With<ImageNode>>()
                 .single_mut(app.world_mut())
                 .expect("view node and transform");
-            node.max_width = px(400.0);
+            // Centered, so that the scaled view spans the window.
+            (node.max_width, node.justify_self) = (px(400.0), JustifySelf::Center);
             transform.scale = Vec2::new(1.5, 1.0);
         }
         frames(&mut app, 4);
@@ -1300,13 +1312,14 @@ fn windowed_systems_orders_after_input_without_ambiguities() {
             ..default()
         });
     });
-    // `&mut Window` and `&mut Camera` after `UiSystems::Focus`, as `DefaultPlugins` has, stay
-    // unambiguous: the camera writer is ordered after the plugin's one-time setup too.
+    // `&mut Window` and `&mut Camera` after `UiSystems::Focus`, as `DefaultPlugins` has, and a
+    // camera writer before the set stay unambiguous: the plugin's camera reads are in the set.
     app.init_resource::<Observed>().add_systems(
         PreUpdate,
         (
             (|_: Query<&mut Window, With<PrimaryWindow>>, _: Query<&mut Camera>| {})
                 .after(UiSystems::Focus),
+            (|_: Query<&mut Camera>| {}).before(WindowedSystems),
             (|cursor: Res<MouseCell>,
               buttons: Res<ButtonInput<MouseButton>>,
               mut observed: ResMut<Observed>| {
@@ -1355,53 +1368,110 @@ fn windowed_systems_orders_after_input_without_ambiguities() {
 
 #[test]
 fn the_terminal_follows_camera_changes_and_replaces_only_its_own_camera() {
-    let mut app = app();
+    let mut app = ui_app();
     frames(&mut app, 2);
     let own = app.world_mut().spawn(Camera2d).id();
-    // Active, the app's camera replaces the plugin's; inactive, it hands over to a stand-in.
-    for active in [true, false, true] {
-        let mut camera = app.world_mut().get_mut::<Camera>(own).expect("a camera");
-        camera.is_active = active;
-        frames(&mut app, 2);
-        let cameras = cameras(&mut app).len();
-        let shown_by_own = view(&mut app).2 == Some(own);
-        assert_eq!((shown_by_own, cameras), (active, 2 - usize::from(active)));
+    // In `Update` on the first frame of each later step below, of alternating parity:
+    // deactivated, activated, despawned.
+    app.add_systems(
+        Update,
+        move |mut frame: Local<u8>, mut commands: Commands, mut cameras: Query<&mut Camera>| {
+            *frame += 1;
+            match (*frame, cameras.get_mut(own)) {
+                (4 | 7, Ok(mut camera)) => camera.is_active = *frame == 7,
+                (10, _) => commands.entity(own).despawn(),
+                _ => {}
+            }
+        },
+    );
+    // Active, the app's camera replaces the plugin's; inactive or despawned, it hands over to a
+    // stand-in. Changed after `PreUpdate`, the terminal is still laid out that frame on a live
+    // camera Bevy set up, and stays on it.
+    for change in [Some(true), Some(false), Some(true), None] {
+        let mut first = None;
+        for _ in 0..3 {
+            app.update();
+            let target = app
+                .world_mut()
+                .query_filtered::<&ComputedUiTargetCamera, With<ImageNode>>()
+                .single(app.world())
+                .expect("one view")
+                .get()
+                .expect("a target");
+            let camera = app.world().get::<Camera>(target).expect("a live camera");
+            assert!(camera.is_active && camera.physical_target_size().is_some());
+            assert_eq!(target == own, change == Some(true));
+            assert_eq!(
+                cameras(&mut app).len(),
+                1 + usize::from(change == Some(false))
+            );
+            assert_eq!(*first.get_or_insert(target), target, "switched");
+        }
     }
 }
 
 #[test]
 fn the_grid_fills_the_viewport_of_its_camera() {
-    let mut app = app();
+    let mut app = ui_app();
     let camera = app.world_mut().spawn(Camera2d).id();
-    app.world_mut()
-        .get_mut::<Camera>(camera)
-        .expect("a camera")
-        .viewport = Some(Viewport {
-        physical_position: UVec2::new(480, 0),
-        physical_size: UVec2::new(320, 400),
-        ..default()
-    });
-    frames(&mut app, 4);
+    // Slid, by its position alone, to cross the window's edge.
+    for x in [0, 480] {
+        app.world_mut()
+            .get_mut::<Camera>(camera)
+            .expect("a camera")
+            .viewport = Some(Viewport {
+            physical_position: UVec2::new(x, 0),
+            physical_size: UVec2::new(320, 400),
+            ..default()
+        });
+        frames(&mut app, 4);
+    }
     let geometry = ready(&mut app);
     let cell = geometry.physical_cell_size();
     // The window's edge cuts the viewport to 160 pixels wide.
     let fitted = GridSize::new((160.0 / cell.x) as u16, (400.0 / cell.y) as u16);
     assert_eq!(geometry.grid(), fitted);
+    // Laid out in the 320 pixels Bevy UI gives it, from the corner that is on screen.
+    assert_eq!(view(&mut app).1, image(&mut app));
+    assert_eq!(view_rect(&mut app).min, Vec2::ZERO);
 }
 
 #[test]
-fn no_frame_is_shown_at_the_grid_the_context_starts_with() {
+fn no_unfitted_frame_is_shown() {
     let mut app = app();
+    // In `Update`: replaced in place at 80×24; larger cells; replaced while undrawable; drawable.
+    app.add_systems(
+        Update,
+        |mut frame: Local<u32>,
+         mut commands: Commands,
+         mut config: Single<&mut TerminalRenderConfig, With<WindowedContext>>|
+         -> Result {
+            *frame += 1;
+            if matches!(*frame, 4 | 10) {
+                commands.insert_resource(WindowedContext::init()?);
+            }
+            match *frame {
+                7 | 11 => config.sizing = TerminalSizing::font(32.0),
+                10 => config.sizing = TerminalSizing::font(f32::NAN),
+                _ => {}
+            }
+            Ok(())
+        },
+    );
+    // A shown image holds the grid that fills the window with the cells it is drawn with.
     app.add_systems(
         Last,
         |view: Single<&ImageNode>, texture: Single<&TerminalTexture, With<WindowedContext>>| {
             if view.image == *texture.image() {
                 let grid = texture.measured().map(|geometry| geometry.grid());
-                assert_ne!(grid, Some(GridSize::new(80, 24)));
+                let fit = texture
+                    .cell()
+                    .map(|cell| cell.grid_for(Vec2::new(640.0, 400.0)));
+                assert!(grid.is_some() && grid == fit, "shown {grid:?}, fit {fit:?}");
             }
         },
     );
-    frames(&mut app, 4);
+    frames(&mut app, 14);
     assert_eq!(view(&mut app).1, image(&mut app), "shown once fitted");
 }
 
@@ -1413,9 +1483,14 @@ fn a_context_that_cannot_be_shown_is_an_error_naming_the_order() {
     let plugin: fn(&mut App) = |app| {
         app.add_plugins(WindowedPlugins);
     };
+    // A frame with the plugin and no context does not make a later insertion shown.
+    let late: fn(&mut App) = |app| {
+        app.add_plugins(WindowedPlugin).update();
+    };
     for (first, then, missing) in [
         (images, plugin, "WindowedPlugin"),
         (plugin, images, "Assets<Image>"),
+        (late, images, "Assets<Image>"),
     ] {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), TextPlugin));
