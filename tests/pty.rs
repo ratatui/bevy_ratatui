@@ -22,7 +22,7 @@ mod scenario {
     use std::{
         io::{ErrorKind::InvalidInput, Write, stdin},
         panic, process,
-        sync::{Barrier, atomic::Ordering},
+        sync::Barrier,
         thread,
     };
 
@@ -460,9 +460,9 @@ mod scenario {
             "lock_order" => {
                 // A thread panics holding stdout's lock while a draw waits for it: its hook still
                 // restores, and the draw fails. A draw locking the session first would hang here.
+                use std::sync::atomic::{AtomicBool, Ordering};
                 let mut context = CrosstermContext::init().expect("a context");
-                let (barrier, rendered) =
-                    (Barrier::new(2), std::sync::atomic::AtomicBool::new(false));
+                let (barrier, rendered) = (Barrier::new(2), AtomicBool::new(false));
                 let task = std::fs::read_link("/proc/thread-self").expect("the drawer's task");
                 let stat = std::path::Path::new("/proc").join(task).join("stat");
                 std::fs::read_to_string(&stat).expect("the drawer's stat is readable");

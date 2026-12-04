@@ -30,9 +30,9 @@ failures = []
 def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
     """A `silent` terminal answers no queries.
 
-    `pipe` is the read and write end of a non-blocking pipe for stdout: read into the output,
-    filled on `<FILL>` (or, after `<FILL-AT-QUERY>`, as the next Kitty query arrives) so writes fail,
-    and drained of the filler on `<DRAIN>`."""
+    `pipe` is the read and write end of a non-blocking pipe for stdout: read into the output and the
+    returned wire (stdout alone), filled on `<FILL>` (or, after `<FILL-AT-QUERY>`, as the next Kitty
+    query arrives) so writes fail, and drained of the filler on `<DRAIN>`."""
     master, slave = os.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     # Mutate VEOF to a non-default value so exact termios restoration is distinguished from reset.
@@ -55,14 +55,15 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
         # stdout is a pipe and `$TERM`/`tput` are unavailable.
         preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
     )
-    out, snaps, queries, deadline = b"", [], 0, time.monotonic() + 45
+    out, wire, snaps, queries, deadline = b"", b"", [], 0, time.monotonic() + 45
     sent_keys = sent_paste = sent_cursor = False
     pending = filled = fills = query_fills = drains = rollbacks = 0
 
     def slurp():
-        nonlocal out
+        nonlocal out, wire
         while pipe and not filled and select.select([pipe[0]], [], [], 0)[0]:
-            out += os.read(pipe[0], 1 << 16)
+            data = os.read(pipe[0], 1 << 16)
+            out, wire = out + data, wire + data
 
     def fill():
         nonlocal filled
@@ -115,7 +116,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
         if pipe and out.count(b"<ROLLED-BACK>") > rollbacks:
             rollbacks += 1
             slurp()
-            focus = re.findall(re.escape(FOCUS_ON) + b"|" + re.escape(FOCUS_OFF), out.rsplit(ENTER, 1)[-1])
+            focus = re.findall(re.escape(FOCUS_ON) + b"|" + re.escape(FOCUS_OFF), wire.rsplit(ENTER, 1)[-1])
             check(scenario, focus == [FOCUS_ON, FOCUS_OFF], f"focus not rolled back before its retry: {focus!r}")
             os.write(master, b"\n")
         if scenario == "dispatch_panic" and not sent_cursor and b"\x1b[6n" in out:  # Row 0: underflows.
@@ -146,7 +147,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
     check(scenario, reports and reports[-1][0] == expected, "missing final termios report")
     bad = [value for _, value in reports if value != before]
     check(scenario, not bad, f"termios differs from {before!r}: {bad[:2]!r}")
-    return out, rc, before, snaps
+    return out, rc, before, snaps, wire
 
 
 def check(scenario, condition, what):
@@ -198,7 +199,7 @@ def session(scenario, out, kitty, mouse, sessions):
 
 
 def scenario(name, kitty=False, mouse=False, sessions=1, **run_args):
-    out, rc, before, snaps = run(name, kitty, **run_args)
+    out, rc, before, snaps, _ = run(name, kitty, **run_args)
     if os.environ.get("PTY_VERBOSE"):
         print(f"--- {name} (exit {rc})\n{out!r}")
     session(name, out, kitty, mouse, 1 if rc == ABORTED else sessions)
@@ -255,32 +256,38 @@ for name in ("preexisting_insert", "preexisting_pre_startup"):
     check(name, rc == 0, f"unexpected exit {rc}: {out!r}")
 
 
-def retry(name, kitty, counts, sessions, unwritable=0):
+def retry(name, kitty, sessions, unwritable=0):
     """Enabling modes into a full stdout fails without a panic, each failed enable rolled back once
-    (no more queue behind stuck bytes), and they are retried once stdout drains: `counts` maps each
-    mode to its enables, all balanced, the last disable before the leave."""
+    (no more queue behind stuck bytes), and they are retried once stdout drains. `sessions` maps,
+    per session, each mode to its enables, balanced with the last disable before its own leave, and
+    `QUERY` to its probes. Judged on stdout alone, so markers on the PTY cannot split its bytes; an
+    unwritable session's teardown may be missing whole."""
     read_fd, write_fd = os.pipe()
-    out, rc, *_ = run(name, kitty, pipe=(read_fd, write_fd))
+    out, rc, _, _, wire = run(name, kitty, pipe=(read_fd, write_fd))
     os.close(read_fd)
     os.close(write_fd)
     if os.environ.get("PTY_VERBOSE"):
         print(f"--- {name} (exit {rc})\n{out!r}")
     check(name, rc == 0, f"unexpected exit {rc}: {out!r}")
-    ordered(name, out, sessions, unwritable)
-    for (on, off), count in counts.items():
-        check(name, out.count(on) == out.count(off) == count, f"{on!r} not balanced {count} times")
-        check(name, out.rfind(on) < out.rfind(off) < out.rfind(LEAVE), f"{off!r} not last")
-    return out
+    offs = {PUSH: POP, MOUSE_ON: MOUSE_OFF, FOCUS_ON: FOCUS_OFF, PASTE_ON: PASTE_OFF}
+    for i, (chunk, counts) in enumerate(zip(ordered(name, wire, len(sessions), unwritable), sessions)):
+        setup, torn = chunk.split(LEAVE, 1)[0], LEAVE in chunk
+        for on, count in counts.items():
+            check(name, chunk.count(on) == setup.count(on) == count, f"session {i + 1}: not {count} {on!r}")
+            if on in offs:  # A missing teardown lacks the last disable.
+                off = offs[on]
+                check(name, chunk.count(off) == setup.count(off) == count - (not torn)
+                      and (not torn or setup.rfind(on) < setup.rfind(off)), f"session {i + 1}: {off!r} not last")
 
 
-# Capture rolled back twice, then on, then on by hand; focus on, then rolled back and retried.
-# Its second session is torn down into a full pipe on purpose.
-retry("capture_retry", False, {(MOUSE_ON, MOUSE_OFF): 4, (FOCUS_ON, FOCUS_OFF): 3}, 2, unwritable=1)
+# Capture rolled back twice, then on; focus on. Then capture on by hand, focus rolled back and
+# retried, and that session torn down into a full pipe on purpose.
+retry("capture_retry", False, [{MOUSE_ON: 3, FOCUS_ON: 1}, {MOUSE_ON: 1, FOCUS_ON: 2}], unwritable=1)
 # Three sessions: the plugin's, paste on with Kitty rolled back, then Kitty on; paste rolled back
 # with Kitty refused behind it, then both on; with paste on, a probe that would block, then Kitty
 # on. A completed probe is not repeated in its session.
-out = retry("modes_retry", True, {(PASTE_ON, PASTE_OFF): 4, (PUSH, POP): 4}, 3)
-check("modes_retry", out.count(QUERY) == 4, f"{out.count(QUERY)} Kitty probes, not 1 + 1 + 2")
+retry("modes_retry", True, [{PASTE_ON: 1, PUSH: 2, QUERY: 1}, {PASTE_ON: 2, PUSH: 1, QUERY: 1},
+                            {PASTE_ON: 1, PUSH: 1, QUERY: 2}])
 
 out, rc, *_ = scenario("silent", silent=True)
 check("silent", rc == 0 and out.count(QUERY) == 1, f"unexpected exit {rc}, or probed again: {out!r}")
@@ -331,7 +338,7 @@ read_fd, write_fd = os.pipe()
 os.close(read_fd)  # `EnterAlternateScreen` fails with EPIPE after raw mode is enabled
 # Strip `$TERM` and `PATH` so `tput` cannot hide a broken controlling-terminal size lookup.
 no_tput = {k: v for k, v in os.environ.items() if k != "TERM"} | {"PATH": "/"}
-out, rc, before, snaps = run("rollback", stdout=write_fd, env=no_tput)
+out, rc, before, snaps, _ = run("rollback", stdout=write_fd, env=no_tput)
 os.close(write_fd)
 if os.environ.get("PTY_VERBOSE"):
     print(f"--- rollback (exit {rc})\n{out!r}")
