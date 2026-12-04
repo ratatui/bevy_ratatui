@@ -121,7 +121,8 @@ Bevy's.
 - [kitty](examples/kitty.rs): raw crossterm key messages and the Kitty keyboard
   protocol.
 - [snake](examples/snake/README.md): a larger multi-file game.
-- [windowed_fonts](examples/windowed_fonts.rs) and
+- [windowed_fonts](examples/windowed_fonts.rs) (in the repository only, not the
+  published crate) and
   [windowed_system_fonts](examples/windowed_system_fonts.rs): fonts and sizing
   in the windowed backend.
 
