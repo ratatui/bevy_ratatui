@@ -56,7 +56,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
         preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
     )
     out, wire, snaps, queries, deadline = b"", b"", [], 0, time.monotonic() + 45
-    sent_keys = sent_paste = sent_cursor = sent_flood = False
+    sent_keys = sent_paste = sent_cursor = False
     pending = filled = fills = query_fills = drains = rollbacks = 0
 
     def slurp():
@@ -119,11 +119,6 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
             focus = re.findall(re.escape(FOCUS_ON) + b"|" + re.escape(FOCUS_OFF), wire.rsplit(ENTER, 1)[-1])
             check(scenario, focus == [FOCUS_ON, FOCUS_OFF], f"focus not rolled back before its retry: {focus!r}")
             os.write(master, b"\n")
-        # One burst, under crossterm's 1024-byte read and a macOS PTY's input queue, then nothing.
-        if not sent_flood and (flood := re.search(rb"<FLOOD:([\d,]+)>", out)):
-            burst, sent_flood = flood[1], True
-            while burst:
-                burst = burst[os.write(master, burst):]
         if scenario == "dispatch_panic" and not sent_cursor and b"\x1b[6n" in out:  # Row 0: underflows.
             sent_cursor = os.write(master, b"\x1b[0;1R")
         for _ in range(out.count(b"<PENDING>") - pending):
@@ -236,9 +231,6 @@ check("hook_after", b"<LATE-HOOK>" in out and PANIC in out, "late hook not prese
 
 out, rc, *_ = scenario("paste", mouse=True, sessions=2)
 check("paste", rc == 0, f"paste did not arrive as one message without keys: {out!r}")
-
-out, rc, *_ = scenario("flood")
-check("flood", rc == 0, f"an update read past its limit, or lost or reordered input: {out!r}")
 
 out, rc, *_ = scenario("forwarding", kitty=True)
 check("forwarding", rc == 0, f"unexpected exit {rc}: {out!r}")

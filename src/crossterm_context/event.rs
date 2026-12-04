@@ -121,14 +121,28 @@ pub struct TerminalModeFailed {
 /// The most reports one update reads, however fast the terminal sends (an unbracketed paste, a stuck
 /// key, a mouse storm); it bounds their count, not one report's size. Reports crossterm has already
 /// read wait, in order, for the next update; bytes still in the kernel wait for crossterm's next
-/// wake-up, which only new input brings. Crossterm 0.29 reads up to 1024 bytes per wake-up, so one
-/// read can always exceed this; it is still far more than a person sends in one frame, at about a
-/// microsecond per small report in release builds.
+/// wake-up, which only new input brings. It is far more than a person sends in one frame, at about
+/// a microsecond per small report in release builds.
 const MAX_REPORTS_PER_UPDATE: usize = 512;
 
-/// Reads pending crossterm events, at most [`MAX_REPORTS_PER_UPDATE`], and sends them as Bevy
-/// messages. A batch ends after a focus change, so input on either side of it is handled on
-/// separate frames.
+/// Passes `emit` the reports `next` has ready, at most [`MAX_REPORTS_PER_UPDATE`], ending after a
+/// focus change so input on either side of it is handled on separate frames.
+fn read_batch(
+    mut next: impl FnMut() -> io::Result<Option<event::Event>>,
+    mut emit: impl FnMut(event::Event),
+) -> io::Result<()> {
+    for _ in 0..MAX_REPORTS_PER_UPDATE {
+        let Some(event) = next()? else { break };
+        let focus_boundary = matches!(event, event::Event::FocusLost | event::Event::FocusGained);
+        emit(event);
+        if focus_boundary {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Sends the crossterm events of one [`read_batch`] as Bevy messages.
 fn crossterm_event_system(
     mut messages: MessageWriter<CrosstermMessage>,
     mut keys: MessageWriter<KeyMessage>,
@@ -137,11 +151,8 @@ fn crossterm_event_system(
     mut paste: MessageWriter<PasteMessage>,
     mut resize: MessageWriter<ResizeMessage>,
 ) -> Result {
-    for _ in 0..MAX_REPORTS_PER_UPDATE {
-        if !event::poll(Duration::ZERO)? {
-            break;
-        }
-        let event = event::read()?;
+    let next = || event::poll(Duration::ZERO)?.then(event::read).transpose();
+    read_batch(next, |event| {
         match event {
             Key(event) => {
                 keys.write(KeyMessage(event));
@@ -162,12 +173,8 @@ fn crossterm_event_system(
                 resize.write(ResizeMessage(Size::new(columns, rows)));
             }
         }
-        let focus_boundary = matches!(event, event::Event::FocusLost | event::Event::FocusGained);
         messages.write(CrosstermMessage(event));
-        if focus_boundary {
-            break;
-        }
-    }
+    })?;
     Ok(())
 }
 
@@ -211,5 +218,24 @@ mod tests {
         }
         app.update();
         assert_eq!(app.world().resource::<InputOrder>().0, order);
+    }
+
+    #[test]
+    fn a_batch_holds_at_most_512_reports_and_ends_after_a_focus_change() {
+        let key = |n: u32| Key(KeyCode::Char(char::from_u32(0x4e00 + n).unwrap()).into());
+        let keys: Vec<_> = (0..1025).map(key).collect();
+        let mut ready: std::collections::VecDeque<_> = keys.iter().cloned().collect();
+        let mut batch = || {
+            let mut out = Vec::new();
+            read_batch(|| Ok(ready.pop_front()), |event| out.push(event)).map(|()| out)
+        };
+        let batches = [batch().unwrap(), batch().unwrap(), batch().unwrap()];
+        assert_eq!(batches.concat(), keys);
+        assert_eq!(batches.map(|b| b.len()), [512, 512, 1]);
+
+        let mut ready = std::collections::VecDeque::from([key(1), event::Event::FocusLost, key(2)]);
+        let mut out = Vec::new();
+        read_batch(|| Ok(ready.pop_front()), |event| out.push(event)).unwrap();
+        assert_eq!(out, [key(1), event::Event::FocusLost]);
     }
 }
