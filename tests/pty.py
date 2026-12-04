@@ -66,9 +66,18 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
             data = os.read(pipe[0], 1 << 16)
             out, wire = out + data, wire + data
 
+    def barrier():  # Bytes reach a PTY master late: queue a NUL behind them and read up to it.
+        nonlocal out, wire
+        select.select([], [pipe[1]], [], 5)  # Never full here: drained, or not yet filled.
+        os.write(pipe[1], b"\0")
+        data = b""
+        while not data.endswith(b"\0"):
+            data += os.read(pipe[0], 1 << 16)
+        out, wire = out + data[:-1], wire + data[:-1]
+
     def fill():
         nonlocal filled
-        slurp()
+        barrier()
         while True:  # A terminal frees room as its buffers settle: refill until a pause frees none.
             added = 0
             for chunk in (4096, 1):
@@ -122,7 +131,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
             os.write(master, b"\n")
         if pipe and out.count(b"<ROLLED-BACK>") > rollbacks:
             rollbacks += 1
-            slurp()
+            barrier()
             focus = re.findall(re.escape(FOCUS_ON) + b"|" + re.escape(FOCUS_OFF), wire.rsplit(ENTER, 1)[-1])
             check(scenario, focus == [FOCUS_ON, FOCUS_OFF], f"focus not rolled back before its retry: {focus!r}")
             os.write(master, b"\n")
@@ -147,6 +156,10 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
     os.close(master)
     os.close(slave)
     rc = child.wait()
+    if pipe:  # Discard exactly the filler left in stdout, then keep what the child wrote after it.
+        while filled:
+            filled -= len(os.read(pipe[0], filled))
+        barrier()
     reports = re.findall(rb"<(returned|panicking|unwound):([^>]*)>", out)
     expected = {0: b"returned", 101: b"unwound", ABORTED: b"panicking"}.get(rc)
     if rc == 101:
@@ -355,13 +368,13 @@ check("dispatch_panic", b"subtract with overflow" in out and (rc == ABORTED or r
 # Strip `$TERM` and `PATH` so `tput` cannot hide a broken controlling-terminal size lookup.
 no_tput = {k: v for k, v in os.environ.items() if k != "TERM"} | {"PATH": "/"}
 pipe = stdout_pty()
-out, rc, before, snaps, _ = run("rollback", env=no_tput, pipe=pipe)
+out, rc, before, snaps, wire = run("rollback", env=no_tput, pipe=pipe)
 for fd in pipe:
     os.close(fd)
 if os.environ.get("PTY_VERBOSE"):
     print(f"--- rollback (exit {rc})\n{out!r}")
 check("rollback", rc == 0 and snaps == [before, before], "raw mode not rolled back")
-check("rollback", b"\x1b" not in out, "wrote escapes to terminal")
+check("rollback", b"\x1b" not in out, f"wrote escapes to a terminal: {wire!r}")
 
 # Stdout is a file, the controlling terminal still the PTY: refused, nothing written or changed.
 with tempfile.TemporaryFile() as file:
@@ -369,7 +382,10 @@ with tempfile.TemporaryFile() as file:
     file.seek(0)
     written = file.read()
 check("redirected", rc == 0 and snaps == [before], f"exit {rc}, or termios changed: {out!r}")
-check("redirected", b"\x1b" not in out + written, f"escapes written: {written!r}")
+check("redirected", b"\x1b" not in out and written == b"", f"bytes written: {written!r}")
+
+out, rc, before, snaps, _ = run("both_backends")
+check("both_backends", rc == 0 and snaps[:1] in ([], [before]) and b"\x1b" not in out.split(b"<SNAP>")[0], f"{out!r}")
 
 out, rc, *_ = scenario("race", sessions=20)
 tokens = {ENTER: "h", LEAVE: "l", PANIC: "P"}

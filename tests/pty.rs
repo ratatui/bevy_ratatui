@@ -513,12 +513,39 @@ mod scenario {
                 unreachable!("no panic: {:?}", context.get_cursor_position());
             }
             "redirected" => {
-                // Stdout is a file: refused before any I/O, so the driver finds it empty.
+                // Stdout is a file: refused before any I/O or hook, so the file stays empty and
+                // `run`'s hook, the sentinel, stays installed.
+                let sentinel = panic::take_hook();
+                let address = &raw const *sentinel;
+                panic::set_hook(sentinel);
                 let err = CrosstermContext::init().expect_err("stdout is a file");
+                let hook = panic::take_hook();
+                assert!(std::ptr::addr_eq(&raw const *hook, address));
+                panic::set_hook(hook);
                 assert!(err.to_string().contains("stdout"), "{err}");
-                let raw = bevy_ratatui::crossterm::terminal::is_raw_mode_enabled();
-                assert!(!raw.expect("raw mode query"), "raw mode enabled");
                 snapshot();
+            }
+            "both_backends" => {
+                // A plugin beside the other backend's context, then both of each: each refused.
+                #[cfg(feature = "windowed")]
+                for both in [false, true] {
+                    use {bevy_ratatui::*, std::sync::Mutex};
+                    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+                    let mut app = App::new();
+                    app.add_plugins((MinimalPlugins, TerminalContextPlugin::default()))
+                        .insert_resource(WindowedContext::init().expect("a windowed context"))
+                        .set_error_handler(|e, _| SEEN.lock().expect("seen").push(e.to_string()));
+                    if both {
+                        app.add_plugins(WindowedContextPlugin)
+                            .insert_resource(CrosstermContext::init().expect("a context"));
+                    }
+                    app.update();
+                    let errors = std::mem::take(&mut *SEEN.lock().expect("seen"));
+                    let refused = errors.iter().filter(|e| e.contains("backends")).count();
+                    assert_eq!(refused, 1 + usize::from(both), "{errors:?}");
+                    assert_eq!(app.world().contains_resource::<CrosstermContext>(), both);
+                    snapshot(); // Only the first, with no session in the app, is the driver's.
+                }
             }
             "rollback" => {
                 // Stdout is a full second terminal: init fails writing `EnterAlternateScreen`;

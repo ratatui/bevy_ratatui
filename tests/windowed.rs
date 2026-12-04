@@ -161,15 +161,17 @@ fn both_backends_fail_setup_before_either_context_exists() {
     let mut app = app();
     app.add_plugins(TerminalPlugins)
         .set_error_handler(|err, _| ERRORS.lock().expect("errors").push(err.to_string()));
+    let raw = terminal::is_raw_mode_enabled().ok(); // Windows may have no console to query.
     app.update();
     // Other systems may fail too here, as this app has no `InputPlugin`.
     let errors = ERRORS.lock().expect("errors").clone();
-    let refused = errors.iter().filter(|e| e.contains("one backend")).count();
+    let refused = errors.iter().filter(|e| e.contains("backends")).count();
     assert_eq!(refused, 2, "each setup system fails: {errors:?}");
     let world = app.world();
     assert!(!world.contains_resource::<CrosstermContext>());
     assert!(!world.contains_resource::<WindowedContext>());
-    assert!(!terminal::is_raw_mode_enabled().expect("raw mode query"));
+    let after = terminal::is_raw_mode_enabled().ok();
+    assert!(raw.zip(after).is_none_or(|(b, a)| b == a));
 }
 
 #[test]

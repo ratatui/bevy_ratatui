@@ -45,15 +45,30 @@ impl RatatuiContext<'_> {
 #[derive(Resource, Default)]
 pub(crate) struct ContextPlugins(pub(crate) u8);
 
-impl ContextPlugins {
-    /// The setup systems' first step, so both backends fail before either context exists.
-    pub(crate) fn check(&self) -> Result {
-        const BOTH: &str = "both TerminalContextPlugin and WindowedContextPlugin are added: \
-                            add one backend's plugins per app";
-        if self.0 > 1 {
-            return Err(BOTH.into());
+/// What a context plugin's setup system checks before creating its context `Own`.
+#[derive(SystemParam)]
+pub(crate) struct Setup<'w, Own: Resource> {
+    plugins: Res<'w, ContextPlugins>,
+    own: Option<Res<'w, Own>>,
+    #[cfg(feature = "crossterm")]
+    terminal: Option<Res<'w, crate::CrosstermContext>>,
+    #[cfg(feature = "windowed")]
+    windowed: Option<Res<'w, crate::WindowedContext>>,
+}
+
+impl<Own: Resource> Setup<'_, Own> {
+    /// Whether to create `Own` (not if supplied); an error with another backend's plugin or context.
+    pub(crate) fn create(&self) -> Result<bool> {
+        #[rustfmt::skip]
+        let contexts = [
+            #[cfg(feature = "crossterm")] self.terminal.is_some(),
+            #[cfg(feature = "windowed")] self.windowed.is_some(),
+        ].into_iter().filter(|&c| c).count();
+        if self.plugins.0 > 1 || contexts > usize::from(self.own.is_some()) {
+            let n = format!("{} context plugins, {contexts} contexts", self.plugins.0);
+            return Err(format!("both backends ({n}): add one backend's plugins per app").into());
         }
-        Ok(())
+        Ok(self.own.is_none())
     }
 }
 
