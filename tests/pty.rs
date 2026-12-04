@@ -526,25 +526,33 @@ mod scenario {
                 snapshot();
             }
             "both_backends" => {
-                // A plugin beside the other backend's context, then both of each: each refused.
+                // The terminal plugin beside a windowed context, both of each, then the windowed
+                // plugin beside a terminal context: each setup refused, creating no context.
                 #[cfg(feature = "windowed")]
-                for both in [false, true] {
+                for case in 0..3 {
                     use {bevy_ratatui::*, std::sync::Mutex};
                     static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
                     let mut app = App::new();
-                    app.add_plugins((MinimalPlugins, TerminalContextPlugin::default()))
-                        .insert_resource(WindowedContext::init().expect("a windowed context"))
+                    app.add_plugins(MinimalPlugins)
                         .set_error_handler(|e, _| SEEN.lock().expect("seen").push(e.to_string()));
-                    if both {
+                    if case < 2 {
+                        app.add_plugins(TerminalContextPlugin::default())
+                            .insert_resource(WindowedContext::init().expect("a windowed context"));
+                    }
+                    if case > 0 {
                         app.add_plugins(WindowedContextPlugin)
                             .insert_resource(CrosstermContext::init().expect("a context"));
                     }
                     app.update();
                     let errors = std::mem::take(&mut *SEEN.lock().expect("seen"));
                     let refused = errors.iter().filter(|e| e.contains("backends")).count();
-                    assert_eq!(refused, 1 + usize::from(both), "{errors:?}");
-                    assert_eq!(app.world().contains_resource::<CrosstermContext>(), both);
-                    snapshot(); // Only the first, with no session in the app, is the driver's.
+                    assert_eq!(refused, 1 + usize::from(case == 1), "{errors:?}");
+                    let world = app.world();
+                    assert_eq!(world.contains_resource::<CrosstermContext>(), case > 0);
+                    assert_eq!(world.contains_resource::<WindowedContext>(), case < 2);
+                    if case == 0 {
+                        snapshot(); // The driver's check: no session, so termios unchanged.
+                    }
                 }
             }
             "rollback" => {

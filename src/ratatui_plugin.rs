@@ -81,7 +81,8 @@ impl<Own: Resource> Setup<'_, Own> {
 /// One already in the world when this set runs is kept: insert it with `App::insert_resource`
 /// after adding the plugins, or from a system `.before(ContextSystems)` (with `Commands`, followed
 /// by an [`ApplyDeferred`] if `auto_insert_apply_deferred` is off). Initial `OnEnter` systems run
-/// before `PreStartup`, so they need a context inserted before `App::run`.
+/// before `PreStartup`, so they need a context inserted before `App::run`. The other backend's
+/// context in the world makes setup fail.
 ///
 /// With the windowed backend, `TerminalRenderConfig` exists only if `WindowedPlugin` was added
 /// before the context was inserted, and `TerminalTexture` only if `Assets<Image>` also existed

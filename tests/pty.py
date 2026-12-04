@@ -53,7 +53,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
         stderr=slave,
         start_new_session=True,
         # Adopt the PTY slave as controlling terminal so `/dev/tty` sizes it even when
-        # stdout is a pipe and `$TERM`/`tput` are unavailable.
+        # stdout is another PTY or a file and `$TERM`/`tput` are unavailable.
         preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
     )
     out, wire, snaps, queries, deadline = b"", b"", [], 0, time.monotonic() + 45

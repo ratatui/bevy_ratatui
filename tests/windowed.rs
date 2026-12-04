@@ -171,7 +171,9 @@ fn both_backends_fail_setup_before_either_context_exists() {
     assert!(!world.contains_resource::<CrosstermContext>());
     assert!(!world.contains_resource::<WindowedContext>());
     let after = terminal::is_raw_mode_enabled().ok();
-    assert!(raw.zip(after).is_none_or(|(b, a)| b == a));
+    if let Some(before) = raw {
+        assert_eq!(after, Some(before));
+    }
 }
 
 #[test]
