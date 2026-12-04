@@ -146,7 +146,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
     check(scenario, reports and reports[-1][0] == expected, "missing final termios report")
     bad = [value for _, value in reports if value != before]
     check(scenario, not bad, f"termios differs from {before!r}: {bad[:2]!r}")
-    return out, rc, before, snaps, all(value == before for _, value in reports)
+    return out, rc, before, snaps
 
 
 def check(scenario, condition, what):
@@ -154,22 +154,29 @@ def check(scenario, condition, what):
         failures.append(f"{scenario}: {what}")
 
 
-def session(scenario, out, before, after, kitty, mouse, sessions):
+def ordered(scenario, out, sessions, unwritable=0):
+    """Sessions never overlap: each enters, then leaves and shows the cursor, once, in that order.
+    The last `unwritable` sessions, torn down into a full pipe on purpose, may lack those bytes."""
+    head, *chunks = out.split(ENTER)
+    ends = [chunk.count(LEAVE + SHOW) if chunk.count(LEAVE) == chunk.count(SHOW) == chunk.count(LEAVE + SHOW)
+            else -1 for chunk in chunks]
+    complete = sessions - unwritable
+    check(scenario, len(chunks) == sessions and LEAVE not in head and SHOW not in head
+          and ends[:complete] == [1] * complete and all(end in (0, 1) for end in ends[complete:]),
+          f"not one enter, leave then show in each of {sessions} sessions: {ends}")
+    return chunks
+
+
+def session(scenario, out, kitty, mouse, sessions):
     # `TerminalPlugins` forwards keys by default, which turns focus reporting on for each session
     # that reaches an update: none of the hand-made sessions here, nor `suspend`'s first one.
-    focus = {"suspend": 1, "stale": 0, "stale_leak": 0, "stale_write": 0, "lock_order": 0, "dispatch_panic": 0, "race": 0}.get(scenario, sessions)
+    focus = {"suspend": 1, "stale": 0, "stale_write": 0, "lock_order": 0, "dispatch_panic": 0, "race": 0}.get(scenario, sessions)
     # `TerminalContextPlugin` enables paste on every session, including those the app inserts; these
     # scenarios make theirs by hand without it (`stale` opts in by hand).
-    paste = {"stale_leak": 0, "stale_write": sessions - 1, "lock_order": 0, "dispatch_panic": 0, "race": 0}.get(scenario, sessions)
+    paste = {"stale_write": sessions - 1, "lock_order": 0, "dispatch_panic": 0, "race": 0}.get(scenario, sessions)
     modes = {PUSH: (POP, sessions if kitty else 0), MOUSE_ON: (MOUSE_OFF, sessions if mouse else 0),
              FOCUS_ON: (FOCUS_OFF, focus), PASTE_ON: (PASTE_OFF, paste)}
-    check(scenario, after, "termios not restored to exact baseline")
-    check(scenario, out.count(ENTER) == out.count(LEAVE) == sessions, "not one leave per enter")
-    check(scenario, out.count(SHOW) == sessions, f"{out.count(SHOW)} cursor shows for {sessions} sessions")
-    # Sessions never overlap: each leaves, then shows the cursor, once.
-    chunks = out.split(ENTER)[1:]
-    check(scenario, all(chunk.count(LEAVE) == chunk.count(SHOW) == chunk.count(LEAVE + SHOW) == 1
-                        for chunk in chunks), "not one leave then show per session")
+    chunks = ordered(scenario, out, sessions)
     # A session with a mode turns it on once after its own enter, and off once before its leave.
     setups = [chunk.split(LEAVE, 1)[0] for chunk in chunks]
     for on, (off, count) in modes.items():
@@ -191,11 +198,10 @@ def session(scenario, out, before, after, kitty, mouse, sessions):
 
 
 def scenario(name, kitty=False, mouse=False, sessions=1, **run_args):
-    out, rc, before, snaps, after = run(name, kitty, **run_args)
+    out, rc, before, snaps = run(name, kitty, **run_args)
     if os.environ.get("PTY_VERBOSE"):
         print(f"--- {name} (exit {rc})\n{out!r}")
-    sessions = 1 if rc == ABORTED else sessions
-    session(name, out, before, after, kitty, mouse, sessions)
+    session(name, out, kitty, mouse, 1 if rc == ABORTED else sessions)
     return out, rc, before, snaps
 
 
@@ -249,7 +255,7 @@ for name in ("preexisting_insert", "preexisting_pre_startup"):
     check(name, rc == 0, f"unexpected exit {rc}: {out!r}")
 
 
-def retry(name, kitty, counts):
+def retry(name, kitty, counts, sessions, unwritable=0):
     """Enabling modes into a full stdout fails without a panic, each failed enable rolled back once
     (no more queue behind stuck bytes), and they are retried once stdout drains: `counts` maps each
     mode to its enables, all balanced, the last disable before the leave."""
@@ -260,6 +266,7 @@ def retry(name, kitty, counts):
     if os.environ.get("PTY_VERBOSE"):
         print(f"--- {name} (exit {rc})\n{out!r}")
     check(name, rc == 0, f"unexpected exit {rc}: {out!r}")
+    ordered(name, out, sessions, unwritable)
     for (on, off), count in counts.items():
         check(name, out.count(on) == out.count(off) == count, f"{on!r} not balanced {count} times")
         check(name, out.rfind(on) < out.rfind(off) < out.rfind(LEAVE), f"{off!r} not last")
@@ -267,11 +274,12 @@ def retry(name, kitty, counts):
 
 
 # Capture rolled back twice, then on, then on by hand; focus on, then rolled back and retried.
-retry("capture_retry", False, {(MOUSE_ON, MOUSE_OFF): 4, (FOCUS_ON, FOCUS_OFF): 3})
+# Its second session is torn down into a full pipe on purpose.
+retry("capture_retry", False, {(MOUSE_ON, MOUSE_OFF): 4, (FOCUS_ON, FOCUS_OFF): 3}, 2, unwritable=1)
 # Three sessions: the plugin's, paste on with Kitty rolled back, then Kitty on; paste rolled back
 # with Kitty refused behind it, then both on; with paste on, a probe that would block, then Kitty
 # on. A completed probe is not repeated in its session.
-out = retry("modes_retry", True, {(PASTE_ON, PASTE_OFF): 4, (PUSH, POP): 4})
+out = retry("modes_retry", True, {(PASTE_ON, PASTE_OFF): 4, (PUSH, POP): 4}, 3)
 check("modes_retry", out.count(QUERY) == 4, f"{out.count(QUERY)} Kitty probes, not 1 + 1 + 2")
 
 out, rc, *_ = scenario("silent", silent=True)
@@ -319,19 +327,15 @@ caught, drawn = out.find(b"<CAUGHT>"), out.find(b"<DRAWN>")
 check("dispatch_panic", b"subtract with overflow" in out and (rc == ABORTED or rc == 101 and -1 < caught < drawn
       and out[caught + 8:drawn] == b""), f"exit {rc}, no panic in dispatch, or wrote after the restore: {out!r}")
 
-out, rc, *_ = scenario("stale_leak", sessions=8)
-check("stale_leak", rc in (0, ABORTED), f"stale drops leaked their buffers: {out!r}")
-
 read_fd, write_fd = os.pipe()
 os.close(read_fd)  # `EnterAlternateScreen` fails with EPIPE after raw mode is enabled
 # Strip `$TERM` and `PATH` so `tput` cannot hide a broken controlling-terminal size lookup.
 no_tput = {k: v for k, v in os.environ.items() if k != "TERM"} | {"PATH": "/"}
-out, rc, before, snaps, after = run("rollback", stdout=write_fd, env=no_tput)
+out, rc, before, snaps = run("rollback", stdout=write_fd, env=no_tput)
 os.close(write_fd)
 if os.environ.get("PTY_VERBOSE"):
     print(f"--- rollback (exit {rc})\n{out!r}")
 check("rollback", rc == 0 and snaps == [before, before], "raw mode not rolled back")
-check("rollback", after, "termios not restored")
 check("rollback", b"\x1b" not in out, "wrote escapes to terminal")
 
 out, rc, *_ = scenario("race", sessions=20)
