@@ -108,6 +108,9 @@ jobs:
       - name: cargo test (default)
         run: cargo test --locked --all-targets
 
+      - name: cargo test (windowed)
+        run: cargo test --locked --no-default-features --features windowed --all-targets
+
       - name: cargo test (all-features)
         run: cargo test --locked --all-features --all-targets
 

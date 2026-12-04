@@ -1,5 +1,6 @@
 //! OS font discovery for the windowed backend: generic and named monospace families and
-//! automatic script fallback, with no bundled fonts (compare `windowed_fonts`).
+//! automatic script fallback, with no bundled fonts (compare `windowed_fonts`, which is in the
+//! repository only, not the published crate).
 //!
 //! A downstream crate enables `system_font_discovery` on its own `bevy` dependency.
 //!

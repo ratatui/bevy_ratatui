@@ -21,7 +21,9 @@ use crate::{MouseCell, WindowedContext};
 /// [`TerminalSystems::Sync`], which reads the grid; a draw in `Last` shows one frame late.
 ///
 /// The default font is Bevy's built-in monospace font, which has one face: bold and italic look
-/// regular until `TerminalRenderConfig` names faces for them (see the `windowed_fonts` example).
+/// regular until `TerminalRenderConfig` names faces for them (see the repository-only
+/// [`windowed_fonts`](https://github.com/ratatui/bevy_ratatui/blob/main/examples/windowed_fonts.rs)
+/// example).
 ///
 /// On the first `PreUpdate` the view is left to Bevy UI's default camera if that is an active
 /// [`Camera2d`] or [`Camera3d`] on the primary window; otherwise it is bound with
