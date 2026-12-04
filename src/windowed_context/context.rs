@@ -20,7 +20,8 @@ impl std::fmt::Debug for WindowedContext {
 
 impl WindowedContext {
     /// Create a terminal backed by the windowed renderer. The grid starts at 80×24, then
-    /// [`WindowedPlugin`](crate::windowed::WindowedPlugin) fits it to the primary window.
+    /// [`WindowedPlugin`](crate::windowed::WindowedPlugin) fits it to the
+    /// viewport of the camera showing it.
     pub fn init() -> Result<Self> {
         Ok(Self(Terminal::new(RatatuiBackend::new(80, 24))?))
     }
