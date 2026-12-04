@@ -20,8 +20,9 @@ use crate::{MouseCell, WindowedContext};
 ///
 /// Add it, and `Assets<Image>`, before the context is inserted, as
 /// [`WindowedPlugins`](crate::WindowedPlugins) with `DefaultPlugins` does: a context that exists
-/// first is never shown, and the first `PreUpdate` returns an error saying so. Draw in `Update`, or in `PostUpdate` before
-/// [`TerminalSystems::Sync`], which reads the grid; a draw in `Last` shows one frame late.
+/// first is never shown, and the first `PreUpdate` returns an error saying so. Draw in `Update`,
+/// or in `PostUpdate` before [`TerminalSystems::Sync`], which reads the grid; a draw in `Last`
+/// shows one frame late.
 ///
 /// The default font is Bevy's built-in monospace font, which has one face: bold and italic look
 /// regular until `TerminalRenderConfig` names faces for them (see the repository-only
