@@ -1,6 +1,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 // These lints deny the listed panicking constructs in library code (not every possible panic);
-// `dbg_macro` is here because debug output corrupts the terminal. Any local `#[allow]` of them
+// `dbg_macro` is here because debug output corrupts the terminal, and `mem_forget` because a
+// forgotten terminal leaks its cell buffers on every stale drop. Any local `#[allow]` of them
 // needs review. The crate root covers only this library: examples, integration and doc tests are
 // other crates, and `cfg(test)` builds (unit tests) are exempt.
 #![cfg_attr(
@@ -13,7 +14,8 @@
         clippy::unreachable,
         clippy::todo,
         clippy::unimplemented,
-        clippy::dbg_macro
+        clippy::dbg_macro,
+        clippy::mem_forget
     )
 )]
 //! Plugins for building terminal applications with [Bevy] and [Ratatui].
