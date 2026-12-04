@@ -133,7 +133,7 @@ fn forward_mouse(
     mut cell: ResMut<MouseCell>,
 ) {
     let mouse = &mut *mouse;
-    let mut begin = input.begin(&mut mouse.staged);
+    let mut begin = input.begin(&mut mouse.staged, false);
     let mut write = begin.changed.then_some(MouseCell(None));
     if begin.changed {
         mouse.release_all(&mut buttons);

@@ -8,24 +8,32 @@
 //! Physical and logical [`ButtonInput`](bevy::input::ButtonInput) are ready in
 //! [`InputSet::Post`](crate::event::InputSet::Post) and `Update` on the frame the terminal reports
 //! a press; [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) carries each transition and
-//! repeat, so counting its presses counts repeats too: filter `!repeat` for one action per press.
+//! repeat, so counting its presses counts repeats too. Filtering `!repeat` skips the repeats a
+//! terminal reports or this crate recognizes: after a timed release, another plain press is new.
 //!
 //! A tap received in one poll normally spans two updates, so state-based readers see the key down;
 //! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
-//! every held key and button. Both plugins turn on focus reporting for each session, including a
-//! context the app inserted, before it is polled, and retry a failed write each update (see
-//! [`TerminalModeFailed`](crate::event::TerminalModeFailed)). When the
-//! session ends or another replaces it, the key plugin releases every held key, drops staged keys
-//! and sets [`Detected`] from whether the new session reports key releases: the Windows console
-//! always does, other terminals when Kitty is on at the session's first update (so Kitty enabled
-//! during `Startup` is seen); a suspend never leaves a key pressed.
-//! Suspend or replace a context in `Update`, after the frame's input has been forwarded.
+//! every key and button this crate holds, and no key another producer pressed. Both plugins turn
+//! on focus reporting for each session, including a context the app inserted, before it is polled,
+//! and retry a failed write each update (see
+//! [`TerminalModeFailed`](crate::event::TerminalModeFailed)). When the session ends or another
+//! replaces it, the key plugin releases every held key and drops staged keys; a suspend never
+//! leaves a key pressed. Suspend or replace a context in `Update`, after the frame's input has been
+//! forwarded.
 //!
-//! Terminals without key releases (no Kitty protocol, for example xterm) report a held key only as
-//! repeated presses: under the default [`ReleaseKey::Immediate`] it turns off and on at each gap
-//! between repeats (see [`ReleaseKey`] for steady holds). Crossterm carries no scan codes, so
-//! physical positions are inferred from a US layout and shifted symbols on other layouts may map to
-//! the wrong [`KeyCode`].
+//! A hold's release is decided when it is first pressed, from the session alone: if the session
+//! reports releases then (the Windows console always does, other terminals when Kitty is on), the
+//! hold waits for its release, or focus loss; otherwise a [`ReleaseKey`] timer releases it. No
+//! report changes this, so a repeat or release never makes later holds wait. Terminals without key
+//! releases report a held key only as repeated presses: under the default
+//! [`ReleaseKey::Immediate`] it turns off and on at each gap between repeats.
+//!
+//! A report Bevy can represent neither physically nor logically (`F(0)`, `Null`, `IsoLevel5Shift`
+//! or media `Reverse`) is not forwarded and changes no key: read it as a
+//! [`KeyMessage`](crate::event::KeyMessage). Crossterm carries no scan codes or key identity, so
+//! physical positions are inferred from a US layout, shifted symbols on other layouts may map to
+//! the wrong [`KeyCode`], and a release pairs with its press by that position (or case-folded
+//! character) until crossterm reports the key's identity (issue #125).
 //!
 //! Terminal input names no window: its `window` is [`Entity::PLACEHOLDER`].
 //!
@@ -113,7 +121,8 @@ struct TerminalInput<'w, 's, M: Message> {
 }
 
 /// The start of a forwarder's update: the context, whether the session changed (dropping staged
-/// input), focus was lost (a live terminal sends at most one focus change per poll), and to forward
+/// input), focus was lost (a live terminal sends at most one focus change per poll; see
+/// [`TerminalInput::begin`] for several), and to forward
 /// every event at once, on focus loss or for a burst of more than [`MAX_PENDING`]; and the staged
 /// input, then this update's, in wire order.
 struct Begin<'a, I> {
@@ -127,12 +136,20 @@ struct Begin<'a, I> {
 impl<'w, 's, M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'w, 's, M> {
     /// Follows the active session (an inactive context, ended by a caught panic, has none), and
     /// takes the input. With no session, input already read is dropped: a suspended app is not
-    /// polled, so only input it writes itself arrives.
+    /// polled, so only input it writes itself arrives. Of several focus changes, `any_lost` counts
+    /// any loss, else only the last.
     fn begin<'a>(
         &'a mut self,
         staged: &mut Staged<T>,
+        any_lost: bool,
     ) -> Begin<'a, impl Iterator<Item = T> + use<'a, 'w, 's, M, T>> {
-        let lost = self.focus.read().last() == Some(&FocusMessage::Lost);
+        let focus = self.focus.read().map(|f| *f == FocusMessage::Lost);
+        // Read every message either way, so none is left for the next update.
+        let lost = if any_lost {
+            focus.fold(false, |any, lost| any | lost)
+        } else {
+            focus.last() == Some(true)
+        };
         let context = self.context.as_deref();
         let session = context.and_then(CrosstermContext::active_id);
         let changed = session != staged.session;
@@ -155,17 +172,9 @@ impl<'w, 's, M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'w
     }
 }
 
-/// Keyboard capabilities observed in this terminal session. Key releases are emulated with
-/// [`ReleaseKey`] until the terminal reports one.
-#[derive(Debug, Resource, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Detected {
-    /// The terminal reports key releases and repeats.
-    pub key_release: bool,
-}
-
-/// When to release a key on terminals without native releases (no Kitty protocol, for example
-/// xterm), which report a held key only as repeated presses. A different key press supersedes the
-/// previous timer-managed non-modifier key.
+/// When to release a key born while the session does not report releases (no Kitty protocol, for
+/// example xterm), which then reports a held key only as repeated presses. A different key press
+/// supersedes the previous timer-managed non-modifier key.
 ///
 /// Under the default, [`Immediate`](Self::Immediate), a held key turns off and on at each gap
 /// between repeats. For steady holds (movement, say), use a [`Duration`](Self::Duration) longer

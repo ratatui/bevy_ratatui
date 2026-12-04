@@ -132,7 +132,33 @@ fn keypad_navigation(code: KeyCode) -> KeyCode {
     }
 }
 
-pub(super) fn map(event: KeyEvent) -> (KeyboardInput, Mods) {
+/// Which hold a report presses, repeats or releases; distinct holds may share a Bevy value.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum HoldId {
+    Modifier(ModifierKeyCode), // The exact side, including `IsoLevel3Shift`.
+    Media(MediaKeyCode),       // `Play`, `Pause` and `PlayPause` share a key code.
+    Position(KeyCode),         // Identified, after keypad normalization.
+    FoldedChar(String),        // Unpositioned, so a case-changing release still matches.
+}
+
+/// Lower then upper case also unifies final sigma and sharp S.
+pub(super) fn fold(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .flat_map(char::to_uppercase)
+        .collect()
+}
+
+/// An admitted report: its hold, its Bevy projection and its modifier flags.
+pub(super) struct Mapped {
+    pub(super) id: HoldId,
+    pub(super) input: KeyboardInput,
+    pub(super) flags: Mods,
+}
+
+/// Maps a report, or `None` for one Bevy can represent neither physically nor logically; the
+/// app still reads it as a `KeyMessage`.
+pub(super) fn map(event: KeyEvent) -> Option<Mapped> {
     use TermKey::*;
     let mut mods = event.modifiers;
     let mut text = None;
@@ -186,8 +212,20 @@ pub(super) fn map(event: KeyEvent) -> (KeyboardInput, Mods) {
     } else {
         key_code
     };
-    (
-        KeyboardInput {
+    if key_code == UNKNOWN && logical_key == UNKNOWN_KEY {
+        return None;
+    }
+    let id = match (event.code, &logical_key) {
+        (Modifier(m), _) => HoldId::Modifier(m),
+        (Media(m), _) => HoldId::Media(m),
+        _ if key_code != UNKNOWN => HoldId::Position(key_code),
+        (_, Key::Character(s)) => HoldId::FoldedChar(fold(s)),
+        // Every other key above has a position, a media or a modifier code: none reach here.
+        _ => return None,
+    };
+    Some(Mapped {
+        id,
+        input: KeyboardInput {
             key_code,
             logical_key,
             text,
@@ -200,6 +238,6 @@ pub(super) fn map(event: KeyEvent) -> (KeyboardInput, Mods) {
                 ButtonState::Pressed
             },
         },
-        mods,
-    )
+        flags: mods,
+    })
 }

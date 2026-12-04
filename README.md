@@ -97,7 +97,13 @@ without them (no Kitty protocol, for example xterm) report a held key only as
 repeated presses. Under the default `ReleaseKey::Immediate`, such a key turns
 off and on at each gap between repeats. For steady holds, insert a
 `ReleaseKey::Duration` longer than the terminal's repeat delay, or use a
-terminal with the Kitty protocol.
+terminal with the Kitty protocol. Whether a key waits for its release report is
+decided when it is pressed, from the session: a later repeat or release report
+does not change it. Focus loss releases only the keys this crate pressed.
+Reports Bevy cannot represent (such as `F(0)` or `Null`) are not forwarded;
+read them as raw `KeyMessage`s. Crossterm reports no scan codes, so releases
+pair with presses by inferred US-layout position until it reports key identity
+([#125](https://github.com/ratatui/bevy_ratatui/issues/125)).
 
 To read only the raw crossterm messages in `bevy_ratatui::event`, opt out of
 forwarding with `TerminalPlugins.build().disable::<TerminalKeysPlugin>()`
