@@ -16,6 +16,7 @@ pub use ratatui::crossterm::event::{
 };
 pub use std::time::Duration;
 
+// Each includer imports both, from the crate (unit tests) or `bevy_ratatui` (integration tests).
 use super::{KeyMessage, TerminalKeysPlugin};
 
 pub fn app() -> App {

@@ -213,4 +213,15 @@ fn fully_unmapped_reports_have_no_keyboard_effect() {
     let up = step(&mut timed, &[event(C::F(0), M::CONTROL, Press)]);
     assert_eq!(edges(&up), [(KeyCode::ControlRight, Released)]);
     assert_empty(&timed);
+    // Nor do they make a burst: a tap among 32 of them is still down for one update.
+    let mut tap = app();
+    let f0 = std::iter::repeat_n(event(C::F(0), M::empty(), Press), 32);
+    let burst: Vec<_> = [key('a', Press), key('a', Release)]
+        .into_iter()
+        .chain(f0)
+        .collect();
+    step(&mut tap, &burst);
+    assert!(physical(&tap).pressed(KeyCode::KeyA) && logical_keys(&tap).pressed(logical('a')));
+    step(&mut tap, &[]);
+    assert_empty(&tap);
 }

@@ -205,7 +205,7 @@ fn distinct_unicode_holds_match_case_changing_releases() {
     assert!(!downs[1].repeat);
     let up = step(&mut app, &[key('é', Release)]);
     assert_eq!(up[0].logical_key, logical('É'));
-    assert!(logical_keys(&app).pressed(logical('ü')));
+    assert!(logical_keys(&app).pressed(logical('ü')) && physical(&app).pressed(downs[1].key_code));
     assert!(step(&mut app, &[key('é', Release)]).is_empty());
     step(&mut app, &[key('Ü', Release)]);
     assert_empty(&app);
@@ -659,6 +659,10 @@ fn overlapping_media_play_and_pause_stay_distinct() {
     let r2 = step(&mut app, &[pause(Release)]);
     assert_eq!(r2[0].logical_key, Key::MediaPause);
     assert_eq!(r2[0].state, Released);
+    assert!(
+        physical(&app).pressed(KeyCode::MediaPlayPause)
+            && logical_keys(&app).pressed(Key::MediaPlay)
+    );
     let r1 = step(&mut app, &[play(Release)]);
     assert_eq!(r1[0].logical_key, Key::MediaPlay);
     assert_eq!(r1[0].state, Released);

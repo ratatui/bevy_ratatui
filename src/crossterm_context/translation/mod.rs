@@ -13,9 +13,10 @@
 //!
 //! A tap received in one poll normally spans two updates, so state-based readers see the key down;
 //! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
-//! every key and button this crate holds, and no key another producer pressed. Both plugins turn
-//! on focus reporting for each session, including a context the app inserted, before it is polled,
-//! and retry a failed write each update (see
+//! every key and button this crate holds, and only those: a distinct key another producer pressed
+//! stays down, but Bevy tracks no owner, so one this crate also holds is released for both. Both
+//! plugins turn on focus reporting for each session, including a context the app inserted, before
+//! it is polled, and retry a failed write each update (see
 //! [`TerminalModeFailed`](crate::event::TerminalModeFailed)). When the session ends or another
 //! replaces it, the key plugin releases every held key and drops staged keys; a suspend never
 //! leaves a key pressed. Suspend or replace a context in `Update`, after the frame's input has been
@@ -23,13 +24,13 @@
 //!
 //! A hold's release is decided when it is first pressed, from the session alone: if the session
 //! reports releases then (the Windows console always does, other terminals when Kitty is on), the
-//! hold waits for its release, or focus loss; otherwise a [`ReleaseKey`] timer releases it. No
-//! report changes this, so a repeat or release never makes later holds wait. Terminals without key
-//! releases report a held key only as repeated presses: under the default
+//! hold waits for its release, focus loss or the session's end; otherwise a [`ReleaseKey`] timer
+//! releases it. No report changes this, so a repeat or release never makes later holds wait.
+//! Terminals without key releases report a held key only as repeated presses: under the default
 //! [`ReleaseKey::Immediate`] it turns off and on at each gap between repeats.
 //!
-//! A report Bevy can represent neither physically nor logically (`F(0)`, `Null`, `IsoLevel5Shift`
-//! or media `Reverse`) is not forwarded and changes no key: read it as a
+//! A report Bevy can represent neither physically nor logically (`F(0)`, `F(36)` and up, `Null`,
+//! `IsoLevel5Shift` or media `Reverse`) is not forwarded and changes no key: read it as a
 //! [`KeyMessage`](crate::event::KeyMessage). Crossterm carries no scan codes or key identity, so
 //! physical positions are inferred from a US layout, shifted symbols on other layouts may map to
 //! the wrong [`KeyCode`], and a release pairs with its press by that position (or case-folded
@@ -125,24 +126,25 @@ struct TerminalInput<'w, 's, M: Message> {
 /// [`TerminalInput::begin`] for several), and to forward
 /// every event at once, on focus loss or for a burst of more than [`MAX_PENDING`]; and the staged
 /// input, then this update's, in wire order.
-struct Begin<'a, I> {
+struct Begin<'a, T> {
     context: Option<&'a CrosstermContext>,
     changed: bool,
     lost: bool,
     flush: bool,
-    events: I,
+    events: std::vec::IntoIter<T>,
 }
 
 impl<'w, 's, M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'w, 's, M> {
     /// Follows the active session (an inactive context, ended by a caught panic, has none), and
     /// takes the input. With no session, input already read is dropped: a suspended app is not
     /// polled, so only input it writes itself arrives. Of several focus changes, `any_lost` counts
-    /// any loss, else only the last.
-    fn begin<'a>(
-        &'a mut self,
+    /// any loss, else only the last. Only input `admit` accepts counts toward a burst.
+    fn begin(
+        &mut self,
         staged: &mut Staged<T>,
         any_lost: bool,
-    ) -> Begin<'a, impl Iterator<Item = T> + use<'a, 'w, 's, M, T>> {
+        admit: impl Fn(&T) -> bool,
+    ) -> Begin<'_, T> {
         let focus = self.focus.read().map(|f| *f == FocusMessage::Lost);
         // Read every message either way, so none is left for the next update.
         let lost = if any_lost {
@@ -160,14 +162,15 @@ impl<'w, 's, M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'w
                 self.input.clear();
             }
         }
-        let pending = std::mem::take(&mut staged.pending);
-        let flush = lost || pending.len().saturating_add(self.input.len()) > MAX_PENDING;
+        let mut events = std::mem::take(&mut staged.pending);
+        events.extend(self.input.read().map(|m| **m));
+        let flush = lost || events.iter().filter(|e| admit(e)).count() > MAX_PENDING;
         Begin {
             context,
             changed,
             lost,
             flush,
-            events: pending.into_iter().chain(self.input.read().map(|m| **m)),
+            events: events.into_iter(),
         }
     }
 }

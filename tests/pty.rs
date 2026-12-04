@@ -295,6 +295,10 @@ mod scenario {
                     app.update();
                 }
                 assert!(!app.world().resource::<CrosstermContext>().kitty_enabled());
+                assert!(
+                    !waits_for_release(&mut app),
+                    "a live session without Kitty waited"
+                );
             }
             "suspend" => {
                 use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
@@ -781,16 +785,20 @@ mod scenario {
             app.world_mut().write_message(KeyMessage(event));
             app.update();
         };
+        let pressed = |app: &App| {
+            let physical = app.world().resource::<ButtonInput<KeyCode>>();
+            let logical = app.world().resource::<ButtonInput<Key>>();
+            let both = [
+                physical.pressed(KeyCode::KeyP),
+                logical.pressed(Key::Character("p".into())),
+            ];
+            assert_eq!(both[0], both[1], "the projections disagree");
+            both[0]
+        };
         send(app, KeyEventKind::Press);
+        assert!(pressed(app), "the press was not forwarded");
         app.update();
-        let held = app
-            .world()
-            .resource::<ButtonInput<KeyCode>>()
-            .pressed(KeyCode::KeyP)
-            && app
-                .world()
-                .resource::<ButtonInput<Key>>()
-                .pressed(Key::Character("p".into()));
+        let held = pressed(app);
         send(app, KeyEventKind::Release);
         held
     }

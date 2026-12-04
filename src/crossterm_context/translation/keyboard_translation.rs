@@ -85,7 +85,7 @@ impl Role {
 
 #[derive(Clone)]
 struct Down {
-    /// The terminal key, so distinct keys that map to one Bevy key keep separate holds.
+    /// The hold's identity, so distinct keys that map to one Bevy key keep separate holds.
     id: HoldId,
     /// The Bevy key fields published at birth, which every later edge of this hold carries.
     press: KeyboardInput,
@@ -322,7 +322,8 @@ fn forward_keys(
     let frame = Stamp(keyboard.frame, time.elapsed());
     let held = &mut keyboard.held;
     let mut edges = Vec::new();
-    let mut begin = input.begin(&mut keyboard.staged, true);
+    // Refused reports change no key, so they do not count toward a burst either.
+    let mut begin = input.begin(&mut keyboard.staged, true, |&e| mapping::map(e).is_some());
     // Whether the session reports releases, so holds born in this update wait for theirs: the
     // Windows console always does, others with Kitty on. No report can change it.
     let native = keyboard.staged.session.is_some()
