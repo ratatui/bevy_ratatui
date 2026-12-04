@@ -9,6 +9,7 @@ use bevy::{app::PluginGroupBuilder, prelude::*};
 use crate::{
     ContextSystems, CrosstermContext, TerminalKeysPlugin, TerminalMode,
     event::{EventPlugin, InputSet, TerminalModeFailed, configure_input_sets},
+    ratatui_plugin::ContextPlugins,
 };
 
 /// Install the terminal backend, forwarding keys to Bevy's keyboard input, in any order with
@@ -37,7 +38,8 @@ impl PluginGroup for TerminalPlugins {
 /// [`TerminalModeFailed`] message, except paste on Windows (not tried) and a Kitty probe that
 /// fails, cannot be written or finds no support (a failed push after a positive probe is reported).
 /// Turning off `enable_kitty_protocol` keeps paste: omit this plugin to opt out of both. Mouse
-/// capture belongs to [`TerminalMousePlugin`](crate::TerminalMousePlugin).
+/// capture belongs to [`TerminalMousePlugin`](crate::TerminalMousePlugin). With
+/// `WindowedContextPlugin` also added, setup fails before creating either context.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TerminalContextPlugin {
     /// Enable the Kitty keyboard protocol if the terminal supports it.
@@ -57,9 +59,14 @@ impl Plugin for TerminalContextPlugin {
         let kitty = self.enable_kitty_protocol.then_some(TerminalMode::Kitty);
         let modes: Vec<_> = [TerminalMode::Paste].into_iter().chain(kitty).collect();
         want(app, &modes);
+        app.world_mut().get_resource_or_init::<ContextPlugins>().0 += 1;
         app.add_systems(
             PreStartup,
-            (move |mut commands: Commands, mut out: MessageWriter<TerminalModeFailed>| -> Result {
+            (move |mut commands: Commands,
+                   plugins: Res<ContextPlugins>,
+                   mut out: MessageWriter<TerminalModeFailed>|
+                  -> Result {
+                plugins.check()?;
                 let context = CrosstermContext::init()?;
                 for failed in context.apply(&modes) {
                     // Paste is required; Kitty, optional, is retried each update.

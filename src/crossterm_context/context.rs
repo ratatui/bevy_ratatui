@@ -297,9 +297,13 @@ pub struct CrosstermContext {
 
 impl CrosstermContext {
     /// Start a terminal session, installing a process-wide panic hook before changing modes.
+    /// Refused, with the terminal untouched, while panicking or when stdout is not a terminal.
     pub fn init() -> Result<Self> {
         if std::thread::panicking() {
             return Err("cannot initialize a terminal while panicking".into());
+        }
+        if !io::IsTerminal::is_terminal(&stdout()) {
+            return Err("stdout is not a terminal: run the app without redirecting stdout".into());
         }
         install_hook();
         if active().is_some() {

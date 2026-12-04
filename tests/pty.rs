@@ -39,7 +39,7 @@ mod scenario {
     };
 
     fn report(phase: &str) {
-        // Inherit stdin (the live slave), even when stdout is the rollback test's broken pipe.
+        // Inherit stdin (the live slave), even when stdout is a full second terminal or a file.
         let status = process::Command::new(std::env::var_os("PTY_PYTHON").expect("driver python"))
             .args([concat!(env!("CARGO_MANIFEST_DIR"), "/tests/pty.py"), phase])
             .status();
@@ -188,7 +188,7 @@ mod scenario {
             "mouse_sessions" => mouse_sessions(),
             "key_sessions" => key_sessions(),
             "capture_retry" => {
-                // Stdout is a non-blocking pipe: the driver fills it, so enabling capture fails,
+                // Stdout is a non-blocking second terminal: the driver fills it, so enabling capture fails,
                 // without a panic, and is rolled back; focus, behind those stuck bytes, adds none.
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, TerminalMousePlugin))
@@ -512,15 +512,24 @@ mod scenario {
                 // The driver's reply to this query underflows crossterm's parser, in dispatch.
                 unreachable!("no panic: {:?}", context.get_cursor_position());
             }
+            "redirected" => {
+                // Stdout is a file: refused before any I/O, so the driver finds it empty.
+                let err = CrosstermContext::init().expect_err("stdout is a file");
+                assert!(err.to_string().contains("stdout"), "{err}");
+                let raw = bevy_ratatui::crossterm::terminal::is_raw_mode_enabled();
+                assert!(!raw.expect("raw mode query"), "raw mode enabled");
+                snapshot();
+            }
             "rollback" => {
-                // Stdout is a closed pipe: init fails writing `EnterAlternateScreen`; failing the
-                // same way a second time proves `ACTIVE` did not latch.
+                // Stdout is a full second terminal: init fails writing `EnterAlternateScreen`;
+                // failing the same way a second time proves `ACTIVE` did not latch.
+                handshake("<FILL>");
                 for _ in 0..2 {
-                    let err = CrosstermContext::init().expect_err("broken stdout must fail");
+                    let err = CrosstermContext::init().expect_err("full stdout must fail");
                     let kind = err
                         .downcast_ref::<std::io::Error>()
                         .map(std::io::Error::kind);
-                    assert_eq!(kind, Some(std::io::ErrorKind::BrokenPipe), "{err}");
+                    assert_eq!(kind, Some(std::io::ErrorKind::WouldBlock), "{err}");
                     assert!(
                         !bevy_ratatui::crossterm::terminal::is_raw_mode_enabled()
                             .expect("raw mode query"),

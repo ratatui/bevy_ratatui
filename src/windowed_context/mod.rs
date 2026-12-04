@@ -1,7 +1,7 @@
 pub mod context;
 pub mod plugin;
 
-use crate::WindowedContext;
+use crate::{WindowedContext, ratatui_plugin::ContextPlugins};
 use bevy::{app::PluginGroupBuilder, prelude::*};
 
 /// Install the window renderer and its context.
@@ -15,14 +15,17 @@ impl PluginGroup for WindowedPlugins {
     }
 }
 
-/// Create the windowed context in [`crate::ContextSystems`] unless the app supplied one.
+/// Create the windowed context in [`crate::ContextSystems`] unless the app supplied one. With
+/// `TerminalContextPlugin` also added, setup fails before creating either context.
 pub struct WindowedContextPlugin;
 
 impl Plugin for WindowedContextPlugin {
     fn build(&self, app: &mut App) {
+        app.world_mut().get_resource_or_init::<ContextPlugins>().0 += 1;
         app.add_systems(
             PreStartup,
-            (|mut commands: Commands| -> Result {
+            (|mut commands: Commands, plugins: Res<ContextPlugins>| -> Result {
+                plugins.check()?;
                 commands.insert_resource(WindowedContext::init()?);
                 Ok(())
             })

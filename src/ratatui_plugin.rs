@@ -41,6 +41,22 @@ impl RatatuiContext<'_> {
     }
 }
 
+/// How many backend context plugins the app has, counted as each (a unique plugin) builds.
+#[derive(Resource, Default)]
+pub(crate) struct ContextPlugins(pub(crate) u8);
+
+impl ContextPlugins {
+    /// The setup systems' first step, so both backends fail before either context exists.
+    pub(crate) fn check(&self) -> Result {
+        const BOTH: &str = "both TerminalContextPlugin and WindowedContextPlugin are added: \
+                            add one backend's plugins per app";
+        if self.0 > 1 {
+            return Err(BOTH.into());
+        }
+        Ok(())
+    }
+}
+
 /// The `PreStartup` set in which the selected plugin creates its context.
 ///
 /// The context is inserted with `Commands`, so after successful setup and `PreStartup`'s final
