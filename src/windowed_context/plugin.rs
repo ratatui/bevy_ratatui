@@ -357,7 +357,10 @@ fn present(
     let (view, mut node, image) = view.into_inner();
     let (width, height, shown) = match &texture {
         Some(texture) => {
-            match (texture.measured()).filter(|_| view.fitted == Some(texture.image().id())) {
+            match texture
+                .measured()
+                .filter(|_| view.fitted == Some(texture.image().id()))
+            {
                 Some(geometry) => {
                     let size = geometry.logical_size();
                     (px(size.x), px(size.y), texture.image().clone())
