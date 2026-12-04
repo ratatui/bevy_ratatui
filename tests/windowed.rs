@@ -9,9 +9,10 @@ use bevy::{
     input::{ButtonState, InputPlugin, mouse::MouseButtonInput},
     mesh::MeshPlugin,
     prelude::*,
+    render::{camera::camera_system, texture::ManualTextureViews},
     text::{DEFAULT_FONT_DATA, TextPlugin},
     ui::{UiPlugin, UiSystems},
-    window::{PrimaryWindow, WindowRef},
+    window::{PrimaryWindow, WindowCreated, WindowRef, WindowResized, WindowScaleFactorChanged},
 };
 use bevy_ratatui::{ContextSystems, MouseCell, WindowedContext, WindowedPlugins, windowed::*};
 
@@ -537,9 +538,15 @@ fn an_inactive_camera_does_not_stand_in_for_one_that_draws() {
 
 #[test]
 fn the_default_ui_camera_takes_the_terminal_only_where_it_can_show_it() {
-    // Ahead of a camera that wins on entity order; on another window; wholly off the window.
+    // Ahead of a camera that wins on entity order; on another window; wholly off the window, and
+    // then clamped by Bevy's camera update to a sliver too narrow for a cell.
     for case in 0..3 {
         let mut app = app();
+        app.add_message::<WindowResized>()
+            .add_message::<WindowCreated>()
+            .add_message::<WindowScaleFactorChanged>()
+            .init_resource::<ManualTextureViews>()
+            .add_systems(PostUpdate, camera_system.in_set(CameraUpdateSystems));
         let other = app.world_mut().spawn(Window::default()).id();
         let mut marked = app.world_mut().spawn((Camera2d, IsDefaultUiCamera));
         if case == 1 {
@@ -553,9 +560,17 @@ fn the_default_ui_camera_takes_the_terminal_only_where_it_can_show_it() {
         }
         let marked = marked.id();
         let later = app.world_mut().spawn(Camera2d).id();
-        frames(&mut app, 2);
-        assert_eq!(cameras(&mut app).len(), 2, "none is spawned");
-        assert_eq!(view(&mut app).2, Some([marked, later, later][case]));
+        for _ in 0..4 {
+            app.update();
+            assert_eq!(cameras(&mut app).len(), 2, "none is spawned");
+            assert_eq!(view(&mut app).2, Some([marked, later, later][case]));
+        }
+        let viewport = app
+            .world()
+            .get::<Camera>(marked)
+            .and_then(|c| c.viewport.clone());
+        let clamped = viewport.is_some_and(|v| v.physical_size == UVec2::new(1, 400));
+        assert_eq!(clamped, case == 2);
     }
 }
 
@@ -1398,6 +1413,7 @@ fn the_terminal_follows_camera_changes_and_replaces_only_its_own_camera() {
                 .expect("one view")
                 .get()
                 .expect("a target");
+            assert_eq!(view(&mut app).2, Some(target), "bound by the plugin");
             let camera = app.world().get::<Camera>(target).expect("a live camera");
             assert!(camera.is_active && camera.physical_target_size().is_some());
             assert_eq!(target == own, change == Some(true));

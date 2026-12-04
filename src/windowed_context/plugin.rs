@@ -32,7 +32,7 @@ use crate::{MouseCell, WindowedContext};
 ///
 /// Every `PreUpdate`, and again in `PostUpdate` before Bevy updates cameras, the view is bound with
 /// [`UiTargetCamera`] to Bevy UI's default camera if that is an active [`Camera2d`] or [`Camera3d`]
-/// on the primary window whose viewport is not wholly off it, otherwise to the highest-order such
+/// on the primary window whose viewport holds a cell inside it, otherwise to the highest-order such
 /// camera, otherwise to a [`Camera2d`] the plugin spawns. The plugin despawns that camera once the
 /// app has one of its own. The view sits in the viewport's top-left corner.
 pub struct WindowedPlugin;
@@ -54,9 +54,9 @@ impl Plugin for WindowedPlugin {
                 WindowedSystems.after(InputSystems).before(UiSystems::Focus),
             )
             .add_observer(unfit)
+            .add_systems(PreUpdate, setup.before(WindowedSystems))
             // After every startup schedule, so a camera spawned in any of them is seen. Before any
             // `Update` system draws, so a resize never clears a frame already drawn.
-            .add_systems(PreUpdate, setup.before(WindowedSystems))
             .add_systems(
                 PreUpdate,
                 (
@@ -73,11 +73,11 @@ impl Plugin for WindowedPlugin {
                     follow_camera.before(CameraUpdateSystems),
                     // With the viewport Bevy UI lays out in, before it measures the node.
                     present
-                        .after(TerminalSystems::Sync)
                         .after(CameraUpdateSystems)
                         .before(UiSystems::Content),
                 )
-                    .chain(),
+                    .chain()
+                    .after(TerminalSystems::Sync),
             );
     }
 }
@@ -158,6 +158,8 @@ fn setup(
 /// Binds the view to its camera as [`WindowedPlugin`] documents.
 fn follow_camera(
     mut commands: Commands,
+    ui_scale: Option<Res<UiScale>>,
+    texture: Option<Single<&TerminalTexture, With<WindowedContext>>>,
     ui_camera: DefaultUiCamera,
     cameras: Query<(Entity, &Camera, &RenderTarget, Has<FallbackCamera>), UiCameraFilter>,
     primary_window: Query<&Window, With<PrimaryWindow>>,
@@ -172,9 +174,13 @@ fn follow_camera(
                 RenderTarget::Window(WindowRef::Entity(window)) => primary_window.contains(*window),
                 _ => false,
             }
-            // Not a viewport wholly off a window with room, which Bevy would clamp to a sliver.
+            // Holding a cell (a pixel before measuring) in a window with room: not Bevy's sliver.
             && window.is_none_or(|window| {
-                visible_size(window, Some(camera)).min_element() > 0
+                let cell = texture.as_deref().and_then(|texture| texture.cell());
+                let (scale, cell) = cell.map_or((1.0, Vec2::ONE), |cell| {
+                    (raster_per_window(window, ui_scale.as_deref(), cell), cell.physical_size())
+                });
+                (visible_size(window, Some(camera)).as_vec2() * scale).cmpge(cell).all()
                     || visible_size(window, None).min_element() == 0
             })
     });
@@ -238,6 +244,11 @@ fn visible_size(window: &Window, camera: Option<&Camera>) -> UVec2 {
         })
 }
 
+/// Raster pixels of `cell` per physical pixel; whole ones, unlike UI pixels, fit whole cells exactly.
+fn raster_per_window(window: &Window, ui_scale: Option<&UiScale>, cell: &CellGeometry) -> f32 {
+    cell.raster_scale() / ui_scale_factor(window, ui_scale)
+}
+
 /// The grid of the texture's measured cells that fills the visible part of `camera`'s viewport,
 /// or `None` before the cells are measured or when no part is visible.
 fn fitted_grid(
@@ -248,10 +259,7 @@ fn fitted_grid(
 ) -> Option<GridSize> {
     let size = visible_size(window, camera).as_vec2();
     let cell = texture.cell().filter(|_| size.min_element() > 0.0)?;
-    // Convert to raster pixels, which differ from physical ones when `bevy_terminal` clamped the
-    // scale. Whole pixels divide into whole cells exactly; UI pixels at fractional scales do not.
-    let raster_per_window = cell.raster_scale() / ui_scale_factor(window, ui_scale);
-    Some(cell.grid_for(size * raster_per_window))
+    Some(cell.grid_for(size * raster_per_window(window, ui_scale, cell)))
 }
 
 /// Resizes the grid to fill the camera's viewport. The backend keeps what is drawn until the next
@@ -412,7 +420,7 @@ fn present(
                 let size = geometry.logical_size();
                 (px(size.x), px(size.y), texture.image().clone())
             }
-            // Loading or failed: keep the last frame of this context.
+            // Loading or failed: keep the last frame shown, which was fitted.
             None if image.image == *texture.image() => return,
             // Drawn at a grid that does not fit, or another context's image.
             _ => (Val::Auto, Val::Auto, ImageNode::default().image),
