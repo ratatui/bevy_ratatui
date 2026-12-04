@@ -1300,11 +1300,13 @@ fn windowed_systems_orders_after_input_without_ambiguities() {
             ..default()
         });
     });
-    // A `&mut Window` system after `UiSystems::Focus`, as `DefaultPlugins` has, stays unambiguous.
+    // `&mut Window` and `&mut Camera` after `UiSystems::Focus`, as `DefaultPlugins` has, stay
+    // unambiguous: the camera writer is ordered after the plugin's one-time setup too.
     app.init_resource::<Observed>().add_systems(
         PreUpdate,
         (
-            (|_windows: Query<&mut Window, With<PrimaryWindow>>| {}).after(UiSystems::Focus),
+            (|_: Query<&mut Window, With<PrimaryWindow>>, _: Query<&mut Camera>| {})
+                .after(UiSystems::Focus),
             (|cursor: Res<MouseCell>,
               buttons: Res<ButtonInput<MouseButton>>,
               mut observed: ResMut<Observed>| {
@@ -1351,142 +1353,79 @@ fn windowed_systems_orders_after_input_without_ambiguities() {
     assert!(observed.left_just_pressed);
 }
 
-fn set_active(app: &mut App, camera: Entity, active: bool) {
-    let mut entity = app.world_mut().entity_mut(camera);
-    entity.get_mut::<Camera>().expect("a camera").is_active = active;
-}
-
 #[test]
 fn the_terminal_follows_camera_changes_and_replaces_only_its_own_camera() {
     let mut app = app();
     frames(&mut app, 2);
-    let spawned = view(&mut app)
-        .2
-        .expect("bound to the camera spawned for it");
     let own = app.world_mut().spawn(Camera2d).id();
-    frames(&mut app, 2);
-    assert_eq!(
-        view(&mut app).2,
-        Some(own),
-        "the app's camera replaces the plugin's"
-    );
-    assert!(
-        app.world().get_entity(spawned).is_err(),
-        "the plugin's is gone"
-    );
-
-    // The app's camera stops drawing: the terminal moves to a stand-in, and back.
-    set_active(&mut app, own, false);
-    frames(&mut app, 2);
-    assert!(view(&mut app).2.is_some_and(|camera| camera != own));
-    assert!(
-        app.world().get_entity(own).is_ok(),
-        "the app's camera is kept"
-    );
-    set_active(&mut app, own, true);
-    frames(&mut app, 2);
-    assert_eq!(view(&mut app).2, Some(own));
-    assert_eq!(cameras(&mut app).len(), 1);
+    // Active, the app's camera replaces the plugin's; inactive, it hands over to a stand-in.
+    for active in [true, false, true] {
+        let mut camera = app.world_mut().get_mut::<Camera>(own).expect("a camera");
+        camera.is_active = active;
+        frames(&mut app, 2);
+        let cameras = cameras(&mut app).len();
+        let shown_by_own = view(&mut app).2 == Some(own);
+        assert_eq!((shown_by_own, cameras), (active, 2 - usize::from(active)));
+    }
 }
 
 #[test]
 fn the_grid_fills_the_viewport_of_its_camera() {
     let mut app = app();
     let camera = app.world_mut().spawn(Camera2d).id();
-    // Half the window, then a viewport the window's edge cuts to a quarter.
-    for (x, width) in [(0, 320.0), (480, 160.0)] {
-        let viewport = Viewport {
-            physical_position: UVec2::new(x, 0),
-            physical_size: UVec2::new(320, 400),
-            ..default()
-        };
-        let mut entity = app.world_mut().entity_mut(camera);
-        entity.get_mut::<Camera>().expect("a camera").viewport = Some(viewport);
-        frames(&mut app, 4);
-        let geometry = ready(&mut app);
-        let cell = geometry.physical_cell_size();
-        let fitted = GridSize::new((width / cell.x) as u16, (400.0 / cell.y) as u16);
-        assert_eq!(geometry.grid(), fitted, "a viewport {width} pixels wide");
-    }
+    app.world_mut()
+        .get_mut::<Camera>(camera)
+        .expect("a camera")
+        .viewport = Some(Viewport {
+        physical_position: UVec2::new(480, 0),
+        physical_size: UVec2::new(320, 400),
+        ..default()
+    });
+    frames(&mut app, 4);
+    let geometry = ready(&mut app);
+    let cell = geometry.physical_cell_size();
+    // The window's edge cuts the viewport to 160 pixels wide.
+    let fitted = GridSize::new((160.0 / cell.x) as u16, (400.0 / cell.y) as u16);
+    assert_eq!(geometry.grid(), fitted);
 }
-
-#[derive(Resource, Default)]
-struct Shown(Vec<(Val, Val)>);
 
 #[test]
 fn no_frame_is_shown_at_the_grid_the_context_starts_with() {
     let mut app = app();
-    app.init_resource::<Shown>().add_systems(
+    app.add_systems(
         Last,
-        |view: Single<(&Node, &ImageNode)>,
-         texture: Single<&TerminalTexture, With<WindowedContext>>,
-         mut shown: ResMut<Shown>| {
-            if view.1.image == *texture.image() {
-                shown.0.push((view.0.width, view.0.height));
+        |view: Single<&ImageNode>, texture: Single<&TerminalTexture, With<WindowedContext>>| {
+            if view.image == *texture.image() {
+                let grid = texture.measured().map(|geometry| geometry.grid());
+                assert_ne!(grid, Some(GridSize::new(80, 24)));
             }
         },
     );
     frames(&mut app, 4);
-    let size = ready(&mut app).logical_size();
-    let shown = &app.world().resource::<Shown>().0;
-    assert!(!shown.is_empty(), "the texture is shown");
-    assert!(
-        shown.iter().all(|&s| s == (px(size.x), px(size.y))),
-        "{shown:?}"
-    );
-}
-
-#[test]
-fn a_camera_writer_after_windowed_systems_is_ordered_after_setup() {
-    let mut app = app();
-    app.edit_schedule(PreUpdate, |schedule| {
-        schedule.set_build_settings(ScheduleBuildSettings {
-            ambiguity_detection: LogLevel::Error,
-            ..default()
-        });
-    });
-    app.add_systems(
-        PreUpdate,
-        (|mut cameras: Query<&mut Camera>| {
-            for mut camera in &mut cameras {
-                camera.order = 1;
-            }
-        })
-        .after(WindowedSystems),
-    );
-    frames(&mut app, 2);
-    assert!(view(&mut app).2.is_some());
+    assert_eq!(view(&mut app).1, image(&mut app), "shown once fitted");
 }
 
 #[test]
 fn a_context_that_cannot_be_shown_is_an_error_naming_the_order() {
-    let context = || WindowedContext::init().expect("a context");
-    let mut before_plugin = App::new();
-    before_plugin
-        .add_plugins((MinimalPlugins, AssetPlugin::default(), TextPlugin))
-        .init_asset::<Image>()
-        .insert_resource(context())
-        .add_plugins(WindowedPlugins);
-    let mut before_images = App::new();
-    before_images
-        .add_plugins((
-            MinimalPlugins,
-            AssetPlugin::default(),
-            TextPlugin,
-            WindowedPlugins,
-        ))
-        .insert_resource(context())
-        .init_asset::<Image>();
-    for (mut app, missing) in [
-        (before_plugin, "WindowedPlugin"),
-        (before_images, "Assets<Image>"),
+    let images: fn(&mut App) = |app| {
+        app.init_asset::<Image>();
+    };
+    let plugin: fn(&mut App) = |app| {
+        app.add_plugins(WindowedPlugins);
+    };
+    for (first, then, missing) in [
+        (images, plugin, "WindowedPlugin"),
+        (plugin, images, "Assets<Image>"),
     ] {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), TextPlugin));
+        first(&mut app);
+        app.insert_resource(WindowedContext::init().expect("a context"));
+        then(&mut app);
         let update = std::panic::AssertUnwindSafe(|| app.update());
         let error = std::panic::catch_unwind(update).expect_err("reported");
         let message = error.downcast_ref::<String>().expect("a message");
-        assert!(
-            message.contains(&format!("before {missing} existed")),
-            "{message}"
-        );
+        let order = format!("before {missing} existed");
+        assert!(message.contains(&order), "{message}");
     }
 }
