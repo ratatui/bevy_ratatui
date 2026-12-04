@@ -186,31 +186,28 @@ mod scenario {
             "forwarding" | "forwarding_panic" => forwarding(scenario == "forwarding_panic"),
             "paste" => paste(),
             "flood" => {
-                // The driver keeps `0,1,2,...,` coming until three updates have read some, then
-                // ends it with dots: each update ends, and every report arrives once, in order.
-                use bevy_ratatui::event::KeyMessage;
+                // The driver sends this one burst of 1022 one-byte keys, which crossterm reads
+                // whole: the first update reads `MAX_REPORTS_PER_UPDATE` (512) of them and the
+                // next the rest, in order, with no new input.
+                use bevy_ratatui::{crossterm::event, event::KeyMessage};
+                use std::time::Duration;
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, plugins(false, false)));
                 app.finish();
                 app.update();
-                let (mut text, mut updates) = (String::new(), 0);
-                eprint!("<FLOOD>");
-                while !text.contains('.') {
+                let burst: String = (0..283).map(|n| format!("{n},")).collect();
+                eprint!("<FLOOD:{burst}>");
+                assert!(event::poll(Duration::from_secs(30)).expect("driver input"));
+                thread::sleep(Duration::from_millis(100)); // The rest of the one write lands.
+                let mut update = || {
                     app.update();
                     let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
-                    let read: String = keys.drain().filter_map(|key| key.code.as_char()).collect();
-                    // `MAX_REPORTS_PER_UPDATE`; crossterm alone stops at 1024 bytes per new input.
-                    assert!(read.len() <= 1024, "one update read {} reports", read.len());
-                    if !read.is_empty() {
-                        updates += 1;
-                        text += &read;
-                        let flooded = if updates == 3 { "<FLOODED>" } else { "" };
-                        eprint!("<READ:{}>{flooded}", text.len());
-                    }
-                }
-                let flood = text.trim_end_matches('.');
-                let numbers = flood.strip_suffix(',').expect("a flood").split(',');
-                assert!(numbers.map(str::parse).enumerate().all(|(i, n)| n == Ok(i)));
+                    keys.drain()
+                        .filter_map(|key| key.code.as_char())
+                        .collect::<String>()
+                };
+                let (first, rest) = burst.split_at(512);
+                assert_eq!([update(), update()], [first, rest]);
             }
             "mouse_sessions" => mouse_sessions(),
             "key_sessions" => key_sessions(),

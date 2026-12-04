@@ -118,11 +118,13 @@ pub struct TerminalModeFailed {
     pub error: io::Error,
 }
 
-/// The most reports one update reads; the rest stay queued in crossterm, in order, for the next. A
-/// report takes on the order of a microsecond to parse and send, so this keeps one update's reads
-/// near a millisecond however fast the terminal sends (a paste flood, a stuck key, a mouse storm),
-/// yet is far more than a person or a terminal sends in one frame.
-const MAX_REPORTS_PER_UPDATE: usize = 1024;
+/// The most reports one update reads, however fast the terminal sends (an unbracketed paste, a stuck
+/// key, a mouse storm); it bounds their count, not one report's size. Reports crossterm has already
+/// read wait, in order, for the next update; bytes still in the kernel wait for crossterm's next
+/// wake-up, which only new input brings. Crossterm 0.29 reads up to 1024 bytes per wake-up, so one
+/// read can always exceed this; it is still far more than a person sends in one frame, at about a
+/// microsecond per small report in release builds.
+const MAX_REPORTS_PER_UPDATE: usize = 512;
 
 /// Reads pending crossterm events, at most [`MAX_REPORTS_PER_UPDATE`], and sends them as Bevy
 /// messages. A batch ends after a focus change, so input on either side of it is handled on
