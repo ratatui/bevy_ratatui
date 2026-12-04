@@ -187,7 +187,7 @@ mod scenario {
             "paste" => paste(),
             "flood" => {
                 // The driver keeps `0,1,2,...,` coming until three updates have read some, then
-                // ends it with `.`: each update ends, and every report arrives once, in order.
+                // ends it with dots: each update ends, and every report arrives once, in order.
                 use bevy_ratatui::event::KeyMessage;
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, plugins(false, false)));
@@ -195,16 +195,21 @@ mod scenario {
                 app.update();
                 let (mut text, mut updates) = (String::new(), 0);
                 eprint!("<FLOOD>");
-                while !text.ends_with('.') {
+                while !text.contains('.') {
                     app.update();
                     let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
                     let read: String = keys.drain().filter_map(|key| key.code.as_char()).collect();
-                    assert!(read.len() < 4096, "one update read {} reports", read.len());
-                    updates += usize::from(!read.is_empty());
-                    text += &read;
-                    eprint!("{}", if updates == 3 { "<FLOODED>" } else { "" });
+                    // `MAX_REPORTS_PER_UPDATE`; crossterm alone stops at 1024 bytes per new input.
+                    assert!(read.len() <= 1024, "one update read {} reports", read.len());
+                    if !read.is_empty() {
+                        updates += 1;
+                        text += &read;
+                        let flooded = if updates == 3 { "<FLOODED>" } else { "" };
+                        eprint!("<READ:{}>{flooded}", text.len());
+                    }
                 }
-                let numbers = text.strip_suffix(",.").expect("a flood").split(',');
+                let flood = text.trim_end_matches('.');
+                let numbers = flood.strip_suffix(',').expect("a flood").split(',');
                 assert!(numbers.map(str::parse).enumerate().all(|(i, n)| n == Ok(i)));
             }
             "mouse_sessions" => mouse_sessions(),

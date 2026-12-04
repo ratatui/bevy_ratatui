@@ -57,7 +57,8 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
     )
     out, wire, snaps, queries, deadline = b"", b"", [], 0, time.monotonic() + 45
     sent_keys = sent_paste = sent_cursor = flooding = flood_ended = False
-    pending = filled = fills = query_fills = drains = rollbacks = numbers = 0
+    pending = filled = fills = query_fills = drains = rollbacks = numbers = sent = acked = progress = 0
+    stream = b""
 
     def slurp():
         nonlocal out, wire
@@ -119,12 +120,26 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
             focus = re.findall(re.escape(FOCUS_ON) + b"|" + re.escape(FOCUS_OFF), wire.rsplit(ENTER, 1)[-1])
             check(scenario, focus == [FOCUS_ON, FOCUS_OFF], f"focus not rolled back before its retry: {focus!r}")
             os.write(master, b"\n")
-        # Top up `0,1,2,...,`, never full (crossterm 0.29 reads only on new input), until `<FLOODED>`, then `.`.
-        flooding = b"<FLOOD>" in out and not flood_ended
-        if flooding and struct.unpack("i", fcntl.ioctl(slave, termios.FIONREAD, bytes(4)))[0] < 512:
-            flood_ended = b"<FLOODED>" in out
-            os.write(master, b"." if flood_ended else b"".join(b"%d," % n for n in range(numbers, numbers + 64)))
-            numbers += 64
+        # Send `0,1,2,...,` without blocking while the PTY holds under 512 bytes and the app (`<READ:n>`)
+        # lags under 6 KiB, until `<FLOODED>`, then `.`. Crossterm 0.29 reads at most 1 KiB per new
+        # input, so after 20 ms without progress the next bytes go anyway (more dots once ended).
+        if not flooding and b"<FLOOD>" in out:
+            flooding, progress = True, time.monotonic()
+            os.set_blocking(master, False)
+        if flooding:
+            now, acks = time.monotonic(), re.findall(rb"<READ:(\d+)>", out[-512:])
+            if acks and int(acks[-1]) > acked:
+                acked, progress = int(acks[-1]), now
+            unread = struct.unpack("i", fcntl.ioctl(slave, termios.FIONREAD, bytes(4)))[0]
+            if not stream and (now - progress > 0.02 or not flood_ended and unread < 512 and sent - acked < 6144):
+                flood_ended, progress = flood_ended or b"<FLOODED>" in out, now
+                stream = b"." if flood_ended else b"".join(b"%d," % n for n in range(numbers, numbers + 64))
+                numbers += 64
+            try:
+                written = os.write(master, stream) if stream else 0
+                stream, sent = stream[written:], sent + written
+            except BlockingIOError:
+                pass
         if scenario == "dispatch_panic" and not sent_cursor and b"\x1b[6n" in out:  # Row 0: underflows.
             sent_cursor = os.write(master, b"\x1b[0;1R")
         for _ in range(out.count(b"<PENDING>") - pending):
