@@ -259,9 +259,9 @@ for name in ("preexisting_insert", "preexisting_pre_startup"):
 def retry(name, kitty, sessions, unwritable=0):
     """Enabling modes into a full stdout fails without a panic, each failed enable rolled back once
     (no more queue behind stuck bytes), and they are retried once stdout drains. `sessions` maps,
-    per session, each mode to its enables, balanced with the last disable before its own leave, and
-    `QUERY` to its probes. Judged on stdout alone, so markers on the PTY cannot split its bytes; an
-    unwritable session's teardown may be missing whole."""
+    per session, each mode to its enables, each disabled before the next and the last before its own
+    leave, and `QUERY` to its probes. Judged on stdout alone, so markers on the PTY cannot split its
+    bytes; an unwritable session's teardown may be missing whole."""
     read_fd, write_fd = os.pipe()
     out, rc, _, _, wire = run(name, kitty, pipe=(read_fd, write_fd))
     os.close(read_fd)
@@ -272,12 +272,14 @@ def retry(name, kitty, sessions, unwritable=0):
     offs = {PUSH: POP, MOUSE_ON: MOUSE_OFF, FOCUS_ON: FOCUS_OFF, PASTE_ON: PASTE_OFF}
     for i, (chunk, counts) in enumerate(zip(ordered(name, wire, len(sessions), unwritable), sessions)):
         setup, torn = chunk.split(LEAVE, 1)[0], LEAVE in chunk
+        check(name, chunk in (setup, setup + LEAVE + SHOW), f"session {i + 1}: bytes after its leave")
         for on, count in counts.items():
-            check(name, chunk.count(on) == setup.count(on) == count, f"session {i + 1}: not {count} {on!r}")
             if on in offs:  # A missing teardown lacks the last disable.
-                off = offs[on]
-                check(name, chunk.count(off) == setup.count(off) == count - (not torn)
-                      and (not torn or setup.rfind(on) < setup.rfind(off)), f"session {i + 1}: {off!r} not last")
+                tokens = re.findall(re.escape(on) + b"|" + re.escape(offs[on]), setup)
+                expected = ([on, offs[on]] * count)[:2 * count - (not torn)]
+                check(name, tokens == expected, f"session {i + 1}: {tokens!r} not {expected!r}")
+            else:
+                check(name, setup.count(on) == count, f"session {i + 1}: not {count} {on!r}")
 
 
 # Capture rolled back twice, then on; focus on. Then capture on by hand, focus rolled back and
