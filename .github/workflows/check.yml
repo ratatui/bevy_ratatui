@@ -81,6 +81,10 @@ jobs:
     steps:
       - name: checkout
         uses: actions/checkout@v4
+      - name: linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libwayland-dev libxkbcommon-dev
       - name: install rust 1.97.1
         uses: dtolnay/rust-toolchain@master
         with:
@@ -92,6 +96,30 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo check (default)
         run: cargo check --locked --all-targets
+      - name: cargo check (windowed)
+        run: cargo check --locked --no-default-features --features windowed --all-targets
+      - name: cargo check (all-features)
+        run: cargo check --locked --all-features --all-targets
+
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libwayland-dev libxkbcommon-dev
+      - name: install rust stable
+        uses: dtolnay/rust-toolchain@stable
+      # Every example the published archive declares must build from the archive alone.
+      - name: package and check its examples
+        run: |
+          cargo package --locked --no-verify
+          mkdir -p "$RUNNER_TEMP/pkg"
+          tar -xzf target/package/bevy_ratatui-*.crate -C "$RUNNER_TEMP/pkg"
+          cargo check --locked --manifest-path "$RUNNER_TEMP"/pkg/bevy_ratatui-*/Cargo.toml --examples --features windowed
 
   doc:
     name: doc

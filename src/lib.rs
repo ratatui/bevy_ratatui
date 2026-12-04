@@ -1,4 +1,19 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
+// Library code must not panic. The crate root covers only this library: examples, integration
+// and doc tests are other crates, and `cfg(test)` builds (unit tests) are exempt.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::dbg_macro
+    )
+)]
 //! Plugins for building terminal applications with [Bevy] and [Ratatui].
 //!
 //! Features make backends available; the app selects exactly one plugin group. Use

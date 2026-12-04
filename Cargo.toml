@@ -11,8 +11,9 @@ authors = ["cxreiff <cooper@cxreiff.com>", "Joshka"]
 categories = ["command-line-interface"]
 keywords = ["cli", "ratatui", "terminal", "tui", "bevy"]
 # The example fonts keep their own licenses (see `assets/fonts/`) and are not
-# published; `windowed_fonts`, which embeds some, builds from the repository only.
-exclude = ["assets/"]
+# published; `windowed_fonts`, which embeds some, builds from the repository only
+# (cargo drops its target from the published manifest).
+exclude = ["assets/", "examples/windowed_fonts.rs"]
 
 [package.metadata.docs.rs]
 features = ["windowed"]
