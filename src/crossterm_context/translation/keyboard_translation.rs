@@ -275,7 +275,9 @@ impl Held {
                     |d| match d.role {
                         Role::Key(_, Release::Timer) => true,
                         Role::Native(bit, Release::Timer) => !flags.intersects(bit),
-                        _ => false,
+                        Role::Key(_, Release::Terminal)
+                        | Role::Native(_, Release::Terminal)
+                        | Role::Synthetic(_) => false,
                     },
                     out,
                 );
