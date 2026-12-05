@@ -19,8 +19,8 @@ use crate::{
 
 /// Terminal mouse input as Bevy input, with or without
 /// [`TerminalKeysPlugin`](crate::TerminalKeysPlugin). It inserts [`MouseCell`] as it builds,
-/// captures the mouse for every session from its first update (including one the app inserts, as
-/// on resuming from a suspend; a failed write is retried, and reported as a
+/// captures the mouse for every session from its first update (including one the app resumes
+/// after a suspend; a failed write is retried, and reported as a
 /// [`TerminalModeFailed`](crate::event::TerminalModeFailed)), and forwards [`MouseMessage`]s in
 /// `PreUpdate`, as the [`translation`](crate::translation#mouse) docs describe. Without it, a
 /// terminal app gets no Bevy mouse input or [`MouseCell`].

@@ -15,11 +15,11 @@
 //! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
 //! every key and button this crate holds, and only those: a distinct key another producer pressed
 //! stays down, but Bevy tracks no owner, so one this crate also holds is released for both. Both
-//! plugins turn on focus reporting for each session, including a context the app inserted, before
+//! plugins turn on focus reporting for each session, including one the app supplied or resumed, before
 //! it is polled, and retry a failed write each update (see
 //! [`TerminalModeFailed`](crate::event::TerminalModeFailed)). When the session ends or another
 //! replaces it, the key plugin releases every held key and drops staged keys; a suspend never
-//! leaves a key pressed. Suspend or replace a context in `Update`, after the frame's input has been
+//! leaves a key pressed. Suspend or resume a context in `Update`, after the frame's input has been
 //! forwarded.
 //!
 //! A hold's release is decided when it is first pressed, from the session alone: if the session

@@ -11,9 +11,9 @@ use crate::event::TerminalModeFailed;
 use TerminalMode::{Focus, Kitty, Mouse, Paste};
 use bevy::prelude::*;
 use ratatui::{
-    Terminal,
+    CompletedFrame, Frame, Terminal,
     backend::{Backend, ClearType, CrosstermBackend, WindowSize},
-    buffer::Cell,
+    buffer::{Buffer, Cell},
     crossterm::{
         ExecutableCommand, cursor,
         event::{
@@ -42,10 +42,10 @@ fn session<R>(id: SessionId, f: impl FnOnce(&mut Session) -> R) -> io::Result<R>
         .as_mut()
         .filter(|s| s.id == id)
         .map(f)
-        .ok_or_else(|| io::Error::other("crossterm session is not active"))
+        .ok_or_else(|| io::Error::other("the crossterm session has ended: resume its context"))
 }
 
-/// A session's id, unique to each [`CrosstermContext::init`].
+/// A session's id, never reused in the process.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct SessionId(u64);
 
@@ -190,21 +190,11 @@ impl Session {
     }
 }
 
-/// The Ratatui backend of a [`CrosstermContext`]: crossterm's, writing to stdout, each call (and
-/// each [`io::Write`] call) under stdout's lock while its session is active. Once its session has
-/// ended (a caught panic, a replacement), every call that writes or queries the terminal returns an
-/// error first; `size` and `window_size` write nothing, are not gated, and may return `Ok`. It
-/// buffers no output of its own; bytes that std's stdout buffer keeps after a failed write (a full
-/// non-blocking stdout) are std's, and a later flush of stdout can send them, as before. `draw`
-/// collects the cells into a `Vec` (an allocation per draw) before it takes stdout, so the
-/// iterator, which may be caller code, never runs under that lock; it is consumed (up to the first
-/// refused cell) even if the draw then fails. A coordinate of `u16::MAX`, in `draw` or
-/// `set_cursor_position`, fails with [`io::ErrorKind::InvalidInput`], as crossterm cannot move
-/// there.
+/// The Ratatui backend of a [`CrosstermContext`]: crossterm's on stdout, while its session is active.
 #[derive(Debug)]
-pub struct SessionBackend {
+struct SessionBackend {
     id: SessionId,
-    /// Set as its context drops: Ratatui's own `Drop` follows, and must write nothing.
+    /// Set as its session ends: Ratatui's own `Drop` follows, and must write nothing.
     muted: bool,
 }
 
@@ -216,7 +206,6 @@ impl SessionBackend {
         f: impl FnOnce(&mut CrosstermBackend<&mut StdoutLock<'static>>) -> io::Result<R>,
     ) -> io::Result<R> {
         if self.muted {
-            // So a muted `Write::write` returns `Ok(0)`; unreachable, as only `Drop` mutes.
             return Ok(R::default());
         }
         let mut out = stdout().lock();
@@ -236,16 +225,6 @@ fn movable(x: u16, y: u16) -> io::Result<Position> {
     Ok(Position { x, y })
 }
 
-impl Write for SessionBackend {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.gate(|out| out.write(bytes))
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.gate(|out| Write::flush(out))
-    }
-}
-
 impl Backend for SessionBackend {
     type Error = io::Error;
 
@@ -253,11 +232,7 @@ impl Backend for SessionBackend {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
-        // Refuse before advancing the iterator, then run it before taking stdout: caller code that
-        // catches its own panic must not resume under the lock the hook restored with.
-        if !self.muted {
-            session(self.id, |_| ())?;
-        }
+        // Collected before taking stdout, so no iterator runs under that lock.
         let cells: Vec<_> = content
             .map(|(x, y, cell)| movable(x, y).map(|_| (x, y, cell)))
             .collect::<io::Result<_>>()?;
@@ -282,10 +257,6 @@ impl Backend for SessionBackend {
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
-        // As in `draw`: refuse before the conversion, which may be caller code, then run it.
-        if !self.muted {
-            session(self.id, |_| ())?;
-        }
         let Position { x, y } = position.into();
         let position = movable(x, y)?;
         self.gate(|out| out.set_cursor_position(position))
@@ -300,15 +271,17 @@ impl Backend for SessionBackend {
     }
 
     fn size(&self) -> io::Result<Size> {
+        session(self.id, |_| ())?;
         CrosstermBackend::new(io::sink()).size()
     }
 
     fn window_size(&mut self) -> io::Result<WindowSize> {
+        session(self.id, |_| ())?;
         CrosstermBackend::new(io::sink()).window_size()
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Write::flush(self)
+        self.gate(|out| Backend::flush(out))
     }
 
     fn scroll_region_up(&mut self, region: std::ops::Range<u16>, n: u16) -> io::Result<()> {
@@ -320,35 +293,38 @@ impl Backend for SessionBackend {
     }
 }
 
-/// The context of the crossterm backend: a Ratatui [`Terminal`] that is the terminal session.
-/// Dropping it restores the terminal (`commands.remove_resource` drops it). To suspend (to run
-/// `$EDITOR`, say), remove the `CrosstermContext`, then insert a fresh [`init`](Self::init) once
-/// the removal has been applied: `commands.remove_resource` is deferred, so `init` in the same
-/// system is refused; do both in `Update`. The modes of the plugins in use follow every session:
-/// bracketed paste and Kitty ([`TerminalContextPlugin`](crate::TerminalContextPlugin)), focus
-/// reporting ([`TerminalKeysPlugin`](crate::TerminalKeysPlugin) or
-/// [`TerminalMousePlugin`](crate::TerminalMousePlugin)) and mouse capture (`TerminalMousePlugin`).
-/// See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame rule.
+/// The context of the crossterm backend: the terminal session, which it starts and ends in place,
+/// and that session's Ratatui terminal. After successful setup,
+/// [`TerminalContextPlugin`](crate::TerminalContextPlugin) has inserted an active one, which stays
+/// for the app's life: its session ends at [`AppExit`](bevy::app::AppExit), or as it drops. To
+/// run `$EDITOR`, say, [`suspend`](Self::suspend) it and [`resume`](Self::resume) it, in one
+/// `Update` system; no input is read while suspended. The modes of the plugins in use come on in
+/// every session, the plugin's first included, in [`InputSet::Pre`](crate::event::InputSet::Pre)
+/// of its first update. See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame
+/// rule.
 ///
-/// Once its session has ended, it writes nothing more by any path (see [`SessionBackend`]). All its
-/// output, and the panic hook's restore, holds stdout's lock throughout; the session lock is only
-/// taken briefly inside it, never across I/O or caller code. So a panic inside a draw, or on a
-/// thread that holds stdout's lock (in a `print!`, say), still restores. A thread that holds
+/// A panic hook ends the active session without the app: a context whose session ended so (a
+/// caught panic) is revoked. It writes nothing more by any path, and its calls that write or query
+/// the terminal return an error, until `resume` starts a session with a new Ratatui terminal (no
+/// buffer, cursor or size carries over). Bytes std's stdout buffer kept after a failed write (a
+/// full non-blocking stdout) are std's, and a later flush of stdout can send them. All its output,
+/// and the panic hook's restore, holds stdout's lock throughout; the session lock is only taken
+/// briefly inside it, never across I/O or caller code. So a panic inside a draw, or on a thread
+/// that holds stdout's lock (in a `print!`, say), still restores. A thread that holds
 /// `stdout().lock()` while it waits for a thread that panics deadlocks, as that hook needs the
 /// lock. A hook on another thread also waits for a cursor query or Kitty probe in progress, which
-/// waits for the terminal's reply. Swapping the terminal or backend between contexts through
-/// `DerefMut` moves the session authority with it, and is unsupported.
-#[derive(Resource, Deref, DerefMut, Debug)]
+/// waits for the terminal's reply.
+#[derive(Resource, Debug, Default)]
 pub struct CrosstermContext {
-    #[deref]
-    terminal: Terminal<SessionBackend>,
-    id: SessionId,
+    live: Option<Live>,
 }
 
-impl CrosstermContext {
-    /// Start a terminal session, installing a process-wide panic hook before changing modes.
-    /// Refused, with the terminal untouched, while panicking or when stdout is not a terminal.
-    pub fn init() -> Result<Self> {
+/// A session's terminal, whose backend holds the session's id (its only copy).
+#[derive(Debug)]
+struct Live(Terminal<SessionBackend>);
+
+impl Live {
+    fn open() -> Result<Self> {
         if std::thread::panicking() {
             return Err("cannot initialize a terminal while panicking".into());
         }
@@ -356,16 +332,17 @@ impl CrosstermContext {
             return Err("stdout is not a terminal: run the app without redirecting stdout".into());
         }
         install_hook();
+        let busy = || "a crossterm session is already active: suspend its context first".into();
         if active().is_some() {
-            return Err("a crossterm session is already active".into());
+            return Err(busy());
         }
-        let id = SessionId(NEXT_ID.fetch_add(1, Ordering::Relaxed));
-        let terminal = Terminal::new(SessionBackend { id, muted: false })?;
         // No session can begin or end while stdout is held: this check holds to the publish.
         let mut out = stdout().lock();
         if active().is_some() {
-            return Err("a crossterm session is already active".into());
+            return Err(busy());
         }
+        let id = NEXT_ID.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
+        let id = SessionId(id.map_err(|n| format!("no session id after {n}: restart the app"))?);
         let raw = Saved::enable_raw()?;
         if let Err(err) = out.execute(EnterAlternateScreen) {
             // The enter's error comes first; a failed rollback is named in it.
@@ -382,13 +359,139 @@ impl CrosstermContext {
             kitty: KittyState::Unprobed,
             reported: default(),
         });
-        Ok(Self { terminal, id })
+        // Built once its session is active, as the backend's size query is gated; a failure ends it.
+        match Terminal::new(SessionBackend { id, muted: false }) {
+            Ok(terminal) => Ok(Self(terminal)),
+            Err(err) => Err(match Session::end(Some(id)) {
+                Ok(()) => err,
+                Err(e) => io::Error::new(err.kind(), format!("{err}; restoring the terminal: {e}")),
+            }
+            .into()),
+        }
+    }
+
+    fn id(&self) -> SessionId {
+        self.0.backend().id
+    }
+
+    /// Ends its session if still active, not one that replaced it, muted first: Ratatui's own
+    /// `Drop` follows, and must write nothing.
+    fn end(&mut self) -> io::Result<()> {
+        self.0.backend_mut().muted = true;
+        Session::end(Some(self.id()))
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        if let Err(err) = self.end() {
+            let _ = writeln!(stderr(), "Failed to restore terminal: {err}");
+        }
+    }
+}
+
+/// Runs `read` under stdout's lock while session `id` is active, so no panic hook can end it
+/// meanwhile; `None` once it is not.
+pub(crate) fn while_active<R>(id: SessionId, read: impl FnOnce() -> R) -> Option<R> {
+    let _out = stdout().lock();
+    // The only error is that the session is not active.
+    session(id, |_| ()).ok().map(|()| read())
+}
+
+impl CrosstermContext {
+    /// A context with its session started: [`default`](Self::default), which is suspended, then
+    /// [`resume`](Self::resume).
+    pub fn init() -> Result<Self> {
+        let mut context = Self::default();
+        context.resume()?;
+        Ok(context)
+    }
+
+    /// Start a session, unless this context's is active, installing a process-wide panic hook
+    /// before changing modes. Refused, with the terminal untouched, while panicking, when stdout is
+    /// not a terminal, and while another context's session is active. A revoked context that
+    /// fails to resume stays revoked.
+    pub fn resume(&mut self) -> Result<()> {
+        if !self.is_active() {
+            self.live = Some(Live::open()?);
+        }
+        Ok(())
+    }
+
+    /// End this context's session, restoring the terminal: its modes off, the alternate screen
+    /// left, the cursor shown and the input mode restored. Every step is tried; returns the first
+    /// error, the context suspended all the same. Nothing to do while suspended; a revoked
+    /// context is suspended without I/O.
+    pub fn suspend(&mut self) -> io::Result<()> {
+        self.live.take().map_or(Ok(()), |mut live| live.end())
+    }
+
+    /// Whether this context's session is active: neither suspended nor ended by a panic hook.
+    pub fn is_active(&self) -> bool {
+        self.active_id().is_some()
+    }
+
+    fn live(&self) -> io::Result<&Live> {
+        let suspended = || io::Error::other("the crossterm context is suspended: resume it first");
+        self.live.as_ref().ok_or_else(suspended)
+    }
+
+    /// Runs `f` on this context's session; an error while suspended or revoked.
+    fn with_session<R>(&self, f: impl FnOnce(&mut Session) -> R) -> io::Result<R> {
+        session(self.live()?.id(), f)
     }
 
     /// This context's session id while it owns the active session; a caught panic can end it early.
     pub(crate) fn active_id(&self) -> Option<SessionId> {
-        // The only error is that this session is not active.
-        session(self.id, |s| s.id).ok()
+        // The only errors are that it is suspended or revoked.
+        self.with_session(|s| s.id).ok()
+    }
+
+    /// Render one frame, as [`Terminal::draw`] does; `Ok(None)` while suspended. Neither calls
+    /// `render` while suspended or revoked: its size query, before `render`, is refused then. If
+    /// a panic hook ends the session while `render` runs (another thread panics and the app
+    /// catches it), nothing of the frame is written and `draw` returns an error.
+    pub fn draw(
+        &mut self,
+        render: impl FnOnce(&mut Frame),
+    ) -> io::Result<Option<CompletedFrame<'_>>> {
+        let Some(Live(terminal)) = &mut self.live else {
+            return Ok(None);
+        };
+        terminal.draw(render).map(Some)
+    }
+
+    /// The buffer of the frame being composed, for systems that each render part of one frame:
+    /// fitted to the terminal first (cleared only when its size changed); `Ok(None)` while
+    /// suspended. Present it once with [`present_buffer`](Self::present_buffer), as the
+    /// [multi_draw example](crate#drawing-a-frame) does.
+    pub fn frame_buffer(&mut self) -> io::Result<Option<&mut Buffer>> {
+        let Some(Live(terminal)) = &mut self.live else {
+            return Ok(None);
+        };
+        terminal.autoresize()?;
+        Ok(Some(terminal.current_buffer_mut()))
+    }
+
+    /// Write the frame composed in [`frame_buffer`](Self::frame_buffer), showing the cursor at
+    /// `cursor` or hiding it, and start the next one, as
+    /// [`Terminal::apply_buffer_with_cursor`] does; nothing while suspended.
+    pub fn present_buffer(&mut self, cursor: Option<Position>) -> io::Result<()> {
+        if let Some(Live(terminal)) = &mut self.live {
+            terminal.apply_buffer_with_cursor(cursor)?;
+        }
+        Ok(())
+    }
+
+    /// The terminal's size in cells; an error while suspended or revoked.
+    pub fn size(&self) -> io::Result<Size> {
+        self.live()?.0.size()
+    }
+
+    /// The terminal's size in cells and pixels; an error while suspended or revoked.
+    pub fn window_size(&self) -> io::Result<WindowSize> {
+        self.with_session(|_| ())?;
+        CrosstermBackend::new(io::sink()).window_size()
     }
 
     /// Turns on each of `modes` not yet on, in order, and returns each mode's first failure in the
@@ -402,12 +505,13 @@ impl CrosstermContext {
             } else {
                 self.enable_mode(mode).map(drop)
             };
-            // Kitty is optional: only a failed push, once the probe found it, is reported.
+            // Kitty is optional: a failed probe or push is reported, not one that is retried (it
+            // would block, or stuck bytes refused it) nor a probe that found no support.
             let report = |s: &mut Session| {
-                (mode != Kitty || s.kitty == KittyState::Supported) && s.reported.insert(mode)
+                (mode != Kitty || s.kitty != KittyState::Unprobed) && s.reported.insert(mode)
             };
             if let Err(error) = result
-                && session(self.id, report).is_ok_and(|r| r)
+                && self.with_session(report).is_ok_and(|r| r)
             {
                 failed.push(TerminalModeFailed { mode, error });
             }
@@ -415,15 +519,15 @@ impl CrosstermContext {
         failed
     }
 
-    /// Whether this session has `mode` on.
+    /// Whether this context's session is active with `mode` on.
     pub fn mode_enabled(&self, mode: TerminalMode) -> bool {
-        session(self.id, |s| s.is_on(mode)).is_ok_and(|on| on)
+        self.with_session(|s| s.is_on(mode)).is_ok_and(|on| on)
     }
 
     /// Turn `mode` on for this session (nothing to do if it is on); returns `Ok(true)` once it is
     /// on, and `Ok(false)` only for [`TerminalMode::Kitty`] when support was not established (the
     /// terminal lacks it, or an earlier probe failed). A failed write is rolled back, best effort,
-    /// and returns its error; so does a call on an ended session.
+    /// and returns its error; so does a call while suspended or revoked.
     ///
     /// - [`Paste`](TerminalMode::Paste): a paste arrives as one
     ///   [`PasteMessage`](crate::event::PasteMessage). On Windows, crossterm cannot read pastes:
@@ -437,9 +541,10 @@ impl CrosstermContext {
         if mode == Paste && cfg!(windows) {
             return Err(io::ErrorKind::Unsupported.into());
         }
+        let id = self.live()?.id();
         // `out` is held throughout: `ACTIVE` only to read, then record, the state.
         let mut out = stdout().lock();
-        if mode == Kitty && session(self.id, |s| s.kitty)? == KittyState::Unprobed {
+        if mode == Kitty && session(id, |s| s.kitty)? == KittyState::Unprobed {
             // Bytes stuck from an earlier failure fail this first, as for the write below.
             out.flush()?;
             let probe = terminal::supports_keyboard_enhancement();
@@ -448,19 +553,19 @@ impl CrosstermContext {
                     Ok(true) => KittyState::Supported,
                     Ok(false) | Err(_) => KittyState::Unsupported,
                 };
-                session(self.id, |s| s.kitty = probed)?;
+                session(id, |s| s.kitty = probed)?;
             }
             probe?;
         }
         if mode == Kitty
             && matches!(
-                session(self.id, |s| s.kitty)?,
+                session(id, |s| s.kitty)?,
                 KittyState::Unprobed | KittyState::Unsupported
             )
         {
             return Ok(false);
         }
-        if session(self.id, |s| s.is_on(mode))? {
+        if session(id, |s| s.is_on(mode))? {
             return Ok(true);
         }
         // Bytes stuck from an earlier failure fail this first, so nothing more queues.
@@ -471,20 +576,11 @@ impl CrosstermContext {
             let _ = mode.write(&mut out, false);
             return Err(err);
         }
-        session(self.id, |s| match mode {
+        session(id, |s| match mode {
             Kitty => s.kitty = KittyState::Enabled,
             Paste | Mouse | Focus => s.modes.push(mode),
         })
         .map(|()| true)
-    }
-}
-
-impl Drop for CrosstermContext {
-    fn drop(&mut self) {
-        self.terminal.backend_mut().muted = true;
-        if let Err(err) = Session::end(Some(self.id)) {
-            let _ = writeln!(stderr(), "Failed to restore terminal: {err}");
-        }
     }
 }
 
@@ -498,4 +594,64 @@ fn install_hook() {
             previous(info);
         }));
     });
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// Publishes a session without touching the terminal, for tests of its checks.
+    pub(crate) fn fake_session() -> SessionId {
+        let id = SessionId(NEXT_ID.fetch_add(1, Ordering::Relaxed));
+        let (modes, kitty, reported) = (Vec::new(), KittyState::Unprobed, default());
+        *active() = Some(Session {
+            id,
+            raw: None,
+            modes,
+            kitty,
+            reported,
+        });
+        id
+    }
+
+    /// Ends the session `id` as a panic hook would, without touching the terminal.
+    pub(crate) fn revoke(id: SessionId) {
+        active().take_if(|s| s.id == id);
+    }
+
+    #[test]
+    fn a_stale_backend_refuses_and_u16_max_is_invalid() {
+        // Ids start at 1: 0 was never active.
+        let mut stale = SessionBackend {
+            id: SessionId(0),
+            muted: false,
+        };
+        let cell = Cell::default();
+        let refused = [
+            stale.draw(std::iter::once((0, 0, &cell))).is_err(),
+            stale.set_cursor_position((0, 0)).is_err(),
+            stale.get_cursor_position().is_err(),
+            stale.hide_cursor().is_err(),
+            stale.show_cursor().is_err(),
+            stale.append_lines(1).is_err(),
+            stale.clear().is_err(),
+            stale.scroll_region_up(0..2, 1).is_err(),
+            stale.scroll_region_down(0..2, 1).is_err(),
+            stale.size().is_err(),
+            stale.window_size().is_err(),
+            Backend::flush(&mut stale).is_err(),
+        ];
+        assert_eq!(refused, [true; 12], "a stale call reported success");
+        // Muted, the gate succeeds without I/O: only the coordinate check can refuse.
+        stale.muted = true;
+        for (x, y) in [(u16::MAX, 0), (0, u16::MAX)] {
+            let kinds = [
+                stale.draw(std::iter::once((x, y, &cell))),
+                stale.set_cursor_position((x, y)),
+            ]
+            .map(|r| r.map_err(|e| e.kind()));
+            let invalid = Err(io::ErrorKind::InvalidInput);
+            assert_eq!(kinds, [invalid, invalid], "moved to ({x}, {y})");
+        }
+    }
 }

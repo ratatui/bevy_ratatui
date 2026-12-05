@@ -23,7 +23,8 @@
 //! Features make backends available; the app selects exactly one plugin group. Use
 //! `TerminalPlugins` for crossterm or `WindowedPlugins` for a Bevy window.
 //! `RatatuiContext` is a drawing system parameter, not a resource. Use a concrete
-//! `CrosstermContext` or `WindowedContext` resource for the full `Terminal` API.
+//! `CrosstermContext` (its session, suspended and resumed in place) or `WindowedContext` (the
+//! full `Terminal` API) resource for more.
 //!
 //! # Example
 //!
@@ -62,9 +63,9 @@
 //! Call [`RatatuiContext::draw`] once per frame, from one system in `Update`
 //! (or, in windowed builds, in `PostUpdate` before `TerminalSystems::Sync`). A second `draw` in the
 //! same frame starts from a cleared buffer and replaces the first. To compose a frame from several
-//! systems, use the concrete context to render into [`current_buffer_mut`](ratatui::Terminal::current_buffer_mut) and present
-//! it once with [`apply_buffer_with_cursor`](ratatui::Terminal::apply_buffer_with_cursor), as the
-//! [multi_draw example] does.
+//! systems, render into the buffer that `CrosstermContext::frame_buffer` lends and present it
+//! once with `CrosstermContext::present_buffer` (with a `WindowedContext`, `Terminal`'s
+//! `current_buffer_mut` and `apply_buffer_with_cursor`), as the [multi_draw example] does.
 //!
 //! # Input
 //!
@@ -108,7 +109,7 @@ mod windowed_context;
 #[cfg(feature = "crossterm")]
 pub use crossterm_context::{
     TerminalContextPlugin, TerminalPlugins,
-    context::{CrosstermContext, SessionBackend, TerminalMode},
+    context::{CrosstermContext, TerminalMode},
     crossterm, event,
     translation::{
         self, keyboard_translation::TerminalKeysPlugin, mouse_translation::TerminalMousePlugin,
