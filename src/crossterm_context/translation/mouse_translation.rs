@@ -39,45 +39,28 @@ impl Plugin for TerminalMousePlugin {
     }
 }
 
-/// Each terminal button and its Bevy button; a button's bit in a [`ButtonMask`] is its index here.
+/// Each terminal button and its Bevy button; a button's bit in a mask is its index here.
 const BUTTONS: [(TermButton, MouseButton); 3] = [
     (TermButton::Left, MouseButton::Left),
     (TermButton::Right, MouseButton::Right),
     (TermButton::Middle, MouseButton::Middle),
 ];
 
-/// A set of the [`BUTTONS`].
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct ButtonMask(u8);
+/// The bit of `button` in a mask of the [`BUTTONS`].
+fn bit(button: TermButton) -> u8 {
+    let index = BUTTONS.iter().position(|&(term, _)| term == button);
+    index.map_or(0, |index| 1 << index)
+}
 
-impl ButtonMask {
-    fn of(button: TermButton) -> Self {
-        let index = BUTTONS.iter().position(|&(term, _)| term == button);
-        Self(index.map_or(0, |index| 1 << index))
-    }
-
-    fn and(self, other: Self) -> Self {
-        Self(self.0 & other.0)
-    }
-
-    fn or(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    fn without(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
-    }
-
-    /// Writes each button in the mask with `state`.
-    fn write(self, out: &mut MessageWriter<MouseButtonInput>, state: ButtonState) {
-        for (index, (_, button)) in BUTTONS.into_iter().enumerate() {
-            if self.0 & 1 << index != 0 {
-                out.write(MouseButtonInput {
-                    button,
-                    state,
-                    window: WINDOW,
-                });
-            }
+/// Writes each button in `mask` with `state`, in [`BUTTONS`] order.
+fn emit(mask: u8, out: &mut MessageWriter<MouseButtonInput>, state: ButtonState) {
+    for (index, (_, button)) in BUTTONS.into_iter().enumerate() {
+        if mask & 1 << index != 0 {
+            out.write(MouseButtonInput {
+                button,
+                state,
+                window: WINDOW,
+            });
         }
     }
 }
@@ -85,7 +68,7 @@ impl ButtonMask {
 #[derive(Default)]
 struct Mouse {
     /// The buttons believed down.
-    held: ButtonMask,
+    held: u8,
     /// The session, and reports staged for the next update, in wire order.
     staged: Staged<MouseEvent>,
     /// The cell to publish next update, after a flushed update showed its last press's cell.
@@ -94,33 +77,31 @@ struct Mouse {
 
 impl Mouse {
     /// The held buttons that `kind` releases, best effort as the module docs describe.
-    fn releases(&self, kind: MouseEventKind) -> ButtonMask {
+    fn releases(&self, kind: MouseEventKind) -> u8 {
         let held = self.held;
         match kind {
-            MouseEventKind::Down(button) => held.and(ButtonMask::of(button)),
-            MouseEventKind::Up(button) if held.and(ButtonMask::of(button)) != ButtonMask(0) => {
-                ButtonMask::of(button)
-            }
-            MouseEventKind::Up(_) if held.0.count_ones() == 1 => held,
+            MouseEventKind::Down(button) => held & bit(button),
+            MouseEventKind::Up(button) if held & bit(button) != 0 => bit(button),
+            MouseEventKind::Up(_) if held.count_ones() == 1 => held,
             MouseEventKind::Moved => held,
             // Drags and wheel steps release nothing.
-            _ => ButtonMask(0),
+            _ => 0,
         }
     }
 
     /// The buttons `kind` presses; a drag of a button not held recovers a missed press.
-    fn presses(&self, kind: MouseEventKind) -> ButtonMask {
+    fn presses(&self, kind: MouseEventKind) -> u8 {
         match kind {
-            MouseEventKind::Down(button) => ButtonMask::of(button),
-            MouseEventKind::Drag(button) => ButtonMask::of(button).without(self.held),
+            MouseEventKind::Down(button) => bit(button),
+            MouseEventKind::Drag(button) => bit(button) & !self.held,
             // Releases, motion and wheel steps press nothing.
-            _ => ButtonMask(0),
+            _ => 0,
         }
     }
 
     /// Releases every held button.
     fn release_all(&mut self, out: &mut MessageWriter<MouseButtonInput>) {
-        std::mem::take(&mut self.held).write(out, ButtonState::Released);
+        emit(std::mem::take(&mut self.held), out, ButtonState::Released);
     }
 }
 
@@ -142,23 +123,23 @@ fn forward_mouse(
     if begin.changed {
         mouse.release_all(&mut buttons);
     }
-    let mut pressed_now = ButtonMask(0);
+    let mut pressed_now = 0;
     let mut down_at = None;
     while let Some(event) = begin.events.next() {
         let at = Position::new(event.column, event.row);
         let released = mouse.releases(event.kind);
         let moved_off = down_at.is_some_and(|down| down != at);
-        if !begin.flush && (released.and(pressed_now) != ButtonMask(0) || moved_off) {
+        if !begin.flush && (released & pressed_now != 0 || moved_off) {
             mouse.staged.pending.push(event);
             mouse.staged.pending.extend(&mut begin.events);
             break;
         }
-        released.write(&mut buttons, ButtonState::Released);
-        mouse.held = mouse.held.without(released);
+        emit(released, &mut buttons, ButtonState::Released);
+        mouse.held &= !released;
         let pressed = mouse.presses(event.kind);
-        pressed.write(&mut buttons, ButtonState::Pressed);
-        mouse.held = mouse.held.or(pressed);
-        pressed_now = pressed_now.or(pressed);
+        emit(pressed, &mut buttons, ButtonState::Pressed);
+        mouse.held |= pressed;
+        pressed_now |= pressed;
         if matches!(event.kind, MouseEventKind::Down(_)) {
             down_at = Some(at);
         }
