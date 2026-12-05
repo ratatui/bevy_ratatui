@@ -159,6 +159,10 @@ mod scenario {
                              _cell: Res<bevy_ratatui::MouseCell>,
                              mut exit: MessageWriter<AppExit>|
                              -> Result {
+                                // The plugin's startup only opens the session: no mode is on yet.
+                                assert!(
+                                    !context.mode_enabled(Kitty) && !context.mode_enabled(Mouse)
+                                );
                                 context.draw(|frame| frame.render_widget("hello", frame.area()))?;
                                 exit.write_default();
                                 Ok(())
