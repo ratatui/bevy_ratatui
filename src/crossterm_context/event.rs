@@ -104,10 +104,9 @@ pub struct PasteMessage(pub String);
 
 /// Turning on a session's [`TerminalMode`] failed (into a full pipe, say); a failed write is
 /// retried each update, a failed Kitty probe (no reply in time, say) is not repeated. Written once
-/// per mode per active session, in `PreStartup` or [`InputSet::Pre`]; quiet with no active
-/// session, for paste on Windows, and for a Kitty probe that would block (retried) or finds no
-/// support. A paste failure as the plugin creates its session is reported here too, and the
-/// context is still installed.
+/// per mode per active session, in [`InputSet::Pre`] (the plugin's first session included); quiet
+/// with no active session, for paste on Windows, and for a Kitty probe that would block (retried)
+/// or finds no support.
 #[derive(Message, Debug)]
 pub struct TerminalModeFailed {
     /// The mode that did not turn on.

@@ -63,8 +63,8 @@
 //! Call [`RatatuiContext::draw`] once per frame, from one system in `Update`
 //! (or, in windowed builds, in `PostUpdate` before `TerminalSystems::Sync`). A second `draw` in the
 //! same frame starts from a cleared buffer and replaces the first. To compose a frame from several
-//! systems, render into the buffer that [`CrosstermContext::frame_buffer`] lends and present it
-//! once with [`CrosstermContext::present_buffer`] (with a `WindowedContext`, `Terminal`'s
+//! systems, render into the buffer that `CrosstermContext::frame_buffer` lends and present it
+//! once with `CrosstermContext::present_buffer` (with a `WindowedContext`, `Terminal`'s
 //! `current_buffer_mut` and `apply_buffer_with_cursor`), as the [multi_draw example] does.
 //!
 //! # Input

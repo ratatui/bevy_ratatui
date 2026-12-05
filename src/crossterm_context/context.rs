@@ -190,14 +190,7 @@ impl Session {
     }
 }
 
-/// The Ratatui backend of a [`CrosstermContext`]: crossterm's, writing to stdout, each call under
-/// stdout's lock while its session is active. Once its session has ended, every call that writes
-/// or queries the terminal (`size` and `window_size` included) returns an error first. It buffers
-/// no output of its own. `draw` collects the cells into a `Vec` (an allocation per draw) before it
-/// takes stdout, so the iterator, which may be caller code, never runs under that lock; it is
-/// consumed (up to the first refused cell) even if the draw then fails. A coordinate of
-/// `u16::MAX`, in `draw` or `set_cursor_position`, fails with [`io::ErrorKind::InvalidInput`], as
-/// crossterm cannot move there.
+/// The Ratatui backend of a [`CrosstermContext`]: crossterm's on stdout, while its session is active.
 #[derive(Debug)]
 struct SessionBackend {
     id: SessionId,
@@ -239,11 +232,7 @@ impl Backend for SessionBackend {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
-        // Refuse before advancing the iterator, then run it before taking stdout: caller code that
-        // catches its own panic must not resume under the lock the hook restored with.
-        if !self.muted {
-            session(self.id, |_| ())?;
-        }
+        // Collected before taking stdout, so no iterator runs under that lock.
         let cells: Vec<_> = content
             .map(|(x, y, cell)| movable(x, y).map(|_| (x, y, cell)))
             .collect::<io::Result<_>>()?;
@@ -268,10 +257,6 @@ impl Backend for SessionBackend {
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
-        // As in `draw`: refuse before the conversion, which may be caller code, then run it.
-        if !self.muted {
-            session(self.id, |_| ())?;
-        }
         let Position { x, y } = position.into();
         let position = movable(x, y)?;
         self.gate(|out| out.set_cursor_position(position))
@@ -313,13 +298,10 @@ impl Backend for SessionBackend {
 /// [`TerminalContextPlugin`](crate::TerminalContextPlugin) has inserted an active one, which stays
 /// for the app's life: its session ends at [`AppExit`](bevy::app::AppExit), or as it drops. To
 /// run `$EDITOR`, say, [`suspend`](Self::suspend) it and [`resume`](Self::resume) it, in one
-/// `Update` system: while suspended, [`draw`](Self::draw) returns `Ok(None)` without rendering,
-/// and no input is read. The modes of the plugins in use follow every session, from its first
-/// [`InputSet::Pre`](crate::event::InputSet::Pre): bracketed paste and Kitty
-/// (`TerminalContextPlugin`), focus reporting ([`TerminalKeysPlugin`](crate::TerminalKeysPlugin)
-/// or [`TerminalMousePlugin`](crate::TerminalMousePlugin)) and mouse capture
-/// (`TerminalMousePlugin`). See [Drawing a frame](crate#drawing-a-frame) for the
-/// one-`draw`-per-frame rule.
+/// `Update` system; no input is read while suspended. The modes of the plugins in use come on in
+/// every session, the plugin's first included, in [`InputSet::Pre`](crate::event::InputSet::Pre)
+/// of its first update. See [Drawing a frame](crate#drawing-a-frame) for the one-`draw`-per-frame
+/// rule.
 ///
 /// A panic hook ends the active session without the app: a context whose session ended so (a
 /// caught panic) is revoked. It writes nothing more by any path, and its calls that write or query
@@ -449,11 +431,6 @@ impl CrosstermContext {
         self.active_id().is_some()
     }
 
-    /// The plugin's end of the session at exit, as dropping does: a failure is only printed.
-    pub(crate) fn end(&mut self) {
-        self.live = None;
-    }
-
     fn live(&self) -> io::Result<&Live> {
         let suspended = || io::Error::other("the crossterm context is suspended: resume it first");
         self.live.as_ref().ok_or_else(suspended)
@@ -515,18 +492,6 @@ impl CrosstermContext {
     pub fn window_size(&self) -> io::Result<WindowSize> {
         self.with_session(|_| ())?;
         CrosstermBackend::new(io::sink()).window_size()
-    }
-
-    /// The plugin's startup of the context it created: each mode's first failure is reported (and
-    /// retried each update), then the context installed.
-    pub(crate) fn install(
-        self,
-        modes: &[TerminalMode],
-        commands: &mut Commands,
-        failed: &mut MessageWriter<TerminalModeFailed>,
-    ) {
-        failed.write_batch(self.apply(modes));
-        commands.insert_resource(self);
     }
 
     /// Turns on each of `modes` not yet on, in order, and returns each mode's first failure in the
@@ -655,22 +620,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stale_backend_refuses_before_caller_code() {
-        struct Panics;
-        impl From<Panics> for Position {
-            fn from(_: Panics) -> Self {
-                unreachable!("a stale call ran the caller's conversion")
-            }
-        }
+    fn a_stale_backend_refuses_and_u16_max_is_invalid() {
         // Ids start at 1: 0 was never active.
         let mut stale = SessionBackend {
             id: SessionId(0),
             muted: false,
         };
-        let advanced = std::iter::once_with(|| -> (u16, u16, &Cell) { panic!("advanced") });
+        let cell = Cell::default();
         let refused = [
-            stale.draw(advanced).is_err(),
-            stale.set_cursor_position(Panics).is_err(),
+            stale.draw(std::iter::once((0, 0, &cell))).is_err(),
+            stale.set_cursor_position((0, 0)).is_err(),
             stale.get_cursor_position().is_err(),
             stale.hide_cursor().is_err(),
             stale.show_cursor().is_err(),
@@ -683,13 +642,16 @@ pub(crate) mod tests {
             Backend::flush(&mut stale).is_err(),
         ];
         assert_eq!(refused, [true; 12], "a stale call reported success");
+        // Muted, the gate succeeds without I/O: only the coordinate check can refuse.
+        stale.muted = true;
         for (x, y) in [(u16::MAX, 0), (0, u16::MAX)] {
-            let kind = movable(x, y).map_err(|e| e.kind());
-            assert_eq!(
-                kind,
-                Err(io::ErrorKind::InvalidInput),
-                "moved to ({x}, {y})"
-            );
+            let kinds = [
+                stale.draw(std::iter::once((x, y, &cell))),
+                stale.set_cursor_position((x, y)),
+            ]
+            .map(|r| r.map_err(|e| e.kind()));
+            let invalid = Err(io::ErrorKind::InvalidInput);
+            assert_eq!(kinds, [invalid, invalid], "moved to ({x}, {y})");
         }
     }
 }

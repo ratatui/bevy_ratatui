@@ -17,17 +17,6 @@ fn main() {
     }
 }
 
-/// What the fixture's copy of the context module names as `crate::event`: its own message, of its
-/// own modes.
-#[cfg(all(unix, feature = "crossterm"))]
-mod event {
-    #[derive(bevy::prelude::Message, Debug)]
-    pub struct TerminalModeFailed {
-        pub mode: crate::scenario::fixture::TerminalMode,
-        pub error: std::io::Error,
-    }
-}
-
 #[cfg(all(unix, feature = "crossterm"))]
 mod scenario {
     use std::{
@@ -46,7 +35,7 @@ mod scenario {
         ContextSystems, CrosstermContext, TerminalContextPlugin, TerminalKeysPlugin,
         TerminalMode::{self, Focus, Kitty, Mouse, Paste},
         TerminalMousePlugin, TerminalPlugins,
-        event::TerminalModeFailed,
+        event::{InputSet, TerminalModeFailed},
     };
 
     fn report(phase: &str) {
@@ -170,18 +159,21 @@ mod scenario {
                              _cell: Res<bevy_ratatui::MouseCell>,
                              mut exit: MessageWriter<AppExit>|
                              -> Result {
-                                assert!(context.mode_enabled(Kitty));
-                                assert!(!context.mode_enabled(Mouse));
                                 context.draw(|frame| frame.render_widget("hello", frame.area()))?;
                                 exit.write_default();
                                 Ok(())
                             },
                         ),
                     )
-                    // Capture begins with the session's first update.
-                    .add_systems(Update, |context: Res<CrosstermContext>| {
-                        assert!(context.mode_enabled(Mouse));
-                    })
+                    // Kitty and capture come on in the session's first update, before its poll.
+                    .add_systems(
+                        PreUpdate,
+                        (|context: Res<CrosstermContext>| {
+                            assert!(context.mode_enabled(Kitty) && context.mode_enabled(Mouse));
+                        })
+                        .after(InputSet::Pre)
+                        .before(InputSet::EmitCrossterm),
+                    )
                     .run();
             }
             "startup_kitty" => {
@@ -257,7 +249,7 @@ mod scenario {
             "modes_retry" => {
                 // The same for the session modes. In the first, which the plugin creates, paste
                 // goes on and the pipe fills while Kitty is probed, so Kitty is rolled back,
-                // reported once from `PreStartup`, then retried without another probe.
+                // reported once, then retried without another probe.
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, plugins(true, false)));
                 app.finish();
@@ -408,6 +400,8 @@ mod scenario {
                 assert!(old.enable_mode(Focus).is_err());
                 assert!(!old.mode_enabled(Mouse));
                 let new = CrosstermContext::init().expect("resumed context");
+                // A revoked context that fails to resume stays revoked: its draw below still fails.
+                assert!(old.resume().is_err(), "resumed over an active session");
                 assert!(old.enable_mode(Paste).is_err());
                 eprint!("<STALE-PASTE>");
                 new.enable_mode(Paste).expect("resumed paste");
@@ -508,8 +502,36 @@ mod scenario {
                     holder.join().expect_err("the intended panic");
                 });
             }
-            "dispatch_panic" => fixture::dispatch_panic(),
-            "startup_paste" => fixture::startup_paste(),
+            "dispatch_panic" => {
+                // The driver's reply to the Kitty probe underflows crossterm's parser while
+                // stdout is held: the hook still restores, and nothing is written after.
+                let context = CrosstermContext::init().expect("a context");
+                unreachable!("no panic: {:?}", context.enable_mode(Kitty));
+            }
+            "startup_paste" => {
+                // The plugin's session gets its modes in its first update, not at startup: into a
+                // full stdout paste is reported, the context kept, and paste on once it drains.
+                let mut app = App::new();
+                app.add_plugins((
+                    MinimalPlugins,
+                    plugins(false, false).disable::<TerminalKeysPlugin>(),
+                ))
+                .add_systems(PostStartup, || handshake("<FILL>"));
+                app.finish();
+                app.update();
+                let mut failed = app
+                    .world_mut()
+                    .resource_mut::<Messages<TerminalModeFailed>>();
+                let failed: Vec<_> = failed.drain().map(|f| (f.mode, f.error.kind())).collect();
+                assert_eq!(failed, [(Paste, std::io::ErrorKind::WouldBlock)]);
+                let context = app.world().resource::<CrosstermContext>();
+                assert!(context.is_active() && !context.mode_enabled(Paste));
+                handshake("<DRAIN>");
+                std::io::stdout().flush().expect("a drained pipe");
+                app.update();
+                let context = app.world().resource::<CrosstermContext>();
+                assert!(context.mode_enabled(Paste), "paste not retried");
+            }
             "redirected" => {
                 // Stdout is a file: refused before any I/O or hook, so the file stays empty and
                 // `run`'s hook, the sentinel, stays installed.
@@ -593,7 +615,7 @@ mod scenario {
     fn paste() {
         use bevy_ratatui::{
             crossterm::event,
-            event::{InputSet, KeyMessage, PasteMessage},
+            event::{KeyMessage, PasteMessage},
         };
         use std::time::Duration;
 
@@ -966,66 +988,9 @@ mod scenario {
     }
 
     /// Writes `marker` for the driver and waits for its reply.
-    pub(super) fn handshake(marker: &str) {
+    fn handshake(marker: &str) {
         eprint!("{marker}");
         let _ = std::io::stderr().flush();
         stdin().read_line(&mut String::new()).expect("driver reply");
-    }
-
-    /// The crate's context module compiled again, with session state of its own, so a scenario
-    /// can reach its backend, which the crate lends to no one. A scenario uses this copy alone.
-    #[allow(dead_code)]
-    pub(crate) mod fixture {
-        impl CrosstermContext {
-            fn raw(&mut self) -> &mut Terminal<SessionBackend> {
-                &mut self.live.as_mut().expect("a session").0
-            }
-        }
-
-        pub fn dispatch_panic() {
-            let (mut context, cell) = (CrosstermContext::init().expect("init"), Cell::new("x"));
-            // Caught in `next`, a panic ends the session: no byte of the draw may follow.
-            #[cfg(panic = "unwind")]
-            {
-                let cells = (0..1).map(|x| {
-                    panic::catch_unwind(|| panic!("caught in next")).expect_err("caught");
-                    eprint!("<CAUGHT>");
-                    (x, 0, &cell)
-                });
-                assert!(context.raw().backend_mut().draw(cells).is_err());
-                stdout().flush().expect("flushed");
-                eprint!("<DRAWN>");
-                context.resume().expect("a new session");
-            }
-            // The driver's reply to this query underflows crossterm's parser, in dispatch.
-            unreachable!("no panic: {:?}", context.raw().get_cursor_position());
-        }
-
-        /// The plugin's startup of the context it opened, into a full stdout: paste's failure is
-        /// reported, the context installed all the same, and paste comes on once stdout drains.
-        pub fn startup_paste() {
-            use bevy::ecs::system::SystemState;
-            let context = CrosstermContext::init().expect("a context");
-            let mut world = World::new();
-            world.init_resource::<Messages<TerminalModeFailed>>();
-            type Startup<'w, 's> = (Commands<'w, 's>, MessageWriter<'w, TerminalModeFailed>);
-            let mut state = SystemState::<Startup>::new(&mut world);
-            let (mut commands, mut failed) = state.get_mut(&mut world).expect("startup params");
-            super::handshake("<FILL>");
-            context.install(&[Paste], &mut commands, &mut failed);
-            state.apply(&mut world);
-            let mut failed = world.resource_mut::<Messages<TerminalModeFailed>>();
-            let failed: Vec<_> = failed.drain().map(|f| (f.mode, f.error.kind())).collect();
-            let full = io::ErrorKind::WouldBlock;
-            assert_eq!(failed, [(Paste, full)], "paste's failure not reported");
-            let context = world.resource::<CrosstermContext>();
-            assert!(context.is_active() && !context.mode_enabled(Paste));
-            super::handshake("<DRAIN>");
-            stdout().flush().expect("a drained pipe");
-            assert!(context.apply(&[Paste]).is_empty(), "paste not retried");
-            assert!(context.mode_enabled(Paste));
-        }
-
-        include!("../src/crossterm_context/context.rs");
     }
 }

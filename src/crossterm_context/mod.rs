@@ -33,9 +33,8 @@ impl PluginGroup for TerminalPlugins {
 ///
 /// Every session gets bracketed paste where supported, so a paste arrives as one `PasteMessage`,
 /// not as key input (nor as Bevy `KeyboardInput` when forwarding), and the Kitty protocol if
-/// enabled: the session this plugin creates as it starts, and any other in [`InputSet::Pre`] of its
-/// first update, before it is polled; a failed write is retried each update. A mode's first
-/// failure in an active session, the one this plugin creates included, is a
+/// enabled, in [`InputSet::Pre`] of its first update, before it is polled; a failed write is
+/// retried each update. A mode's first failure in an active session is a
 /// [`TerminalModeFailed`] message, except paste on Windows (not tried) and a Kitty probe that
 /// would block (retried) or finds no support. A probe that fails (no reply in time, say) is
 /// reported once and not repeated, as it can wait for 2 seconds.
@@ -64,12 +63,9 @@ impl Plugin for TerminalContextPlugin {
         app.world_mut().get_resource_or_init::<ContextPlugins>().0 += 1;
         app.add_systems(
             PreStartup,
-            (move |mut commands: Commands,
-                   setup: Setup<CrosstermContext>,
-                   mut out: MessageWriter<TerminalModeFailed>|
-                  -> Result {
+            (|mut commands: Commands, setup: Setup<CrosstermContext>| -> Result {
                 if setup.create()? {
-                    CrosstermContext::init()?.install(&modes, &mut commands, &mut out);
+                    commands.insert_resource(CrosstermContext::init()?);
                 }
                 Ok(())
             })
@@ -79,7 +75,8 @@ impl Plugin for TerminalContextPlugin {
             Last,
             (|context: Option<ResMut<CrosstermContext>>| {
                 if let Some(mut context) = context {
-                    context.end();
+                    // Dropping its session ends it, as dropping the context would.
+                    *context = CrosstermContext::default();
                 }
             })
             .run_if(on_message::<AppExit>)
