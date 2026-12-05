@@ -39,7 +39,8 @@ impl PluginGroup for TerminalPlugins {
 /// fails, cannot be written or finds no support (a failed push after a positive probe is reported).
 /// Turning off `enable_kitty_protocol` keeps paste: omit this plugin to opt out of both. Mouse
 /// capture belongs to [`TerminalMousePlugin`](crate::TerminalMousePlugin). With the windowed
-/// backend's plugin or context also in the app, setup fails without starting a session.
+/// backend's plugin or context also in the app, setup fails without creating a context (it cannot
+/// end a session the app already started with [`CrosstermContext::init`](crate::CrosstermContext::init)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TerminalContextPlugin {
     /// Enable the Kitty keyboard protocol if the terminal supports it.
