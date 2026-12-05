@@ -14,7 +14,7 @@ runtime. `ContextPlugin` became `TerminalContextPlugin` and
 `WindowedContextPlugin`, members of those groups.
 
 ```rust,ignore
-// before
+// before: one of
 app.add_plugins((MinimalPlugins, RatatuiPlugins::default()));
 app.add_plugins((MinimalPlugins, RatatuiPlugins { enable_kitty_protocol: false, ..default() }));
 // windowed: the `windowed` feature switched RatatuiPlugins for the whole build
@@ -25,16 +25,16 @@ app.add_plugins((DefaultPlugins, RatatuiPlugins::default()));
 use bevy::prelude::*;
 use bevy_ratatui::{TerminalContextPlugin, TerminalPlugins, WindowedPlugins};
 
-let mut app = App::new();
-// after
-app.add_plugins((MinimalPlugins, TerminalPlugins));
-app.add_plugins((
+// after: one of, each on its own App (adding a plugin twice panics)
+App::new().add_plugins((MinimalPlugins, TerminalPlugins));
+App::new().add_plugins((
     MinimalPlugins,
     TerminalPlugins.set(TerminalContextPlugin { enable_kitty_protocol: false }),
 ));
-app.add_plugins((DefaultPlugins, WindowedPlugins));
+App::new().add_plugins((DefaultPlugins, WindowedPlugins));
 
-// with both features, choose at runtime
+// or, with both features, choose at runtime
+let mut app = App::new();
 if std::env::args_os().any(|a| a == "--windowed") {
     app.add_plugins((DefaultPlugins, WindowedPlugins));
 } else {
@@ -43,8 +43,11 @@ if std::env::args_os().any(|a| a == "--windowed") {
 ```
 
 An app gets exactly one backend: with both groups' context plugins, or one
-group plus the other backend's context inserted by hand, setup returns an error
-before any terminal session starts.
+group plus the other backend's context inserted before `ContextSystems`, setup
+returns an error instead of creating a context. It cannot undo a session the
+app already started: a hand-inserted `CrosstermContext::init()` has entered the
+alternate screen before setup runs. A second context inserted later makes
+`RatatuiContext::draw` return an error.
 
 ## Drawing: `RatatuiContext` is a system parameter
 
@@ -53,8 +56,10 @@ through whichever context the app installed, so one draw system serves either
 backend. Its `draw` returns Bevy's `Result`. For the rest of the `Terminal` API
 (`size`, `current_buffer_mut`, `backend`, ...), and anything else that named
 the resource (`Res<..>`, `init`, `resource_exists`, `remove_resource`), use the
-concrete resource, `CrosstermContext` or `WindowedContext`. A system that takes
-`RatatuiContext` cannot also take either concrete context.
+concrete resource, `CrosstermContext` or `WindowedContext` (0.13's
+`context::DefaultContext` alias is gone too). A system that takes
+`RatatuiContext` cannot also take either concrete context: Bevy panics on that
+access conflict when the system is first initialized.
 
 ```rust,ignore
 // before
@@ -62,8 +67,10 @@ fn draw(mut context: ResMut<RatatuiContext>) -> Result {
     context.draw(|frame| frame.render_widget("hello", frame.area()))?;
     Ok(())
 }
-fn size(context: Res<RatatuiContext>) { let _ = context.size(); }
-let inner = &context.0; // the tuple field
+fn size(context: Res<RatatuiContext>) {
+    let _ = context.size();
+    let _inner = &context.0; // the tuple field
+}
 ```
 
 ```rust,no_run
@@ -79,32 +86,36 @@ fn size(context: Res<CrosstermContext>) -> Result {
     let _area = context.size()?;
     Ok(())
 }
+App::new().add_systems(Update, (draw, size));
 ```
 
 `RatatuiContext::draw` returns an error when there is no context, when there
 are two, or when the terminal session has ended. `CrosstermContext` now derefs
 to `Terminal<bevy_ratatui::SessionBackend>`, not
 `Terminal<CrosstermBackend<Stdout>>`; code generic over `B: Backend` is
-unaffected. Once its session has ended, every backend call that writes or
-queries the terminal returns an error and writes nothing.
+unaffected. Once its session has ended, writes and cursor queries return an
+error and write nothing; `size` and `window_size` are not gated and may still
+return `Ok`.
 
 ## Cargo features
 
-`keyboard` and `mouse` are folded into `crossterm`. `std`, `async_executor`,
-`libm` and `critical-section` are removed. Building with neither `crossterm` nor
-`windowed` is a compile error.
+`keyboard` and `mouse` are folded into `crossterm`, which also turns on
+`bevy/std`. `std`, `async_executor`, `libm` and `critical-section` are removed.
+Building with neither `crossterm` nor `windowed` is a compile error. The crate
+now declares `rust-version = "1.97.1"`.
 
 ```toml
 # before
 bevy_ratatui = { version = "0.13", default-features = false, features = ["crossterm", "keyboard", "mouse", "std"] }
-# after
+# after (breaking changes make the next release 0.14)
 bevy_ratatui = { version = "0.14", default-features = false, features = ["crossterm"] }
 ```
 
-With `windowed`, drop `keyboard`/`mouse`; if you build Bevy without its default
-features and want its keyboard or mouse input, or `async_executor`, enable
-`bevy/keyboard`, `bevy/mouse` or `bevy/async_executor` on your own `bevy`
-dependency.
+Neither backend enables `bevy/async_executor`, which 0.13's default features
+did: if you build Bevy without its default features, enable it on your own
+`bevy` dependency to keep that executor. With `windowed`, drop
+`keyboard`/`mouse`, and enable `bevy/keyboard` or `bevy/mouse` there if you want
+Bevy's keyboard or mouse input.
 
 Both backends now turn on Ratatui's `scrolling-regions` feature, which adds
 `scroll_region_up` and `scroll_region_down` to Ratatui's `Backend` trait for the
@@ -114,11 +125,13 @@ implement them.
 ## Imports: modules flattened, lifecycle plugins removed
 
 The `context`, `cleanup`, `error`, `kitty` and `mouse` modules are gone, and so
-is the `TerminalContext` trait. Contexts and plugins live at the crate root.
-`CleanupPlugin`, `ErrorPlugin`, `KittyPlugin` and `MousePlugin` have no
-replacement to add: the session restores the terminal itself, once and in
-order, when the context drops, on `AppExit` and from a panic hook that
-`CrosstermContext::init` installs (also under `panic = "abort"`).
+is the `TerminalContext` trait. Contexts and plugin groups live at the crate
+root (`EventPlugin` stays in `event`, `WindowedPlugin` in `windowed`).
+`MousePlugin` became `TerminalMousePlugin` (see Mouse). `CleanupPlugin`,
+`ErrorPlugin` and `KittyPlugin` have no replacement to add: the session
+restores the terminal itself, once and in order, when the context drops, on
+`AppExit` and from a panic hook that `CrosstermContext::init` installs
+(also under `panic = "abort"`).
 
 ```rust,ignore
 // before
@@ -153,11 +166,10 @@ app.add_plugins(RatatuiPlugins::default());
 use bevy::prelude::*;
 use bevy_ratatui::{TerminalKeysPlugin, TerminalPlugins};
 
-let mut app = App::new();
-// after
-app.add_plugins((MinimalPlugins, TerminalPlugins));
-// raw messages only
-app.add_plugins((MinimalPlugins, TerminalPlugins.build().disable::<TerminalKeysPlugin>()));
+// after: forwarded
+App::new().add_plugins((MinimalPlugins, TerminalPlugins));
+// or raw messages only
+App::new().add_plugins((MinimalPlugins, TerminalPlugins.build().disable::<TerminalKeysPlugin>()));
 ```
 
 `EmulationPolicy`, `Capability`, `Detected` and `Emulate` are removed, and so is
@@ -190,8 +202,12 @@ Behaviour you can notice without a compile error:
   that. Under the new default, a key held on a terminal without releases (for
   example xterm) turns off and on at each gap between repeats; use a
   `ReleaseKey::Duration` longer than the repeat delay for steady holds.
-- **Focus loss** releases every key this crate holds (focus reporting is now on
-  for each session), and so does the end of a session.
+- **Taps span two updates.** A press and release read in one poll arrive in
+  two updates, so `ButtonInput` readers see the key down. Focus loss and bursts
+  of more than 32 pending keys skip that staging; read `KeyMessage` for
+  unstaged timing.
+- **Focus loss** releases every key this crate holds (the key plugin turns on
+  focus reporting for each session), and so does the end of a session.
 - Reports Bevy cannot represent (`F(0)`, `Null`, ...) are not forwarded; read
   them as `KeyMessage`. `KeyboardInput::window` is `Entity::PLACEHOLDER`; no
   stand-in window entity is spawned.
@@ -218,9 +234,7 @@ fn click(mut messages: MessageReader<MouseMessage>) {
 use bevy::prelude::*;
 use bevy_ratatui::{MouseCell, TerminalMousePlugin, TerminalPlugins};
 
-let mut app = App::new();
-// after
-app.add_plugins((MinimalPlugins, TerminalPlugins, TerminalMousePlugin));
+// after: a left-click shortcut that reads state, in `Update`
 fn click(buttons: Res<ButtonInput<MouseButton>>, cell: Res<MouseCell>) {
     if buttons.just_pressed(MouseButton::Left)
         && let Some(position) = cell.0
@@ -228,10 +242,17 @@ fn click(buttons: Res<ButtonInput<MouseButton>>, cell: Res<MouseCell>) {
         let _ = (position.x, position.y);
     }
 }
+App::new()
+    .add_plugins((MinimalPlugins, TerminalPlugins, TerminalMousePlugin))
+    .add_systems(Update, click);
 ```
 
-Mouse capture begins with the session's first update, so a `Startup` system
-sees it off.
+`MouseCell` is one cell per update, not per report. Like a key tap, a click
+read in one poll spans two updates, with `MouseCell` on the press's cell in the
+first; focus loss and bursts of more than 32 reports skip that staging, so the
+cell can be a later report's. For every button and each report's own
+coordinates, keep the `MouseMessage` reader above. Mouse capture begins with
+the session's first update, so a `Startup` system sees it off.
 
 ## Terminal modes: `mode_enabled` and `enable_mode`
 
@@ -254,21 +275,29 @@ use bevy_ratatui::{CrosstermContext, TerminalMode};
 fn sys(context: Res<CrosstermContext>) -> Result {
     let _kitty = context.mode_enabled(TerminalMode::Kitty);
     let _mouse = context.mode_enabled(TerminalMode::Mouse);
-    // Ok(false) only for Kitty, when the terminal lacks it
+    // Ok(false) only for Kitty, when support was not established
     let _pushed: bool = context.enable_mode(TerminalMode::Kitty)?;
     Ok(())
 }
+App::new().add_systems(Update, sys);
 ```
 
 The plugins turn the modes they need on for every session, including one the
 app inserts: bracketed paste and Kitty (`TerminalContextPlugin`), focus
 reporting (`TerminalKeysPlugin` or `TerminalMousePlugin`) and mouse capture
 (`TerminalMousePlugin`). A mode that fails to turn on is retried every update,
-and its first failure in a session is a `TerminalModeFailed` message.
+and its first failure in a session is a `TerminalModeFailed` message, except:
+bracketed paste on Windows is not attempted; a Kitty probe that fails, cannot
+be written or finds no support is quiet (a failed push after a positive probe
+is reported); and a paste failure as `TerminalContextPlugin` creates its
+session in `PreStartup` is that system's error, with no context installed.
 
 Bracketed paste is new and on by default: a paste arrives as one `PasteMessage`
 instead of a stream of `KeyMessage`s (and Bevy key input). Windows consoles
-cannot report pastes, so it is not turned on there.
+cannot report pastes, so it is not turned on there. Turning off
+`enable_kitty_protocol` keeps paste; an app that needs pastes as keys disables
+`TerminalContextPlugin` and then inserts `CrosstermContext::init()?` itself and
+removes it on `AppExit`.
 
 ```rust,no_run
 use bevy::prelude::*;
@@ -282,6 +311,7 @@ fn paste(mut pastes: MessageReader<PasteMessage>, mut failed: MessageReader<Term
         let _ = (f.mode, &f.error);
     }
 }
+App::new().add_systems(Update, paste);
 ```
 
 ## Suspend and resume: remove the context
@@ -293,6 +323,14 @@ remove the context, and insert a fresh `init()` once the removal has been
 applied (in a later system or frame; `init` refuses while a session is active).
 Do both in `Update`. Input is not read while there is no context, so the child
 program gets the keys.
+
+In 0.13 the resource stayed while suspended; now a system that uses the context
+fails while it is absent: `RatatuiContext::draw` returns an error and
+`Res<CrosstermContext>` fails validation, and Bevy's default error handler
+turns both into a panic. Gate those systems with
+`run_if(resource_exists::<CrosstermContext>)`. The condition is checked when
+the system is about to run, and `resume`'s insert is deferred, so order drawing
+`.after(resume)` to draw on the resume frame; unordered, it skips that frame.
 
 ```rust,ignore
 // before
@@ -306,7 +344,7 @@ fn edit(mut commands: Commands) -> Result {
 
 ```rust,no_run
 use bevy::prelude::*;
-use bevy_ratatui::CrosstermContext;
+use bevy_ratatui::{CrosstermContext, RatatuiContext};
 
 #[derive(Resource)]
 struct Editing;
@@ -325,7 +363,19 @@ fn resume(mut commands: Commands) -> Result {
     Ok(())
 }
 
-App::new().add_systems(Update, resume.run_if(resource_exists::<Editing>));
+fn draw(mut context: RatatuiContext) -> Result {
+    context.draw(|frame| frame.render_widget("hello", frame.area()))?;
+    Ok(())
+}
+
+App::new().add_systems(
+    Update,
+    (
+        suspend.run_if(|| false), // your trigger, e.g. a key
+        resume.run_if(resource_exists::<Editing>),
+        draw.run_if(resource_exists::<CrosstermContext>).after(resume),
+    ),
+);
 ```
 
 ## When a session is refused or created
@@ -338,12 +388,14 @@ No code change, but an app can notice:
   terminal. In 0.13, `app > out.txt` wrote escapes into the file.
 - **The context exists from `Startup` on.** It is created in `PreStartup`, in
   the `ContextSystems` set, so `Startup` systems can use it. A context the app
-  inserts before that set runs is kept instead of creating one.
-- **Exit.** The context is removed in `Last`, in Bevy's `OnAppExitSystems`;
-  write `AppExit` before that set.
+  inserts before that set runs is kept instead of creating one. The initial
+  state's `OnEnter` runs before `PreStartup`, so it sees no context.
+- **Exit.** `CrosstermContext` is removed in `Last`, in Bevy's
+  `OnAppExitSystems`; write `AppExit` before that set.
 - **At most 512 terminal reports per update.** A flood (an unbracketed paste, a
-  mouse storm) no longer holds one frame forever; the rest arrive in the next
-  updates, in order.
+  mouse storm) no longer holds one frame forever. Reports crossterm has already
+  read wait, in order, for the next updates; bytes still in the kernel wait for
+  crossterm's next wake-up, which only new input brings.
 - **Windows console mode is restored exactly.** Ending a session sets the
   console input mode back to what it was, instead of turning on line input,
   echo and processed input.
@@ -397,13 +449,14 @@ use bevy_ratatui::{WindowedContext, windowed::{TerminalRenderConfig, TerminalSiz
 fn larger_text(mut config: Single<&mut TerminalRenderConfig, With<WindowedContext>>) {
     config.sizing = TerminalSizing::font(24.0);
 }
+App::new().add_systems(Startup, larger_text);
 ```
 
 Behaviour you can notice:
 
 - **The grid fits the camera.** It starts at 80×24 (not 100×50) and every frame
   fills the viewport of the camera showing it (the whole window without a
-  viewport), at the window's scale factor, instead of following
+  viewport), at the window's scale factor times `UiScale`, instead of following
   `WindowResized`. A frame drawn at a grid that does not fit is never shown, so
   the first frames can be blank.
 - **The camera.** The terminal is shown on Bevy UI's default camera, else the
