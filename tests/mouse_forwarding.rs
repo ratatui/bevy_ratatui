@@ -248,6 +248,9 @@ fn a_burst_shows_its_press_on_the_press_cell_then_the_final_cell() {
     poll(&mut app, &burst);
     assert_eq!(poll(&mut app, &[(Moved, 7, 7)]), []);
     assert_eq!(cell(&app), Some((7, 7)));
+    // And the pending cell is spent: an idle update keeps the newer one.
+    assert_eq!(poll(&mut app, &[]), []);
+    assert_eq!(cell(&app), Some((7, 7)));
 }
 
 #[test]
@@ -343,8 +346,8 @@ fn focus_loss_forwards_staged_reports_then_releases_and_clears_the_cell() {
     let clicks = [
         (Down(L), 3, 3),
         (Up(L), 3, 3),
-        (Down(L), 3, 3),
-        (Up(L), 3, 3),
+        (Down(L), 4, 4),
+        (Up(L), 4, 4),
     ];
     assert_eq!(poll(&mut app, &clicks), [(MouseButton::Left, Pressed)]);
 
@@ -359,7 +362,7 @@ fn focus_loss_forwards_staged_reports_then_releases_and_clears_the_cell() {
     ];
     assert_eq!(seen, expected);
     // The loss's update still shows its last press's cell; the cleared cell follows.
-    assert_eq!((held(&app), cell(&app)), (vec![], Some((3, 3))));
+    assert_eq!((held(&app), cell(&app)), (vec![], Some((4, 4))));
 
     // Nothing staged before the loss is replayed after it.
     assert_eq!(poll(&mut app, &[]), []);

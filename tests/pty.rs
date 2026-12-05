@@ -715,6 +715,26 @@ mod scenario {
             app.update();
             assert!(left(app).pressed(MouseButton::Left) && cell(app).is_some());
         };
+        // A press then motion in a burst over the staging limit: shown at the press's cell, the
+        // final cell left pending for the next update, which a session change must override.
+        let burst = |app: &mut App| {
+            let kinds =
+                std::iter::once(MouseEventKind::Down(Left)).chain([MouseEventKind::Drag(Left); 33]);
+            for (kind, column) in kinds.zip(3..) {
+                app.world_mut().write_message(MouseMessage(MouseEvent {
+                    kind,
+                    column,
+                    row: 4,
+                    modifiers: KeyModifiers::NONE,
+                }));
+            }
+            app.update();
+            let at = cell(app).map(|p| p.x);
+            assert!(
+                left(app).pressed(MouseButton::Left) && at == Some(3),
+                "burst: cell {at:?}"
+            );
+        };
         let released = |app: &App, what: &str| {
             let left = left(app);
             assert!(
@@ -747,9 +767,11 @@ mod scenario {
         app.insert_resource(CrosstermContext::init().expect("a resumed context"));
         app.update();
         assert!(captured(&app), "no capture on resume");
-        press(&mut app);
+        burst(&mut app);
         replace(&mut app);
         released(&app, "replaced");
+        app.update();
+        assert_eq!(cell(&app), None, "replaced: a pending cell came back");
         // A caught panic ends the session but leaves its context installed.
         eprint!("<UNWIND:{}>", cfg!(panic = "unwind"));
         #[cfg(panic = "unwind")]

@@ -133,8 +133,9 @@ pub use windowed_context::{
 /// `Res<MouseCell>` fails with Bevy's missing-resource error. It holds the cell of the last mouse
 /// report, and is set to `None` on focus loss and when the session ends or another replaces it.
 /// Terminals do not report the mouse leaving, so the cell can be stale. In the update a terminal
-/// `Down` report is `just_pressed`, it is that report's cell (the last one's, if a burst holds
-/// several); after a burst, the final cell follows an update later.
+/// `Down` report is `just_pressed`, it is that report's cell (the last one's, if a burst or a focus
+/// loss's update holds several); after such an update, the final cell (`None` after focus loss)
+/// follows an update later.
 ///
 /// A window click whose press and release land in one frame is only `just_pressed` in
 /// `ButtonInput<MouseButton>`, so act on `pressed || just_pressed` to see it.
