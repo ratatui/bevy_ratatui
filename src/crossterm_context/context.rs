@@ -162,26 +162,15 @@ impl Session {
         let Some(session) = active().take_if(|s| id.is_none_or(|id| id == s.id)) else {
             return Ok(());
         };
-        let mut first_err = None;
-        let mut record = |res: io::Result<()>| {
-            if let Err(err) = res {
-                first_err.get_or_insert(err);
-            }
-        };
-
         // Every mode off before the leave: Kitty's flags belong to the alternate screen.
-        for mode in TerminalMode::ALL
+        let on = TerminalMode::ALL
             .into_iter()
-            .filter(|m| session.modes.contains(m))
-        {
-            record(mode.write(&mut out, false));
-        }
-        record(out.execute(LeaveAlternateScreen).map(drop));
-        record(out.execute(cursor::Show).map(drop));
-        if let Some(saved) = session.raw {
-            record(saved.restore());
-        }
-        first_err.map_or(Ok(()), Err)
+            .filter(|m| session.modes.contains(m));
+        let mut steps: Vec<_> = on.map(|mode| mode.write(&mut out, false)).collect();
+        steps.push(out.execute(LeaveAlternateScreen).map(drop));
+        steps.push(out.execute(cursor::Show).map(drop));
+        steps.push(session.raw.map_or(Ok(()), Saved::restore));
+        steps.into_iter().collect()
     }
 }
 
