@@ -99,6 +99,11 @@ compile_error!(
     "bevy_ratatui requires at least one backend feature: enable `crossterm` or `windowed`."
 );
 
+// Compiles the migration guide's `after` snippets as doctests; they use both backends.
+#[cfg(all(doctest, feature = "crossterm", feature = "windowed"))]
+#[doc = include_str!("../MIGRATION.md")]
+struct MigrationGuide;
+
 #[cfg(feature = "crossterm")]
 mod crossterm_context;
 mod ratatui_plugin;
