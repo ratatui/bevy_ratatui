@@ -34,7 +34,7 @@ use crate::{MouseCell, WindowedContext};
 /// [`UiTargetCamera`] to Bevy UI's default camera if that is an active [`Camera2d`] or [`Camera3d`]
 /// on the primary window whose viewport holds a cell inside it, otherwise to the highest-order such
 /// camera, otherwise to a [`Camera2d`] the plugin spawns. The plugin despawns that camera once the
-/// app has one of its own. The view sits in the viewport's top-left corner.
+/// app has one of its own. The view is centred in the viewport.
 pub struct WindowedPlugin;
 
 /// [`WindowedPlugin`]'s per-frame `PreUpdate` systems, after Bevy's
@@ -129,11 +129,9 @@ fn setup(
                 image_mode: NodeImageMode::Stretch,
                 ..default()
             },
-            // From the corner on screen: Bevy UI lays out in the whole viewport, the grid fills
-            // only its part inside the window.
             Node {
-                justify_self: JustifySelf::Start,
-                align_self: AlignSelf::Start,
+                justify_self: JustifySelf::Center,
+                align_self: AlignSelf::Center,
                 ..default()
             },
         ));

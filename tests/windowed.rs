@@ -675,7 +675,7 @@ fn cell_at(app: &mut App, pixel: Option<(f64, f64)>) -> Option<(u16, u16)> {
 #[test]
 fn the_cursor_is_mapped_to_the_cell_under_it() {
     let mut app = ui_app();
-    // 645×410 leaves a gutter right of and below the terminal, of a cell at most.
+    // 645×410 leaves a gutter around the centered terminal, of half a cell at most.
     window(&mut app, |window| {
         window.resolution.set_physical_resolution(645, 410);
     });
@@ -683,7 +683,11 @@ fn the_cursor_is_mapped_to_the_cell_under_it() {
     let geometry = ready(&mut app);
     let (cell, grid) = (geometry.physical_cell_size(), geometry.grid());
     let rect = view_rect(&mut app);
-    assert_eq!(rect.min, Vec2::ZERO, "from the top-left corner");
+    assert!(
+        rect.min.min_element() >= 1.0,
+        "a gutter on every side: {:?}",
+        rect.min
+    );
     // A pixel inside the cell at `column`, `row`.
     let inside = |column: u16, row: u16| {
         let pixel = rect.min + (Vec2::new(column.into(), row.into()) + 0.5) * cell;
@@ -691,6 +695,7 @@ fn the_cursor_is_mapped_to_the_cell_under_it() {
     };
 
     assert_eq!(cell_at(&mut app, None), None, "outside the window");
+    assert_eq!(cell_at(&mut app, Some((0.0, 0.0))), None, "in the gutter");
     assert_eq!(
         cell_at(&mut app, Some((644.0, 409.0))),
         None,
@@ -734,13 +739,6 @@ fn cursor_follows_laid_out_view_under_rounding_scaling_and_viewport() {
         window.resolution.set_physical_resolution(size.x, size.y);
     });
     frames(&mut app, 2);
-    // Centered, so that the odd gutter puts the laid-out origin on a half pixel.
-    let mut node = app
-        .world_mut()
-        .query_filtered::<&mut Node, With<ImageNode>>()
-        .single_mut(app.world_mut())
-        .expect("view node");
-    (node.justify_self, node.align_self) = (JustifySelf::Center, AlignSelf::Center);
     configure(&mut app, |config| {
         config.sizing = TerminalSizing::Fixed {
             font_size: 16.0,
@@ -904,8 +902,7 @@ fn cursor_maps_exact_seams_and_ui_transforms() {
                 .query_filtered::<(&mut Node, &mut UiTransform), With<ImageNode>>()
                 .single_mut(app.world_mut())
                 .expect("view node and transform");
-            // Centered, so that the scaled view spans the window.
-            (node.max_width, node.justify_self) = (px(400.0), JustifySelf::Center);
+            node.max_width = px(400.0);
             transform.scale = Vec2::new(1.5, 1.0);
         }
         frames(&mut app, 4);
@@ -1447,9 +1444,11 @@ fn the_grid_fills_the_viewport_of_its_camera() {
     // The window's edge cuts the viewport to 160 pixels wide.
     let fitted = GridSize::new((160.0 / cell.x) as u16, (400.0 / cell.y) as u16);
     assert_eq!(geometry.grid(), fitted);
-    // Laid out in the 320 pixels Bevy UI gives it, from the corner that is on screen.
+    // Centred, to the pixel Bevy UI rounds to, in the 320×400 pixels it gives it.
     assert_eq!(view(&mut app).1, image(&mut app));
-    assert_eq!(view_rect(&mut app).min, Vec2::ZERO);
+    let size = Vec2::new(fitted.width.into(), fitted.height.into()) * cell;
+    let offset = view_rect(&mut app).min - (Vec2::new(320.0, 400.0) - size) / 2.0;
+    assert!(offset.abs().max_element() <= 0.5, "off centre by {offset}");
 }
 
 #[test]
