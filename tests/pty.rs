@@ -20,7 +20,7 @@ fn main() {
 #[cfg(all(unix, feature = "crossterm"))]
 mod scenario {
     use std::{
-        io::{ErrorKind::InvalidInput, Write, stdin},
+        io::{Write, stdin},
         panic, process,
         sync::Barrier,
         thread,
@@ -35,7 +35,7 @@ mod scenario {
         ContextSystems, CrosstermContext, TerminalContextPlugin, TerminalKeysPlugin,
         TerminalMode::{self, Focus, Kitty, Mouse, Paste},
         TerminalMousePlugin, TerminalPlugins,
-        event::TerminalModeFailed,
+        event::{InputSet, TerminalModeFailed},
     };
 
     fn report(phase: &str) {
@@ -82,6 +82,11 @@ mod scenario {
                     );
                 app.finish();
                 app.update();
+                let context = app.world().get_resource::<CrosstermContext>();
+                assert!(
+                    context.is_some_and(|c| !c.is_active()),
+                    "no ended context after exit"
+                );
                 eprint!("<APP-ALIVE>");
                 snapshot();
                 drop(app);
@@ -154,18 +159,27 @@ mod scenario {
                              _cell: Res<bevy_ratatui::MouseCell>,
                              mut exit: MessageWriter<AppExit>|
                              -> Result {
-                                assert!(context.mode_enabled(Kitty));
-                                assert!(!context.mode_enabled(Mouse));
+                                // The plugin's startup only opens the session: no mode is on yet.
+                                for mode in [Paste, Kitty, Mouse, Focus] {
+                                    assert!(!context.mode_enabled(mode), "{mode:?} on in Startup");
+                                }
                                 context.draw(|frame| frame.render_widget("hello", frame.area()))?;
                                 exit.write_default();
                                 Ok(())
                             },
                         ),
                     )
-                    // Capture begins with the session's first update.
-                    .add_systems(Update, |context: Res<CrosstermContext>| {
-                        assert!(context.mode_enabled(Mouse));
-                    })
+                    // All requested modes come on in the session's first update, before its poll.
+                    .add_systems(
+                        PreUpdate,
+                        (|context: Res<CrosstermContext>| {
+                            for mode in [Paste, Kitty, Mouse, Focus] {
+                                assert!(context.mode_enabled(mode), "{mode:?} off at poll");
+                            }
+                        })
+                        .after(InputSet::Pre)
+                        .before(InputSet::EmitCrossterm),
+                    )
                     .run();
             }
             "startup_kitty" => {
@@ -217,10 +231,7 @@ mod scenario {
                 assert!(captured(&app), "capture not retried");
                 assert_eq!(failed(&mut app), []);
                 // Focus is retried too: on a session with capture on, it fails, then comes on.
-                drop(app.world_mut().remove_resource::<CrosstermContext>());
-                let context = CrosstermContext::init().expect("a resumed context");
-                context.enable_mode(Mouse).expect("mouse");
-                app.insert_resource(context);
+                rotate(&mut app).enable_mode(Mouse).expect("mouse");
                 let focus = |app: &App| {
                     app.world()
                         .resource::<CrosstermContext>()
@@ -244,7 +255,7 @@ mod scenario {
             "modes_retry" => {
                 // The same for the session modes. In the first, which the plugin creates, paste
                 // goes on and the pipe fills while Kitty is probed, so Kitty is rolled back,
-                // reported once from `PreStartup`, then retried without another probe.
+                // reported once, then retried without another probe.
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, plugins(true, false)));
                 app.finish();
@@ -265,10 +276,9 @@ mod scenario {
                 app.update();
                 assert!(kitty(&app), "Kitty not retried");
                 assert!(waits_for_release(&mut app), "Kitty retried but keys timed");
-                // In the second, which the app inserts, paste fails and is rolled back, and Kitty
+                // In the second, which the app starts, paste fails and is rolled back, and Kitty
                 // is refused behind it; both are retried.
-                drop(app.world_mut().remove_resource::<CrosstermContext>());
-                app.insert_resource(CrosstermContext::init().expect("a resumed context"));
+                rotate(&mut app);
                 handshake("<FILL>");
                 app.update();
                 assert!(!kitty(&app), "Kitty into a full pipe");
@@ -279,10 +289,7 @@ mod scenario {
                 assert!(waits_for_release(&mut app), "Kitty retried but keys timed");
                 // In the third, with paste already on, the probe itself cannot be written, so it
                 // is retried.
-                drop(app.world_mut().remove_resource::<CrosstermContext>());
-                let context = CrosstermContext::init().expect("a resumed context");
-                context.enable_mode(Paste).expect("paste");
-                app.insert_resource(context);
+                rotate(&mut app).enable_mode(Paste).expect("paste");
                 handshake("<FILL>");
                 app.update();
                 assert!(!kitty(&app), "Kitty into a full pipe");
@@ -294,12 +301,15 @@ mod scenario {
             }
             "silent" => {
                 // A terminal that never answers the Kitty probe: it costs one timeout, startup goes
-                // on without Kitty, and the probe is not repeated.
+                // on without Kitty, the failed probe is reported once and not repeated.
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, plugins(true, false)));
                 app.finish();
-                for _ in 0..3 {
+                app.update();
+                assert_eq!(failed(&mut app), [Kitty], "a failed probe not reported");
+                for _ in 0..2 {
                     app.update();
+                    assert_eq!(failed(&mut app), [], "a failed probe reported again");
                 }
                 let context = app.world().resource::<CrosstermContext>();
                 assert!(!context.mode_enabled(Kitty));
@@ -311,43 +321,85 @@ mod scenario {
                 );
             }
             "suspend" => {
-                use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
-                use std::io::Read;
+                use bevy_ratatui::{RatatuiContext, crossterm::event};
 
+                /// What each update's draw returned, and how often it rendered.
+                #[derive(Resource, Default)]
+                struct Drawn(Vec<&'static str>, usize);
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, plugins(false, false)))
-                    .add_systems(Startup, |mut commands: Commands| {
-                        commands.remove_resource::<CrosstermContext>();
+                    .init_resource::<Drawn>()
+                    // No run condition: it runs, and goes on after `draw`, while suspended.
+                    .add_systems(
+                        Update,
+                        |mut context: RatatuiContext, mut drawn: ResMut<Drawn>| {
+                            let mut renders = 0;
+                            let result = context.draw(|frame| {
+                                renders += 1;
+                                frame.render_widget("same", frame.area());
+                            });
+                            let result = match result {
+                                Ok(Some(_)) => "frame",
+                                Ok(None) => "suspended",
+                                Err(_) => "error",
+                            };
+                            drawn.0.push(result);
+                            drawn.1 += renders;
+                        },
+                    )
+                    // The same text as each later session draws: a reused buffer would not.
+                    .add_systems(Startup, |mut context: ResMut<CrosstermContext>| -> Result {
+                        context.draw(|frame| frame.render_widget("same", frame.area()))?;
+                        Ok(context.suspend()?)
                     })
                     .add_systems(PostStartup, || {
                         snapshot();
-                        // The driver answers with the one canonical line `!x\n`: once `!` is read
-                        // here, `x\n` is queued on the terminal before this frame could poll it.
-                        eprint!("<PENDING>");
-                        let mut tty = std::fs::File::open("/dev/tty").expect("the terminal");
-                        tty.read_exact(&mut [0]).expect("driver line");
+                        pending();
                     });
                 app.finish();
                 app.update();
-                let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
-                assert_eq!(keys.drain().count(), 0, "polled without a context");
-                app.insert_resource(CrosstermContext::init().expect("resumed context"));
+                let drawn = |app: &App| {
+                    let drawn = app.world().resource::<Drawn>();
+                    (drawn.0.clone(), drawn.1)
+                };
+                assert_eq!(drawn(&app), (vec!["suspended"], 0), "drew while suspended");
+                assert_eq!(keys(&mut app), [], "polled while suspended");
+                // No context resource at all: normal completion, no keys; `x\n` stays on `/dev/tty`
+                // for the program we suspended for, then a fresh key arrives after resume.
+                let mut context = app
+                    .world_mut()
+                    .remove_resource::<CrosstermContext>()
+                    .expect("context");
                 app.update();
-                let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
-                let x = keys.drain().filter(|key| key.code == KeyCode::Char('x'));
-                assert_eq!(x.count(), 1, "a resumed context is polled");
+                assert_eq!(keys(&mut app), [], "polled without a context");
+                take_pending();
+                context.resume().expect("resumed");
+                app.insert_resource(context);
+                eprint!("<SEND-KEY>");
+                assert!(event::poll(std::time::Duration::from_secs(5)).expect("driver key"));
+                app.update();
+                assert_eq!(
+                    keys(&mut app),
+                    [event::KeyCode::Char('y')],
+                    "a resumed context is polled"
+                );
+                assert_eq!(drawn(&app), (vec!["suspended", "error", "frame"], 1));
                 // A caught panic ends the session while its context is still installed; the hook
-                // restores cooked mode, so reading `!` leaves `x\n` queued.
+                // restores cooked mode, so reading `!` leaves `x\n` queued on `/dev/tty`.
                 #[cfg(panic = "unwind")]
                 {
                     let _ = thread::spawn(|| panic!("caught panic")).join();
-                    eprint!("<PENDING>");
-                    let mut tty = std::fs::File::open("/dev/tty").expect("the terminal");
-                    tty.read_exact(&mut [0]).expect("driver line");
+                    pending();
                     app.update();
-                    let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
-                    assert_eq!(keys.drain().count(), 0, "polled an ended session");
+                    assert_eq!(keys(&mut app), [], "polled an ended session");
+                    take_pending();
+                    let mut context = app.world_mut().resource_mut::<CrosstermContext>();
+                    context.resume().expect("resumed after the panic");
+                    app.update();
+                    let after = vec!["suspended", "error", "frame", "error", "frame"];
+                    assert_eq!(drawn(&app), (after, 2), "no frame after the panic");
                 }
+                eprint!("<UNWIND:{}>", cfg!(panic = "unwind"));
             }
             "stale" => {
                 let mut old = CrosstermContext::init().expect("first context");
@@ -370,6 +422,8 @@ mod scenario {
                 assert!(old.enable_mode(Focus).is_err());
                 assert!(!old.mode_enabled(Mouse));
                 let new = CrosstermContext::init().expect("resumed context");
+                // A revoked context that fails to resume stays revoked: its draw below still fails.
+                assert!(old.resume().is_err(), "resumed over an active session");
                 assert!(old.enable_mode(Paste).is_err());
                 eprint!("<STALE-PASTE>");
                 new.enable_mode(Paste).expect("resumed paste");
@@ -394,13 +448,6 @@ mod scenario {
                 // A caught panic ends the session mid-render: the old context then writes nothing.
                 use bevy::ecs::system::RunSystemOnce;
                 use bevy_ratatui::RatatuiContext;
-                use ratatui::{backend::Backend, widgets::Widget};
-                struct Panics; // Caller code: a stale cursor move must refuse before converting.
-                impl From<Panics> for ratatui::layout::Position {
-                    fn from(_: Panics) -> Self {
-                        unreachable!("a stale call ran the caller's conversion")
-                    }
-                }
                 // A live frame hides the cursor, so Ratatui's own `Drop` will try to show it.
                 let mut live = CrosstermContext::init().expect("a context");
                 live.draw(|_| {}).expect("drawn");
@@ -423,23 +470,13 @@ mod scenario {
                 refused.push(world.run_system_once(draw(false)).expect("ran"));
                 let mut old = world.remove_resource::<CrosstermContext>().expect("stale");
                 let stale = |old: &mut CrosstermContext, refused: &mut Vec<bool>| {
-                    refused.push(old.draw(|f| f.render_widget("direct", f.area())).is_err());
-                    let area = old.current_buffer_mut().area;
-                    "applied".render(area, old.current_buffer_mut());
-                    refused.push(old.apply_buffer_with_cursor(Some(default())).is_err());
-                    refused.push(old.clear().is_err());
-                    refused.push(old.get_cursor_position().is_err());
-                    refused.push(old.hide_cursor().is_err());
-                    refused.push(old.show_cursor().is_err());
-                    refused.push(old.set_cursor_position((1, 1)).is_err());
-                    refused.push(old.backend_mut().set_cursor_position(Panics).is_err());
-                    let advanced = std::iter::once_with(|| panic!("advanced stale iterator"));
-                    refused.push(old.backend_mut().draw(advanced).is_err());
-                    refused.push(old.backend_mut().append_lines(1).is_err());
-                    refused.push(old.backend_mut().scroll_region_up(0..2, 1).is_err());
-                    refused.push(old.backend_mut().scroll_region_down(0..2, 1).is_err());
-                    refused.push(write!(old.backend_mut(), "raw").is_err());
-                    refused.push(Write::flush(old.backend_mut()).is_err());
+                    let drawn = old.draw(|_| panic!("rendered for a stale context"));
+                    refused.push(drawn.is_err());
+                    refused.push(old.frame_buffer().is_err());
+                    refused.push(old.present_buffer(Some(default())).is_err());
+                    refused.push(old.size().is_err());
+                    refused.push(old.window_size().is_err());
+                    refused.push(old.enable_mode(Focus).is_err());
                 };
                 stale(&mut old, &mut refused);
                 std::io::stdout().flush().expect("flushed");
@@ -453,7 +490,7 @@ mod scenario {
                 std::io::stdout().flush().expect("flushed");
                 eprint!("<NEW-END>");
                 drop(new);
-                assert_eq!(refused, [true; 30], "a stale write reported success");
+                assert_eq!(refused, [true; 14], "a stale call reported success");
             }
             #[cfg(target_os = "linux")]
             "lock_order" => {
@@ -488,28 +525,34 @@ mod scenario {
                 });
             }
             "dispatch_panic" => {
-                use ratatui::{backend::Backend, buffer::Cell};
-                let (mut context, cell) = (CrosstermContext::init().expect("init"), Cell::new("x"));
-                // Crossterm cannot move to `u16::MAX`: refused, where it would overflow.
-                let max = |r: std::io::Result<()>| r.is_err_and(|e| e.kind() == InvalidInput);
-                assert!(max(context.set_cursor_position((u16::MAX, 0))));
-                let edge = [(0, u16::MAX, &cell)].into_iter();
-                assert!(max(context.backend_mut().draw(edge)));
-                // Caught in `next`, a panic ends the session: no byte of the draw may follow.
-                #[cfg(panic = "unwind")]
-                {
-                    let cells = (0..1).map(|x| {
-                        panic::catch_unwind(|| panic!("caught in next")).expect_err("caught");
-                        eprint!("<CAUGHT>");
-                        (x, 0, &cell)
-                    });
-                    assert!(context.backend_mut().draw(cells).is_err());
-                    std::io::stdout().flush().expect("flushed");
-                    eprint!("<DRAWN>");
-                    context = CrosstermContext::init().expect("a new context");
-                }
-                // The driver's reply to this query underflows crossterm's parser, in dispatch.
-                unreachable!("no panic: {:?}", context.get_cursor_position());
+                // The driver's reply to the Kitty probe underflows crossterm's parser while
+                // stdout is held: the hook still restores, and nothing is written after.
+                let context = CrosstermContext::init().expect("a context");
+                unreachable!("no panic: {:?}", context.enable_mode(Kitty));
+            }
+            "startup_paste" => {
+                // The plugin's session gets its modes in its first update, not at startup: into a
+                // full stdout paste is reported, the context kept, and paste on once it drains.
+                let mut app = App::new();
+                app.add_plugins((
+                    MinimalPlugins,
+                    plugins(false, false).disable::<TerminalKeysPlugin>(),
+                ))
+                .add_systems(PostStartup, || handshake("<FILL>"));
+                app.finish();
+                app.update();
+                let mut failed = app
+                    .world_mut()
+                    .resource_mut::<Messages<TerminalModeFailed>>();
+                let failed: Vec<_> = failed.drain().map(|f| (f.mode, f.error.kind())).collect();
+                assert_eq!(failed, [(Paste, std::io::ErrorKind::WouldBlock)]);
+                let context = app.world().resource::<CrosstermContext>();
+                assert!(context.is_active() && !context.mode_enabled(Paste));
+                handshake("<DRAIN>");
+                std::io::stdout().flush().expect("a drained pipe");
+                app.update();
+                let context = app.world().resource::<CrosstermContext>();
+                assert!(context.mode_enabled(Paste), "paste not retried");
             }
             "redirected" => {
                 // Stdout is a file: refused before any I/O or hook, so the file stays empty and
@@ -587,6 +630,39 @@ mod scenario {
                     });
                 }
             }
+            "invalid_frame_cursor" => {
+                let mut context = CrosstermContext::init().expect("session");
+                let err = context
+                    .draw(|f| f.set_cursor_position((u16::MAX, 0)))
+                    .map(drop)
+                    .expect_err("invalid cursor");
+                assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+                assert!(context.frame_buffer().expect("compose").is_some());
+                let err = context
+                    .present_buffer(Some((0, u16::MAX).into()))
+                    .expect_err("invalid composed cursor");
+                assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+                assert!(context.is_active());
+                context
+                    .draw(|f| f.render_widget("valid", f.area()))
+                    .expect("valid draw");
+            }
+            "borrow_raw_mode" => {
+                use bevy_ratatui::crossterm::terminal;
+                terminal::enable_raw_mode().expect("caller raw");
+                snapshot();
+                let mut context = CrosstermContext::init().expect("borrow raw");
+                context.enable_mode(Paste).expect("paste");
+                context.suspend().expect("suspend");
+                assert!(terminal::is_raw_mode_enabled().expect("raw after suspend"));
+                snapshot();
+                context.resume().expect("resume");
+                drop(context);
+                assert!(terminal::is_raw_mode_enabled().expect("raw after drop"));
+                snapshot();
+                terminal::disable_raw_mode().expect("caller release");
+                snapshot();
+            }
             _ => panic!("unknown scenario {scenario}"),
         }
     }
@@ -594,7 +670,7 @@ mod scenario {
     fn paste() {
         use bevy_ratatui::{
             crossterm::event,
-            event::{InputSet, KeyMessage, PasteMessage},
+            event::{KeyMessage, PasteMessage},
         };
         use std::time::Duration;
 
@@ -604,8 +680,7 @@ mod scenario {
         app.update();
         // A session the app resumes by hand gets paste, capture and focus before its first poll:
         // the driver pastes on that first update, after `InputSet::Pre` and before the poll.
-        drop(app.world_mut().remove_resource::<CrosstermContext>());
-        app.insert_resource(CrosstermContext::init().expect("a resumed context"));
+        rotate(&mut app);
         app.add_systems(
             PreUpdate,
             (|context: Res<CrosstermContext>| {
@@ -744,8 +819,7 @@ mod scenario {
             assert_eq!(cell(app), None, "{what}: cell kept");
         };
         let replace = |app: &mut App| {
-            drop(app.world_mut().remove_resource::<CrosstermContext>());
-            app.insert_resource(CrosstermContext::init().expect("a new context"));
+            rotate(app);
             app.update();
             assert!(captured(app), "no capture on a new session");
         };
@@ -755,7 +829,7 @@ mod scenario {
         press(&mut app);
         // Suspended: no session, so the cell is cleared but stays, and a report already read
         // belongs to no session.
-        drop(app.world_mut().remove_resource::<CrosstermContext>());
+        suspend(&mut app);
         app.world_mut().write_message(MouseMessage(MouseEvent {
             kind: MouseEventKind::Down(Left),
             column: 1,
@@ -764,7 +838,7 @@ mod scenario {
         }));
         app.update();
         released(&app, "suspended");
-        app.insert_resource(CrosstermContext::init().expect("a resumed context"));
+        resume(&mut app);
         app.update();
         assert!(captured(&app), "no capture on resume");
         burst(&mut app);
@@ -828,19 +902,18 @@ mod scenario {
         app.update();
         hold(&mut app);
         // Suspended, with a press already read: it belongs to no session.
-        drop(app.world_mut().remove_resource::<CrosstermContext>());
+        suspend(&mut app);
         send(&mut app, &[('b', Press)]);
         app.update();
         released(&app, "suspended");
         // Resumed by hand: Kitty is back before the first key, so no timer releases it.
-        app.insert_resource(CrosstermContext::init().expect("a resumed context"));
+        resume(&mut app);
         send(&mut app, &[('a', Press)]);
         app.update();
         app.update();
         assert!(keys(&app).pressed(KeyCode::KeyA), "no Kitty on resume");
         hold(&mut app);
-        drop(app.world_mut().remove_resource::<CrosstermContext>());
-        app.insert_resource(CrosstermContext::init().expect("a new context"));
+        rotate(&mut app);
         app.update();
         released(&app, "replaced");
         // A caught panic ends the session but leaves its context installed.
@@ -883,6 +956,53 @@ mod scenario {
         let held = pressed(app);
         send(app, KeyEventKind::Release);
         held
+    }
+
+    fn suspend(app: &mut App) {
+        let mut context = app.world_mut().resource_mut::<CrosstermContext>();
+        context.suspend().expect("suspended");
+    }
+
+    fn resume(app: &mut App) {
+        let mut context = app.world_mut().resource_mut::<CrosstermContext>();
+        context.resume().expect("resumed");
+    }
+
+    /// Ends the session and starts the next in the same context, with no update between.
+    fn rotate(app: &mut App) -> Mut<'_, CrosstermContext> {
+        suspend(app);
+        resume(app);
+        app.world_mut().resource_mut::<CrosstermContext>()
+    }
+
+    /// The driver answers with the one canonical line `!x\n`: once `!` is read here, `x\n` is
+    /// queued on the terminal before the next update could poll it.
+    fn pending() {
+        use std::io::Read;
+        eprint!("<PENDING>");
+        let mut tty = std::fs::File::open("/dev/tty").expect("the terminal");
+        tty.read_exact(&mut [0]).expect("driver line");
+    }
+
+    /// Reads `pending()`'s `x\n` directly from `/dev/tty`, as a suspended-for program would; the
+    /// driver's trailing `!\n` sentinel fails immediately if an inactive update consumed it.
+    fn take_pending() {
+        use std::io::Read;
+        eprint!("<SENTINEL>");
+        let mut tty = std::fs::File::open("/dev/tty").expect("the terminal");
+        let mut got = [0; 2];
+        tty.read_exact(&mut got).expect("queued key");
+        assert_eq!(&got, b"x\n", "inactive update consumed terminal input");
+        tty.read_exact(&mut got).expect("sentinel");
+        assert_eq!(&got, b"!\n", "unexpected sentinel");
+    }
+
+    /// Key codes this update read.
+    fn keys(app: &mut App) -> Vec<bevy_ratatui::crossterm::event::KeyCode> {
+        let mut keys = app
+            .world_mut()
+            .resource_mut::<Messages<bevy_ratatui::event::KeyMessage>>();
+        keys.drain().map(|key| key.code).collect()
     }
 
     fn failed(app: &mut App) -> Vec<TerminalMode> {

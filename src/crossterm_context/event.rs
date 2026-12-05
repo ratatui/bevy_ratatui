@@ -5,10 +5,11 @@ use bevy::{app::AppExit, input::InputSystems, prelude::*};
 use ratatui::crossterm::event::{self, Event::Key, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::Size;
 
+use super::context::{SessionId, while_active};
 use crate::{CrosstermContext, TerminalMode};
 
-/// Reads terminal events in `PreUpdate`, only while a [`CrosstermContext`] owns the terminal, and
-/// sends each as a [`CrosstermMessage`] and as the message for its kind.
+/// Reads terminal events in `PreUpdate`, only while a [`CrosstermContext`]'s session is active
+/// (checked at each report), and sends each as a [`CrosstermMessage`] and as the message for its kind.
 pub struct EventPlugin {
     /// Exit the app when Ctrl+C is read.
     pub control_c_interrupt: bool,
@@ -35,11 +36,7 @@ impl Plugin for EventPlugin {
         configure_input_sets(app);
         app.add_systems(
             PreUpdate,
-            crossterm_event_system
-                .run_if(|ctx: Option<Res<CrosstermContext>>| {
-                    ctx.and_then(|c| c.active_id()).is_some()
-                })
-                .in_set(InputSet::EmitCrossterm),
+            crossterm_event_system.in_set(InputSet::EmitCrossterm),
         );
 
         if self.control_c_interrupt {
@@ -105,16 +102,16 @@ pub struct ResizeMessage(pub Size);
 #[derive(Message, Deref, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct PasteMessage(pub String);
 
-/// Turning on a session's [`TerminalMode`] failed (into a full pipe, say); it is retried each
-/// update. Written once per mode per active session, in `PreStartup` or [`InputSet::Pre`]; quiet
-/// with no active session, for paste on Windows, and for a Kitty probe that fails, cannot be
-/// written or finds no support (a failed push after a positive probe is reported). A paste failure
-/// in the plugin's `PreStartup` is that system's error instead, and no context is installed.
+/// Turning on a session's [`TerminalMode`] failed (into a full pipe, say); a failed write is
+/// retried each update, a failed Kitty probe (no reply in time, say) is not repeated. Written once
+/// per mode per active session, in [`InputSet::Pre`] (the plugin's first session included); quiet
+/// with no active session, for paste on Windows, and for a Kitty probe that would block (retried)
+/// or finds no support.
 #[derive(Message, Debug)]
 pub struct TerminalModeFailed {
     /// The mode that did not turn on.
     pub mode: TerminalMode,
-    /// Its first write error in the session.
+    /// Its first error in the session.
     pub error: io::Error,
 }
 
@@ -142,8 +139,18 @@ fn read_batch(
     Ok(())
 }
 
+/// Reads with `read` while session `id` is active, checked under stdout's lock at each report, so
+/// a panic hook that ends it mid-batch ends the batch.
+fn reports<T>(
+    id: SessionId,
+    mut read: impl FnMut() -> io::Result<Option<T>>,
+) -> impl FnMut() -> io::Result<Option<T>> {
+    move || while_active(id, &mut read).unwrap_or(Ok(None))
+}
+
 /// Sends the crossterm events of one [`read_batch`] as Bevy messages.
 fn crossterm_event_system(
+    context: Option<Res<CrosstermContext>>,
     mut messages: MessageWriter<CrosstermMessage>,
     mut keys: MessageWriter<KeyMessage>,
     mut mouse: MessageWriter<MouseMessage>,
@@ -151,7 +158,12 @@ fn crossterm_event_system(
     mut paste: MessageWriter<PasteMessage>,
     mut resize: MessageWriter<ResizeMessage>,
 ) -> Result {
-    let next = || event::poll(Duration::ZERO)?.then(event::read).transpose();
+    let Some(id) = context.and_then(|c| c.active_id()) else {
+        return Ok(());
+    };
+    let next = reports(id, || {
+        event::poll(Duration::ZERO)?.then(event::read).transpose()
+    });
     read_batch(next, |event| {
         match event {
             Key(event) => {
@@ -237,5 +249,19 @@ mod tests {
         let mut out = Vec::new();
         read_batch(|| Ok(ready.pop_front()), |event| out.push(event)).unwrap();
         assert_eq!(out, [key(1), event::Event::FocusLost]);
+    }
+
+    #[test]
+    fn a_batch_reads_nothing_once_its_session_ends() {
+        use crate::crossterm_context::context::tests::{fake_session, revoke};
+        let id = fake_session();
+        let mut reads = 0;
+        let read = || {
+            reads += 1;
+            revoke(id); // A panic hook, between two reports.
+            Ok(Some(Key(KeyCode::Char('x').into())))
+        };
+        read_batch(reports(id, read), drop).unwrap();
+        assert_eq!(reads, 1, "read for an ended session");
     }
 }

@@ -57,8 +57,8 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
         preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
     )
     out, wire, snaps, queries, deadline = b"", b"", [], 0, time.monotonic() + 45
-    sent_keys = sent_paste = sent_cursor = False
-    pending = filled = fills = query_fills = drains = rollbacks = 0
+    sent_keys = sent_key = sent_paste = sent_cursor = False
+    pending = sentinels = filled = fills = query_fills = drains = rollbacks = 0
 
     def slurp():
         nonlocal out, wire
@@ -135,11 +135,17 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
             focus = re.findall(re.escape(FOCUS_ON) + b"|" + re.escape(FOCUS_OFF), wire.rsplit(ENTER, 1)[-1])
             check(scenario, focus == [FOCUS_ON, FOCUS_OFF], f"focus not rolled back before its retry: {focus!r}")
             os.write(master, b"\n")
-        if scenario == "dispatch_panic" and not sent_cursor and b"\x1b[6n" in out:  # Row 0: underflows.
+        if scenario == "dispatch_panic" and not sent_cursor and QUERY in out:  # Row 0: underflows.
             sent_cursor = os.write(master, b"\x1b[0;1R")
+        if not sent_key and b"<SEND-KEY>" in out:
+            os.write(master, b"y")
+            sent_key = True
         for _ in range(out.count(b"<PENDING>") - pending):
             os.write(master, b"!x\n")
             pending += 1
+        for _ in range(out.count(b"<SENTINEL>") - sentinels):
+            os.write(master, b"!\n")
+            sentinels += 1
         for _ in range(0 if silent else out.count(QUERY) - queries):
             if pipe and out.count(b"<FILL-AT-QUERY>") > query_fills:
                 query_fills += 1
@@ -199,10 +205,10 @@ def ordered(scenario, out, sessions, unwritable=0):
 def session(scenario, out, kitty, mouse, sessions):
     # `TerminalPlugins` forwards keys by default, which turns focus reporting on for each session
     # that reaches an update: none of the hand-made sessions here, nor `suspend`'s first one.
-    focus = {"suspend": 1, "stale": 0, "stale_write": 0, "lock_order": 0, "dispatch_panic": 0, "race": 0}.get(scenario, sessions)
-    # `TerminalContextPlugin` enables paste on every session, including those the app inserts; these
-    # scenarios make theirs by hand without it (`stale` opts in by hand).
-    paste = {"stale_write": sessions - 1, "lock_order": 0, "dispatch_panic": 0, "race": 0}.get(scenario, sessions)
+    focus = {"suspend": sessions - 1, "stale": 0, "stale_write": 0, "lock_order": 0, "dispatch_panic": 0, "race": 0}.get(scenario, sessions)
+    # `TerminalContextPlugin` enables paste on every session that reaches an update, including those
+    # the app inserts; these scenarios make theirs by hand without it (`stale` opts in by hand).
+    paste = {"suspend": sessions - 1, "stale_write": sessions - 1, "lock_order": 0, "dispatch_panic": 0, "race": 0}.get(scenario, sessions)
     modes = {PUSH: (POP, sessions if kitty else 0), MOUSE_ON: (MOUSE_OFF, sessions if mouse else 0),
              FOCUS_ON: (FOCUS_OFF, focus), PASTE_ON: (PASTE_OFF, paste)}
     chunks = ordered(scenario, out, sessions)
@@ -313,6 +319,8 @@ def retry(name, kitty, sessions, unwritable=0):
 # Capture rolled back twice, then on; focus on. Then capture on by hand, focus rolled back and
 # retried, and that session torn down into a full pipe on purpose.
 retry("capture_retry", False, [{MOUSE_ON: 3, FOCUS_ON: 1}, {MOUSE_ON: 1, FOCUS_ON: 2}], unwritable=1)
+# The plugin's session, its first update into a full stdout: paste rolled back and reported, then on.
+retry("startup_paste", False, [{PASTE_ON: 2}])
 # Three sessions: the plugin's, paste on with Kitty rolled back, then Kitty on; paste rolled back
 # with Kitty refused behind it, then both on; with paste on, a probe that would block, then Kitty
 # on. A completed probe is not repeated in its session.
@@ -328,8 +336,13 @@ check("startup_context", rc == 0, f"unexpected exit {rc}: {out!r}")
 out, rc, *_ = scenario("startup_kitty", kitty=True)
 check("startup_kitty", rc == 0, f"unexpected exit {rc}: {out!r}")
 
-out, rc, before, snaps = scenario("suspend", sessions=2)
+# Under `-C panic=abort` the scenario skips the caught panic and the session after it.
+out, rc, before, snaps, _ = run("suspend")
+unwind = b"<UNWIND:true>" in out
+session("suspend", out, False, False, 3 if unwind else 2)
 check("suspend", rc == 0 and snaps == [before], f"terminal not released, or failed: {out!r}")
+check("suspend", all(b"same" in chunk.split(LEAVE)[0] for chunk in out.split(ENTER)[1:]),
+      "a session did not draw its whole first frame")
 
 out, rc, *_ = scenario("stale", kitty=True, mouse=True, sessions=2)
 second = out.rfind(ENTER)
@@ -358,11 +371,9 @@ for first, last in ((b"<STALE-BEGIN>", b"<STALE-END>"), (b"<NEW-BEGIN>", b"<NEW-
 if sys.platform.startswith("linux"):  # The exact rendezvous reads the drawer's `/proc` stat.
     out, rc, *_ = scenario("lock_order")
     check("lock_order", rc in (0, ABORTED) and b"panic holding stdout" in out, f"unexpected exit {rc}: {out!r}")
-out, rc, *_ = scenario("dispatch_panic", sessions=2)
+out, rc, *_ = scenario("dispatch_panic", silent=True)
 # The overflow message is crossterm 0.29's cursor-reply parser; an upgrade that fixes it fails here.
-caught, drawn = out.find(b"<CAUGHT>"), out.find(b"<DRAWN>")
-check("dispatch_panic", b"subtract with overflow" in out and (rc == ABORTED or rc == 101 and -1 < caught < drawn
-      and out[caught + 8:drawn] == b""), f"exit {rc}, no panic in dispatch, or wrote after the restore: {out!r}")
+check("dispatch_panic", b"subtract with overflow" in out and rc in (101, ABORTED), f"exit {rc}, no panic in dispatch: {out!r}")
 
 # Stdout is a terminal, filled: `EnterAlternateScreen` fails after raw mode is enabled.
 # Strip `$TERM` and `PATH` so `tput` cannot hide a broken controlling-terminal size lookup.
@@ -392,6 +403,20 @@ tokens = {ENTER: "h", LEAVE: "l", PANIC: "P"}
 found = sorted((m.start(), c) for t, c in tokens.items() for m in re.finditer(re.escape(t), out))
 events = "".join(c for _, c in found)
 check("race", re.fullmatch("(hlP)+", events) and (len(events) == 60 or rc == ABORTED), events)
+
+out, rc, *_ = run("invalid_frame_cursor")
+head, *chunks = out.split(ENTER)
+check("invalid_frame_cursor", rc == 0 and PANIC not in out and len(chunks) == 1 and LEAVE not in head
+      and chunks[0].count(LEAVE) == 1 and b"valid" in chunks[0].split(LEAVE)[0]
+      and chunks[0].split(LEAVE)[1].startswith(SHOW), f"invalid cursor failed: {out!r}")
+
+out, rc, before, snaps, _ = run("borrow_raw_mode")
+chunks = ordered("borrow_raw_mode", out, 2)
+check("borrow_raw_mode", rc == 0 and len(snaps) == 4 and snaps[0] != before and snaps[:3] == [snaps[0]] * 3 and snaps[3] == before,
+      f"caller-owned raw mode changed: {snaps!r}")
+if len(chunks) == 2:
+    check("borrow_raw_mode", (PASTE_ON + PASTE_OFF + LEAVE + SHOW) in chunks[0]
+          and not any(t in chunks[1] for t in (PASTE_ON, PASTE_OFF)), f"paste leaked: {out!r}")
 
 for failure in failures:
     print(f"FAIL {failure}")

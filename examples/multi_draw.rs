@@ -2,12 +2,14 @@
 //! feature) a window.
 //!
 //! A second `context.draw` in one frame starts from a cleared buffer and erases the first, so
-//! `draw` is taken apart: each contributor in [`DrawSystems`] calls [`begin_frame`] and renders
-//! into `context.current_buffer_mut()`, and [`present_frame`] runs after the set and calls
-//! `Terminal::apply_buffer_with_cursor`. Four rules, marked `Rule N` in the code:
+//! `draw` is taken apart: each contributor in [`DrawSystems`] renders into the buffer that
+//! [`begin_frame`] lends, and [`present_frame`] runs after the set and presents it. [`Compose`]
+//! does both for either backend: `CrosstermContext::frame_buffer` and `present_buffer` in a
+//! terminal (no buffer while suspended), `Terminal::autoresize`, `current_buffer_mut` and
+//! `apply_buffer_with_cursor` in a window. Four rules, marked `Rule N` in the code:
 //!
-//! 1. Call `autoresize` once per frame, from the first contributor, and never on an idle frame:
-//!    a resize clears the screen, so a redraw must follow.
+//! 1. Fit the buffer to the terminal (which each contributor's buffer does) never on an idle
+//!    frame: a resize clears the screen, so a redraw must follow.
 //! 2. Present only a started pass. Presenting an untouched buffer writes a blank frame.
 //! 3. On a frame that presents, every contributor must render; what is left unpainted is blank.
 //! 4. Pass the cursor through the resource: `get_frame().set_cursor_position(..)` is dropped,
@@ -95,34 +97,71 @@ struct FramePass {
     cursor: Option<Position>,
 }
 
-/// Called by every contributor before it renders. Returns the area to lay out.
-fn begin_frame<B: Backend>(
-    terminal: &mut Terminal<B>,
-    pass: &mut FramePass,
-) -> Result<Rect, B::Error> {
-    if !pass.started {
-        // Rule 1.
-        terminal.autoresize()?;
-        pass.started = true;
+/// A frame composed by several systems, in either backend.
+trait Compose {
+    /// The frame's buffer, fitted to the terminal (Rule 1); `None` while there is no session.
+    fn buffer(&mut self) -> Result<Option<&mut Buffer>>;
+    /// Writes the buffer, then shows the cursor there, or hides it.
+    fn present(&mut self, cursor: Option<Position>) -> Result;
+}
+
+impl<B: Backend<Error: Send + Sync + 'static>> Compose for Terminal<B> {
+    fn buffer(&mut self) -> Result<Option<&mut Buffer>> {
+        self.autoresize()?;
+        Ok(Some(self.current_buffer_mut()))
     }
-    Ok(terminal.current_buffer_mut().area)
+
+    fn present(&mut self, cursor: Option<Position>) -> Result {
+        self.apply_buffer_with_cursor(cursor)?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "windowed")]
+impl Compose for Context {
+    fn buffer(&mut self) -> Result<Option<&mut Buffer>> {
+        Compose::buffer(&mut **self)
+    }
+
+    fn present(&mut self, cursor: Option<Position>) -> Result {
+        Compose::present(&mut **self, cursor)
+    }
+}
+
+#[cfg(not(feature = "windowed"))]
+impl Compose for Context {
+    fn buffer(&mut self) -> Result<Option<&mut Buffer>> {
+        Ok(self.frame_buffer()?)
+    }
+
+    fn present(&mut self, cursor: Option<Position>) -> Result {
+        Ok(self.present_buffer(cursor)?)
+    }
+}
+
+/// Called by every contributor: the buffer to render into, if there is a session to draw for.
+fn begin_frame<'a>(
+    context: &'a mut impl Compose,
+    pass: &mut FramePass,
+) -> Result<Option<&'a mut Buffer>> {
+    let buffer = context.buffer()?;
+    pass.started |= buffer.is_some();
+    Ok(buffer)
 }
 
 /// Writes the composed buffer to the backend, if anything was drawn into it.
-fn present<B: Backend>(terminal: &mut Terminal<B>, pass: &mut FramePass) -> Result<(), B::Error> {
+fn present(context: &mut impl Compose, pass: &mut FramePass) -> Result {
     // Rule 4: taken first, so an idle frame or an error leaves no stale position.
     let cursor = pass.cursor.take();
-    // Rule 2.
+    // Rule 2: reset even when nothing is presented.
     if !std::mem::take(&mut pass.started) {
         return Ok(());
     }
-    terminal.apply_buffer_with_cursor(cursor)?;
-    Ok(())
+    context.present(cursor)
 }
 
 fn present_frame(mut context: ResMut<Context>, mut pass: ResMut<FramePass>) -> Result {
-    present(&mut context, &mut pass)?;
-    Ok(())
+    present(&mut *context, &mut pass)
 }
 
 /// Rule 3: the condition covers the whole set, so every contributor renders or none does.
@@ -137,9 +176,11 @@ fn draw_chrome(
     ui: Res<Ui>,
     mut frames: Local<u32>,
 ) -> Result {
-    let panes = Panes::split(begin_frame(&mut context, &mut pass)?);
+    let Some(buf) = begin_frame(&mut *context, &mut pass)? else {
+        return Ok(());
+    };
     *frames = frames.wrapping_add(1);
-    render_chrome(&ui, *frames, &panes, context.current_buffer_mut());
+    render_chrome(&ui, *frames, &Panes::split(buf.area), buf);
     Ok(())
 }
 
@@ -149,14 +190,18 @@ fn draw_sidebar(
     ui: Res<Ui>,
     mut list: Local<ListState>,
 ) -> Result {
-    let panes = Panes::split(begin_frame(&mut context, &mut pass)?);
-    render_sidebar(&ui, &mut list, panes.sidebar, context.current_buffer_mut());
+    let Some(buf) = begin_frame(&mut *context, &mut pass)? else {
+        return Ok(());
+    };
+    render_sidebar(&ui, &mut list, Panes::split(buf.area).sidebar, buf);
     Ok(())
 }
 
 fn draw_editor(mut context: ResMut<Context>, mut pass: ResMut<FramePass>, ui: Res<Ui>) -> Result {
-    let panes = Panes::split(begin_frame(&mut context, &mut pass)?);
-    let cursor = render_editor(&ui, panes.editor, context.current_buffer_mut());
+    let Some(buf) = begin_frame(&mut *context, &mut pass)? else {
+        return Ok(());
+    };
+    let cursor = render_editor(&ui, Panes::split(buf.area).editor, buf);
     // Rule 4: only set, never cleared, so another contributor's request survives.
     if cursor.is_some() {
         pass.cursor = cursor;
@@ -350,22 +395,21 @@ mod tests {
     const FOOTER: &str = "Up/Down note";
 
     /// Runs the contributors' render helpers and [`present`] on any backend.
-    fn frame<B: Backend>(
-        terminal: &mut Terminal<B>,
-        pass: &mut FramePass,
-        ui: &Ui,
-    ) -> Result<Rect, B::Error> {
-        let panes = Panes::split(begin_frame(terminal, pass)?);
-        render_chrome(ui, 0, &panes, terminal.current_buffer_mut());
-        let panes = Panes::split(begin_frame(terminal, pass)?);
-        render_sidebar(
-            ui,
-            &mut ListState::default(),
-            panes.sidebar,
-            terminal.current_buffer_mut(),
-        );
-        let area = begin_frame(terminal, pass)?;
-        let cursor = render_editor(ui, Panes::split(area).editor, terminal.current_buffer_mut());
+    fn frame(terminal: &mut impl Compose, pass: &mut FramePass, ui: &Ui) -> Result<Rect> {
+        fn buffer<'a>(
+            terminal: &'a mut impl Compose,
+            pass: &mut FramePass,
+        ) -> Result<&'a mut Buffer> {
+            begin_frame(terminal, pass)?.ok_or_else(|| "no session".into())
+        }
+        let buf = buffer(&mut *terminal, &mut *pass)?;
+        render_chrome(ui, 0, &Panes::split(buf.area), buf);
+        let buf = buffer(&mut *terminal, &mut *pass)?;
+        let sidebar = Panes::split(buf.area).sidebar;
+        render_sidebar(ui, &mut ListState::default(), sidebar, buf);
+        let buf = buffer(&mut *terminal, &mut *pass)?;
+        let area = buf.area;
+        let cursor = render_editor(ui, Panes::split(area).editor, buf);
         if cursor.is_some() {
             pass.cursor = cursor;
         }
