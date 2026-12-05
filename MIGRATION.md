@@ -42,6 +42,11 @@ if std::env::args_os().any(|a| a == "--windowed") {
 }
 ```
 
+`TerminalPlugins` needs no other plugin: an app that adds its own
+`ScheduleRunnerPlugin` and never added `MinimalPlugins` keeps that shape. If
+rustc suggests importing `ratatui_plugin` instead of `RatatuiPlugins`, ignore
+it: that is a private module, not a plugin group.
+
 An app gets exactly one backend: with both groups' context plugins, or one
 group plus the other backend's context inserted before `ContextSystems`, setup
 returns an error instead of creating a context. It cannot undo a session the
@@ -192,8 +197,10 @@ App::new().add_plugins((MinimalPlugins, TerminalPlugins.build().disable::<Termin
 
 `EmulationPolicy`, `Capability`, `Detected` and `Emulate` are removed, and so is
 `InputSet::CheckEmulation`; order against `InputSet::EmitBevy` or
-`InputSet::Post` instead. Only `ReleaseKey` is left to configure, and its
-default changed from a one-second `Duration` to `Immediate`.
+`InputSet::Post` instead, and delete code that only showed them. Only
+`ReleaseKey` is left to configure. It keeps its four variants (`Immediate`,
+`Duration`, `FrameCount` and `OnNextKey`), but its default changed from a
+one-second `Duration` to `Immediate`.
 
 ```rust,ignore
 // before
@@ -301,6 +308,24 @@ fn sys(context: Res<CrosstermContext>) -> Result {
 App::new().add_systems(Update, sys);
 ```
 
+A system that draws and also asks about a mode takes `ResMut<CrosstermContext>`
+alone, since it cannot also take `RatatuiContext`, and draws through it. That
+`draw` returns an `io::Result` (`?` converts it), `Ok(None)` while suspended.
+
+```rust,no_run
+use bevy::prelude::*;
+use bevy_ratatui::{CrosstermContext, TerminalMode};
+
+// after: 0.13's `ResMut<RatatuiContext>` next to `Option<Res<KittyEnabled>>`
+fn draw(mut context: ResMut<CrosstermContext>) -> Result {
+    let kitty = context.mode_enabled(TerminalMode::Kitty);
+    let text = if kitty { "Kitty on" } else { "Kitty off" };
+    context.draw(|frame| frame.render_widget(text, frame.area()))?;
+    Ok(())
+}
+App::new().add_systems(Update, draw);
+```
+
 The plugins turn the modes they need on for every session, including one the
 app inserts or resumes: bracketed paste and Kitty (`TerminalContextPlugin`),
 focus reporting (`TerminalKeysPlugin` or `TerminalMousePlugin`) and mouse
@@ -387,7 +412,10 @@ No code change, but an app can notice:
 - **Stdout must be a terminal.** `CrosstermContext::init` (and so
   `TerminalPlugins`' setup) returns `stdout is not a terminal: run the app
   without redirecting stdout` when stdout is redirected, before touching the
-  terminal. In 0.13, `app > out.txt` wrote escapes into the file.
+  terminal. In 0.13, `app > out.txt` wrote escapes into the file. Setup gives
+  that error to Bevy's error handler, not to `main`: the default handler
+  panics, so the app exits with the panic (code 101 when unwinding) and has
+  written nothing. `App::set_error_handler` chooses otherwise.
 - **The context exists from `Startup` on.** It is created in `PreStartup`, in
   the `ContextSystems` set, so `Startup` systems can use it (its modes come on
   in the first update). A context the app inserts before that set runs is kept
