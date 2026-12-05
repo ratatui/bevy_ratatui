@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::event::TerminalModeFailed;
-use TerminalMode::{Focus, Kitty, Mouse, Paste};
+use TerminalMode::{Kitty, Paste};
 use bevy::prelude::*;
 use ratatui::{
     CompletedFrame, Frame, Terminal,
@@ -84,13 +84,12 @@ impl TerminalMode {
     }
 }
 
-/// The Kitty protocol in a session: probed once, then pushed if supported.
+/// What a session's probe found of the Kitty protocol: probed once, then pushed if supported.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KittyState {
     Unprobed,
     Unsupported,
     Supported,
-    Enabled,
 }
 
 // The input mode a session restores. Unix: raw mode is turned on unless it is on, and only then off
@@ -146,7 +145,7 @@ fn named(call: impl std::fmt::Display) -> impl FnOnce(io::Error) -> io::Error {
 struct Session {
     id: SessionId,
     raw: Option<Saved>,
-    /// The modes on, but Kitty, which `kitty` tracks.
+    /// The modes on.
     modes: Vec<TerminalMode>,
     kitty: KittyState,
     /// The modes whose failure to turn on was reported.
@@ -154,13 +153,6 @@ struct Session {
 }
 
 impl Session {
-    fn is_on(&self, mode: TerminalMode) -> bool {
-        match mode {
-            Kitty => self.kitty == KittyState::Enabled,
-            Paste | Mouse | Focus => self.modes.contains(&mode),
-        }
-    }
-
     /// End the active session with this `id`, or for the panic hook (`None`) any. Takes it out under
     /// stdout's lock, which it holds through teardown, so a racing hook, `Drop`, `init` or draw
     /// cannot overtake it. Every step is tried, as one can fail and the next still work; returns
@@ -178,7 +170,10 @@ impl Session {
         };
 
         // Every mode off before the leave: Kitty's flags belong to the alternate screen.
-        for mode in TerminalMode::ALL.into_iter().filter(|&m| session.is_on(m)) {
+        for mode in TerminalMode::ALL
+            .into_iter()
+            .filter(|m| session.modes.contains(m))
+        {
             record(mode.write(&mut out, false));
         }
         record(out.execute(LeaveAlternateScreen).map(drop));
@@ -520,7 +515,8 @@ impl CrosstermContext {
 
     /// Whether this context's session is active with `mode` on.
     pub fn mode_enabled(&self, mode: TerminalMode) -> bool {
-        self.with_session(|s| s.is_on(mode)).is_ok_and(|on| on)
+        self.with_session(|s| s.modes.contains(&mode))
+            .is_ok_and(|on| on)
     }
 
     /// Turn `mode` on for this session (nothing to do if it is on); returns `Ok(true)` once it is
@@ -556,15 +552,10 @@ impl CrosstermContext {
             }
             probe?;
         }
-        if mode == Kitty
-            && matches!(
-                session(id, |s| s.kitty)?,
-                KittyState::Unprobed | KittyState::Unsupported
-            )
-        {
+        if mode == Kitty && session(id, |s| s.kitty)? != KittyState::Supported {
             return Ok(false);
         }
-        if session(id, |s| s.is_on(mode))? {
+        if session(id, |s| s.modes.contains(&mode))? {
             return Ok(true);
         }
         // Bytes stuck from an earlier failure fail this first, so nothing more queues.
@@ -575,11 +566,7 @@ impl CrosstermContext {
             let _ = mode.write(&mut out, false);
             return Err(err);
         }
-        session(id, |s| match mode {
-            Kitty => s.kitty = KittyState::Enabled,
-            Paste | Mouse | Focus => s.modes.push(mode),
-        })
-        .map(|()| true)
+        session(id, |s| s.modes.push(mode)).map(|()| true)
     }
 }
 
