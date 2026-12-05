@@ -354,7 +354,9 @@ mod scenario {
                 if CrosstermContext::init().is_err() {
                     eprint!("<REFUSED>");
                 }
-                old.enable_mode(Paste).expect("paste");
+                assert!(!old.mode_enabled(Paste));
+                assert!(old.enable_mode(Paste).expect("paste"));
+                assert!(old.mode_enabled(Paste));
                 assert!(old.enable_mode(Paste).expect("already enabled"));
                 assert!(old.enable_mode(Kitty).expect("kitty"));
                 assert!(old.mode_enabled(Kitty));

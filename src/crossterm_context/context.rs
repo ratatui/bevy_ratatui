@@ -372,8 +372,9 @@ impl CrosstermContext {
     }
 
     /// Turn `mode` on for this session (nothing to do if it is on); returns `Ok(true)` once it is
-    /// on, and `Ok(false)` only for [`TerminalMode::Kitty`] when the terminal does not support it.
-    /// A failed write is rolled back, best effort, and returns its error.
+    /// on, and `Ok(false)` only for [`TerminalMode::Kitty`] when support was not established (the
+    /// terminal lacks it, or an earlier probe failed). A failed write is rolled back, best effort,
+    /// and returns its error; so does a call on an ended session.
     ///
     /// - [`Paste`](TerminalMode::Paste): a paste arrives as one
     ///   [`PasteMessage`](crate::event::PasteMessage). On Windows, crossterm cannot read pastes:
