@@ -398,6 +398,20 @@ found = sorted((m.start(), c) for t, c in tokens.items() for m in re.finditer(re
 events = "".join(c for _, c in found)
 check("race", re.fullmatch("(hlP)+", events) and (len(events) == 60 or rc == ABORTED), events)
 
+out, rc, *_ = run("invalid_frame_cursor")
+head, *chunks = out.split(ENTER)
+check("invalid_frame_cursor", rc == 0 and PANIC not in out and len(chunks) == 1 and LEAVE not in head
+      and chunks[0].count(LEAVE) == 1 and b"valid" in chunks[0].split(LEAVE)[0]
+      and chunks[0].split(LEAVE)[1].startswith(SHOW), f"invalid cursor failed: {out!r}")
+
+out, rc, before, snaps, _ = run("borrow_raw_mode")
+chunks = ordered("borrow_raw_mode", out, 2)
+check("borrow_raw_mode", rc == 0 and len(snaps) == 4 and snaps[0] != before and snaps[:3] == [snaps[0]] * 3 and snaps[3] == before,
+      f"caller-owned raw mode changed: {snaps!r}")
+if len(chunks) == 2:
+    check("borrow_raw_mode", (PASTE_ON + PASTE_OFF + LEAVE + SHOW) in chunks[0]
+          and not any(t in chunks[1] for t in (PASTE_ON, PASTE_OFF)), f"paste leaked: {out!r}")
+
 for failure in failures:
     print(f"FAIL {failure}")
 print(f"pty: {'FAILED' if failures else 'ok'}")

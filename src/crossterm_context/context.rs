@@ -443,8 +443,7 @@ impl CrosstermContext {
 
     /// This context's session id while it owns the active session; a caught panic can end it early.
     pub(crate) fn active_id(&self) -> Option<SessionId> {
-        // The only errors are that it is suspended or revoked.
-        self.with_session(|s| s.id).ok()
+        Some(self.live.as_ref()?.id()).filter(|&id| active().as_ref().is_some_and(|s| s.id == id))
     }
 
     /// Render one frame, as [`Terminal::draw`] does; `Ok(None)` while suspended. Neither calls
