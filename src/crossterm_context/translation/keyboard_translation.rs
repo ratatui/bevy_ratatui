@@ -340,13 +340,12 @@ fn forward_keys(
         output.write_batch(edges.drain(..));
     }
 
-    // Stays empty while flushing, so nothing is staged or deferred then.
     let mut out: Vec<KeyboardInput> = Vec::new();
     let mut staged = Held::default();
     while let Some(event) = begin.events.next() {
         // Stage the entire event, including implicit modifier and supersession
         // edges. Deferring only its final release would split a chord in half.
-        let stage = !out.is_empty();
+        let stage = !begin.flush && !out.is_empty();
         if stage {
             staged.0.clone_from(&held.0);
         }
@@ -357,11 +356,7 @@ fn forward_keys(
             keyboard.staged.pending.extend(&mut begin.events);
             break;
         }
-        if begin.flush {
-            output.write_batch(edges.drain(..));
-        } else {
-            out.append(&mut edges);
-        }
+        out.append(&mut edges);
     }
 
     let queued = |d: &Down| {
