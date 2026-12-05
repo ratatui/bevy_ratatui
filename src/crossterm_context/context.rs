@@ -479,26 +479,20 @@ impl CrosstermContext {
     /// Turns on each of `modes` not yet on, in order, and returns each mode's first failure in the
     /// session. Every mode is tried: each fails at once while earlier bytes are stuck.
     pub(crate) fn apply(&self, modes: &[TerminalMode]) -> Vec<TerminalModeFailed> {
-        let mut failed = Vec::new();
-        for mode in TerminalMode::ALL.into_iter().filter(|m| modes.contains(m)) {
-            // Crossterm cannot read pastes on Windows: not tried, so not reported.
-            let result = if mode == Paste && cfg!(windows) {
-                Ok(())
-            } else {
-                self.enable_mode(mode).map(drop)
-            };
+        let wanted = TerminalMode::ALL.into_iter().filter(|m| modes.contains(m));
+        // Crossterm cannot read pastes on Windows: not tried, so not reported.
+        let tried = wanted.filter(|&mode| !(mode == Paste && cfg!(windows)));
+        let reported = tried.filter_map(|mode| {
+            let error = self.enable_mode(mode).err()?;
             // Kitty is optional: a failed probe or push is reported, not one that is retried (it
             // would block, or stuck bytes refused it) nor a probe that found no support.
             let report = |s: &mut Session| {
                 (mode != Kitty || s.kitty != KittyState::Unprobed) && s.reported.insert(mode)
             };
-            if let Err(error) = result
-                && self.with_session(report).is_ok_and(|r| r)
-            {
-                failed.push(TerminalModeFailed { mode, error });
-            }
-        }
-        failed
+            let report = self.with_session(report).is_ok_and(|r| r);
+            report.then_some(TerminalModeFailed { mode, error })
+        });
+        reported.collect()
     }
 
     /// Whether this context's session is active with `mode` on.
