@@ -35,7 +35,7 @@ impl PluginGroup for TerminalPlugins {
 /// suspend, say) in [`InputSet::Pre`] of its first update, before it is polled; a failed write is
 /// retried each update. A mode's first failure in an active session, the one this plugin creates
 /// included, is a [`TerminalModeFailed`] message, except paste on Windows (not tried) and a Kitty
-/// probe that cannot be written (retried) or finds no support. A probe that fails (no reply in
+/// probe that would block (retried) or finds no support. A probe that fails (no reply in
 /// time, say) is reported once and not repeated, as it can wait for 2 seconds.
 /// Turning off `enable_kitty_protocol` keeps paste: omit this plugin to opt out of both. Mouse
 /// capture belongs to [`TerminalMousePlugin`](crate::TerminalMousePlugin). With the windowed

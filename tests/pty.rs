@@ -317,7 +317,8 @@ mod scenario {
                 use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
                 use std::io::Read;
 
-                // A `RatatuiContext` system is skipped with no context, and runs with one.
+                // A `RatatuiContext` system is skipped with no context, and runs with one, even one
+                // whose entity default query filters hide.
                 #[derive(Resource, Default)]
                 struct Drawn(Vec<bool>);
                 let mut app = App::new();
@@ -347,6 +348,13 @@ mod scenario {
                 let drawn = |app: &App| app.world().resource::<Drawn>().0.clone();
                 assert!(drawn(&app).is_empty(), "drew without a context");
                 app.insert_resource(CrosstermContext::init().expect("resumed context"));
+                let entity = app
+                    .world()
+                    .resource_entity::<CrosstermContext>()
+                    .expect("entity");
+                app.world_mut()
+                    .entity_mut(entity)
+                    .insert(bevy::ecs::entity_disabling::Disabled);
                 app.update();
                 assert_eq!(drawn(&app), [true], "no draw once resumed");
                 let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
@@ -363,7 +371,7 @@ mod scenario {
                     app.update();
                     let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
                     assert_eq!(keys.drain().count(), 0, "polled an ended session");
-                    assert_eq!(drawn(&app), [true, false], "stale: skipped or drew");
+                    assert_eq!(drawn(&app), [true, false], "stale: not run, or drew");
                 }
             }
             "stale" => {

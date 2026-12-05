@@ -192,10 +192,10 @@ impl Session {
 
 /// The Ratatui backend of a [`CrosstermContext`]: crossterm's, writing to stdout, each call (and
 /// each [`io::Write`] call) under stdout's lock while its session is active. Once its session has
-/// ended (a caught panic, a replacement), every call that writes or queries the terminal returns an
-/// error first, as do `size` and `window_size`, which write nothing. It
-/// buffers no output of its own; bytes that std's stdout buffer keeps after a failed write (a full
-/// non-blocking stdout) are std's, and a later flush of stdout can send them, as before. `draw`
+/// ended (a caught panic, a replacement), every call that writes or queries the terminal (`size`
+/// and `window_size` included) returns an error first. It buffers no output of its own; bytes
+/// that std's stdout buffer keeps after a failed write (a full non-blocking stdout) are std's, and
+/// a later flush of stdout can send them, as before. `draw`
 /// collects the cells into a `Vec` (an allocation per draw) before it takes stdout, so the
 /// iterator, which may be caller code, never runs under that lock; it is consumed (up to the first
 /// refused cell) even if the draw then fails. A coordinate of `u16::MAX`, in `draw` or
@@ -412,7 +412,7 @@ impl CrosstermContext {
                 self.enable_mode(mode).map(drop)
             };
             // Kitty is optional: a failed probe or push is reported, not one that is retried (it
-            // could not be written, or stuck bytes refused it) nor a probe that found no support.
+            // would block, or stuck bytes refused it) nor a probe that found no support.
             let report = |s: &mut Session| {
                 (mode != Kitty || s.kitty != KittyState::Unprobed) && s.reported.insert(mode)
             };

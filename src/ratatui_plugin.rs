@@ -1,4 +1,7 @@
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::ecs::change_detection::Tick;
+use bevy::ecs::system::{SystemAccess, SystemMeta, SystemParam, SystemParamValidationError};
+use bevy::ecs::world::unsafe_world_cell::UnsafeWorldCell;
+use bevy::prelude::*;
 use ratatui::{CompletedFrame, Frame};
 
 /// Draw with either group's concrete context, without owning a second session.
@@ -9,24 +12,54 @@ use ratatui::{CompletedFrame, Frame};
 /// It borrows every compiled context type mutably, present or not, so a system that takes it
 /// cannot also take `Res` or `ResMut` of `CrosstermContext` or `WindowedContext`. For more of the
 /// `Terminal` API than [`draw`](Self::draw), use the concrete context instead.
+pub struct RatatuiContext<'w>(Contexts<'w>);
+
+/// `pub` only as `RatatuiContext`'s state; this module is private.
 #[derive(SystemParam)]
-pub struct RatatuiContext<'w, 's> {
-    /// Resources are entities: none matching skips the system. `With` reads no data.
-    _any: Populated<'w, 's, (), Contexts>,
+pub struct Contexts<'w> {
     #[cfg(feature = "crossterm")]
     terminal: Option<ResMut<'w, crate::CrosstermContext>>,
     #[cfg(feature = "windowed")]
     windowed: Option<ResMut<'w, crate::WindowedContext>>,
 }
 
-#[cfg(all(feature = "crossterm", feature = "windowed"))]
-type Contexts = Or<(With<crate::CrosstermContext>, With<crate::WindowedContext>)>;
-#[cfg(all(feature = "crossterm", not(feature = "windowed")))]
-type Contexts = With<crate::CrosstermContext>;
-#[cfg(all(feature = "windowed", not(feature = "crossterm")))]
-type Contexts = With<crate::WindowedContext>;
+// SAFETY: each method forwards to `Contexts`, whose derived impl declares the access its
+// `get_param` uses; the only addition, the skip, reads the values `Contexts` returned.
+unsafe impl SystemParam for RatatuiContext<'_> {
+    type State = <Contexts<'static> as SystemParam>::State;
+    type Item<'w, 's> = RatatuiContext<'w>;
 
-impl RatatuiContext<'_, '_> {
+    fn init_state(world: &mut World) -> Self::State {
+        Contexts::init_state(world)
+    }
+
+    fn init_access(s: &Self::State, m: &mut SystemMeta, a: &mut SystemAccess, w: &mut World) {
+        Contexts::init_access(s, m, a, w);
+    }
+
+    unsafe fn get_param<'w>(
+        state: &mut Self::State,
+        meta: &SystemMeta,
+        world: UnsafeWorldCell<'w>,
+        tick: Tick,
+    ) -> Result<RatatuiContext<'w>, SystemParamValidationError> {
+        // SAFETY: the caller upholds this for our access, which is exactly `Contexts`'s.
+        let contexts = unsafe { Contexts::get_param(state, meta, world, tick) }?;
+        #[rustfmt::skip]
+        let any = [
+            #[cfg(feature = "crossterm")] contexts.terminal.is_some(),
+            #[cfg(feature = "windowed")] contexts.windowed.is_some(),
+        ].contains(&true);
+        match any {
+            true => Ok(RatatuiContext(contexts)),
+            false => Err(SystemParamValidationError::skipped::<Self>(
+                "no Ratatui context",
+            )),
+        }
+    }
+}
+
+impl RatatuiContext<'_> {
     /// Render one frame. Two backend contexts at once are an error. Errors are Bevy errors; for
     /// the backend's own error type, draw through the concrete context.
     ///
@@ -35,18 +68,18 @@ impl RatatuiContext<'_, '_> {
     /// frame is written and `draw` returns an error.
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> Result<CompletedFrame<'_>> {
         #[cfg(all(feature = "crossterm", feature = "windowed"))]
-        if self.terminal.is_some() && self.windowed.is_some() {
+        if self.0.terminal.is_some() && self.0.windowed.is_some() {
             return Err("multiple Ratatui contexts: use one backend per app".into());
         }
         #[cfg(feature = "crossterm")]
-        if let Some(ctx) = &mut self.terminal {
+        if let Some(ctx) = &mut self.0.terminal {
             if ctx.active_id().is_none() {
                 return Err("terminal session is not active".into());
             }
             return Ok(ctx.draw(render)?);
         }
         #[cfg(feature = "windowed")]
-        if let Some(ctx) = &mut self.windowed {
+        if let Some(ctx) = &mut self.0.windowed {
             return Ok(ctx.draw(render)?);
         }
         Err("no Ratatui context".into())
