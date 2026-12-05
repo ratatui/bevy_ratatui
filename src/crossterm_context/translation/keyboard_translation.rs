@@ -228,8 +228,8 @@ impl Held {
         }
     }
 
-    /// Applies an admitted report; `native` is the lifetime a hold it creates gets.
-    fn apply(&mut self, event: KeyEvent, native: bool, frame: Stamp, out: &mut Vec<KeyboardInput>) {
+    /// Applies an admitted report; `end` is how a hold it creates is released.
+    fn apply(&mut self, event: KeyEvent, end: Release, frame: Stamp, out: &mut Vec<KeyboardInput>) {
         let Some(Mapped { id, input, flags }) = mapping::map(event) else {
             return;
         };
@@ -241,14 +241,9 @@ impl Held {
             self.sync_modifiers(frame, false, out);
             return;
         }
-        let release = if native {
-            Release::Terminal
-        } else {
-            Release::Timer
-        };
         let role = match event.code {
-            TermKey::Modifier(m) => Role::Native(mapping::modifier(m).2, release),
-            _ => Role::Key(flags, release),
+            TermKey::Modifier(m) => Role::Native(mapping::modifier(m).2, end),
+            _ => Role::Key(flags, end),
         };
         // Any key carrying modifier flags keeps the real modifiers it uses alive.
         for d in &mut self.0 {
@@ -325,6 +320,8 @@ fn forward_keys(
                 .is_some_and(|c| c.mode_enabled(TerminalMode::Kitty)));
     #[cfg(test)]
     let native = birth_mode.map_or(native, |mode| mode.0);
+    use Release::{Terminal, Timer};
+    let release = if native { Terminal } else { Timer };
 
     // A new session, or none, releases every hold.
     if begin.changed {
@@ -341,7 +338,7 @@ fn forward_keys(
         if stage {
             staged.0.clone_from(&held.0);
         }
-        held.apply(event, native, frame, &mut edges);
+        held.apply(event, release, frame, &mut edges);
         if stage && edges.iter().any(|edge| staged.hides(edge, &out, frame.0)) {
             std::mem::swap(&mut staged, held);
             keyboard.staged.pending.push(event);
