@@ -13,7 +13,7 @@ use ratatui::crossterm::event::{KeyCode as TermKey, KeyEvent, KeyEventKind, KeyM
 use super::mapping::{self, HoldId, Mapped};
 use super::{ReleaseKey, Staged, TerminalInput, build_shared, finish_shared};
 use crate::{
-    CrosstermContext, TerminalMode,
+    TerminalMode,
     event::{InputSet, KeyMessage},
 };
 
@@ -327,7 +327,10 @@ fn forward_keys(
     // Whether the session reports releases, so holds born in this update wait for theirs: the
     // Windows console always does, others with Kitty on. No report can change it.
     let native = keyboard.staged.session.is_some()
-        && (cfg!(windows) || begin.context.is_some_and(CrosstermContext::kitty_enabled));
+        && (cfg!(windows)
+            || begin
+                .context
+                .is_some_and(|c| c.mode_enabled(TerminalMode::Kitty)));
     #[cfg(test)]
     let native = birth_mode.map_or(native, |mode| mode.0);
 

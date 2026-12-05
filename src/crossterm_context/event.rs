@@ -90,7 +90,7 @@ pub struct KeyMessage(pub event::KeyEvent);
 pub struct MouseMessage(pub event::MouseEvent);
 
 /// The terminal gained or lost focus. Requires focus reporting, which `TerminalKeysPlugin`,
-/// `TerminalMousePlugin` and [`CrosstermContext::enable_focus_reporting`] enable.
+/// `TerminalMousePlugin` and [`CrosstermContext::enable_mode`]`(TerminalMode::Focus)` turn on.
 #[derive(Message, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum FocusMessage {
     Gained,
