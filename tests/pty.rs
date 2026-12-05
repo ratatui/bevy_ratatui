@@ -169,8 +169,6 @@ mod scenario {
                     .run();
             }
             "startup_kitty" => {
-                use bevy_ratatui::translation::Detected;
-
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, plugins(false, false)));
                 strict_startup(&mut app, false);
@@ -179,7 +177,7 @@ mod scenario {
                 });
                 app.finish();
                 app.update();
-                assert!(app.world().resource::<Detected>().key_release);
+                assert!(waits_for_release(&mut app), "Kitty from Startup not seen");
                 let context = app.world().resource::<CrosstermContext>();
                 assert!(context.focus_reporting_enabled());
             }
@@ -249,13 +247,7 @@ mod scenario {
                 app.finish();
                 let kitty = |app: &App| app.world().resource::<CrosstermContext>().kitty_enabled();
                 // Kitty turned on by a retry, within the same session, must reach the key
-                // forwarder at once, before any key event could reveal it.
-                let releases = |app: &App| {
-                    let detected = app
-                        .world()
-                        .resource::<bevy_ratatui::translation::Detected>();
-                    detected.key_release
-                };
+                // forwarder at once: a key pressed next waits for its release.
                 eprint!("<FILL-AT-QUERY>");
                 app.update();
                 assert!(!kitty(&app), "Kitty into a full pipe");
@@ -265,10 +257,7 @@ mod scenario {
                 handshake("<DRAIN>");
                 app.update();
                 assert!(kitty(&app), "Kitty not retried");
-                assert!(
-                    releases(&app),
-                    "Kitty retried but key releases not detected"
-                );
+                assert!(waits_for_release(&mut app), "Kitty retried but keys timed");
                 // In the second, which the app inserts, paste fails and is rolled back, and Kitty
                 // is refused behind it; both are retried.
                 drop(app.world_mut().remove_resource::<CrosstermContext>());
@@ -280,10 +269,7 @@ mod scenario {
                 handshake("<DRAIN>");
                 app.update();
                 assert!(kitty(&app), "Kitty not retried");
-                assert!(
-                    releases(&app),
-                    "Kitty retried but key releases not detected"
-                );
+                assert!(waits_for_release(&mut app), "Kitty retried but keys timed");
                 // In the third, with paste already on, the probe itself cannot be written, so it
                 // is retried.
                 drop(app.world_mut().remove_resource::<CrosstermContext>());
@@ -297,10 +283,7 @@ mod scenario {
                 handshake("<DRAIN>");
                 app.update();
                 assert!(kitty(&app), "Kitty probe not retried");
-                assert!(
-                    releases(&app),
-                    "Kitty retried but key releases not detected"
-                );
+                assert!(waits_for_release(&mut app), "Kitty retried but keys timed");
             }
             "silent" => {
                 // A terminal that never answers the Kitty probe: it costs one timeout, startup goes
@@ -312,6 +295,10 @@ mod scenario {
                     app.update();
                 }
                 assert!(!app.world().resource::<CrosstermContext>().kitty_enabled());
+                assert!(
+                    !waits_for_release(&mut app),
+                    "a live session without Kitty waited"
+                );
             }
             "suspend" => {
                 use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
@@ -634,14 +621,14 @@ mod scenario {
 
     fn forwarding(panic_after_input: bool) {
         use bevy::input::keyboard::Key;
-        use bevy_ratatui::{crossterm::event, translation::Detected};
+        use bevy_ratatui::crossterm::event;
         use std::time::{Duration, Instant};
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, plugins(true, false)));
         app.finish();
         app.update();
-        assert!(app.world().resource::<Detected>().key_release);
+        assert!(waits_for_release(&mut app), "no Kitty for forwarding");
         let context = app.world().resource::<CrosstermContext>();
         assert!(context.focus_reporting_enabled());
         context.enable_focus_reporting().expect("already enabled");
@@ -759,9 +746,9 @@ mod scenario {
     }
 
     /// Held keys are per session: suspended, replaced, or ended by a caught panic, the old
-    /// session's holds are released, its staged keys and keys read for no session dropped, and
-    /// `Detected` set afresh from the new session's Kitty mode, which `TerminalContextPlugin` turns
-    /// on before the session's first keys are read.
+    /// session's holds are released, and its staged keys and keys read for no session dropped. Kitty,
+    /// which `TerminalContextPlugin` turns on before the session's first keys are read, keeps the
+    /// new session's keys held until their release.
     fn key_sessions() {
         use bevy_ratatui::{
             crossterm::event::{
@@ -771,7 +758,6 @@ mod scenario {
                 KeyModifiers,
             },
             event::KeyMessage,
-            translation::Detected,
         };
 
         let mut app = App::new();
@@ -784,7 +770,6 @@ mod scenario {
             }
         };
         let keys = |app: &App| app.world().resource::<ButtonInput<KeyCode>>().clone();
-        let detected = |app: &App| app.world().resource::<Detected>().key_release;
         // Kitty reports releases, so no timer releases `a`. Then `c` is tapped in one poll, so its
         // release and the press of `d` are staged.
         let hold = |app: &mut App| {
@@ -793,18 +778,13 @@ mod scenario {
             send(app, &[('c', Press), ('c', Release), ('d', Press)]);
             app.update();
             let keys = keys(app);
-            assert!(detected(app) && keys.all_pressed([KeyCode::KeyA, KeyCode::KeyC]));
+            assert!(keys.all_pressed([KeyCode::KeyA, KeyCode::KeyC]));
             assert!(!keys.pressed(KeyCode::KeyD));
         };
-        let released = |app: &App, what: &str, kitty: bool| {
+        let released = |app: &App, what: &str| {
             let keys = keys(app);
             assert!(keys.just_released(KeyCode::KeyA), "{what}: a not released");
             assert_eq!(keys.get_pressed().count(), 0, "{what}: still held");
-            assert_eq!(
-                detected(app),
-                kitty,
-                "{what}: Detected not from the session"
-            );
         };
 
         app.update();
@@ -813,21 +793,18 @@ mod scenario {
         drop(app.world_mut().remove_resource::<CrosstermContext>());
         send(&mut app, &[('b', Press)]);
         app.update();
-        released(&app, "suspended", false);
+        released(&app, "suspended");
         // Resumed by hand: Kitty is back before the first key, so no timer releases it.
         app.insert_resource(CrosstermContext::init().expect("a resumed context"));
         send(&mut app, &[('a', Press)]);
         app.update();
         app.update();
-        assert!(
-            detected(&app) && keys(&app).pressed(KeyCode::KeyA),
-            "no Kitty on resume"
-        );
+        assert!(keys(&app).pressed(KeyCode::KeyA), "no Kitty on resume");
         hold(&mut app);
         drop(app.world_mut().remove_resource::<CrosstermContext>());
         app.insert_resource(CrosstermContext::init().expect("a new context"));
         app.update();
-        released(&app, "replaced", true);
+        released(&app, "replaced");
         // A caught panic ends the session but leaves its context installed.
         eprint!("<UNWIND:{}>", cfg!(panic = "unwind"));
         #[cfg(panic = "unwind")]
@@ -835,8 +812,39 @@ mod scenario {
             hold(&mut app);
             let _ = thread::spawn(|| panic!("end the session")).join();
             app.update();
-            released(&app, "ended", false);
+            released(&app, "ended");
         }
+    }
+
+    /// Whether a plain key pressed now stays down, physically and logically, through an idle
+    /// update, as it does only when born while the session reports releases; then releases it.
+    fn waits_for_release(app: &mut App) -> bool {
+        use bevy::input::keyboard::Key;
+        use bevy_ratatui::{
+            crossterm::event::{KeyCode::Char, KeyEvent, KeyEventKind, KeyModifiers},
+            event::KeyMessage,
+        };
+        let send = |app: &mut App, kind| {
+            let event = KeyEvent::new_with_kind(Char('p'), KeyModifiers::NONE, kind);
+            app.world_mut().write_message(KeyMessage(event));
+            app.update();
+        };
+        let pressed = |app: &App| {
+            let physical = app.world().resource::<ButtonInput<KeyCode>>();
+            let logical = app.world().resource::<ButtonInput<Key>>();
+            let both = [
+                physical.pressed(KeyCode::KeyP),
+                logical.pressed(Key::Character("p".into())),
+            ];
+            assert_eq!(both[0], both[1], "the projections disagree");
+            both[0]
+        };
+        send(app, KeyEventKind::Press);
+        assert!(pressed(app), "the press was not forwarded");
+        app.update();
+        let held = pressed(app);
+        send(app, KeyEventKind::Release);
+        held
     }
 
     fn failed(app: &mut App) -> Vec<TerminalMode> {

@@ -9,10 +9,7 @@ use bevy::{
     },
     prelude::*,
 };
-use bevy_ratatui::{
-    CrosstermContext, TerminalPlugins,
-    translation::{Detected, ReleaseKey},
-};
+use bevy_ratatui::{CrosstermContext, TerminalPlugins, translation::ReleaseKey};
 use ratatui::text::Text;
 
 fn main() -> Result<()> {
@@ -37,7 +34,6 @@ fn draw_scene_system(
     mut last_bevy_keypress: Local<Option<KeyboardInput>>,
     physical: Res<ButtonInput<KeyCode>>,
     logical: Res<ButtonInput<Key>>,
-    detected: Res<Detected>,
     release_key: Res<ReleaseKey>,
 ) -> Result {
     if let Some(key) = forwarded.read().last() {
@@ -50,14 +46,8 @@ fn draw_scene_system(
         } else {
             "Kitty protocol not supported in this terminal."
         });
-
-        text.push_line(if detected.key_release {
-            "Detected key release."
-        } else {
-            "Key release not detected yet, so it is emulated."
-        });
         text.push_line(format!(
-            "Press 'r' to cycle release key policy, currently {:?}",
+            "Press 'r' to cycle the policy for keys pressed without release reports, currently {:?}",
             release_key
         ));
 

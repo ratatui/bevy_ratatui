@@ -8,24 +8,33 @@
 //! Physical and logical [`ButtonInput`](bevy::input::ButtonInput) are ready in
 //! [`InputSet::Post`](crate::event::InputSet::Post) and `Update` on the frame the terminal reports
 //! a press; [`KeyboardInput`](bevy::input::keyboard::KeyboardInput) carries each transition and
-//! repeat, so counting its presses counts repeats too: filter `!repeat` for one action per press.
+//! repeat, so counting its presses counts repeats too. Filtering `!repeat` skips the repeats a
+//! terminal reports or this crate recognizes: after a timed release, another plain press is new.
 //!
 //! A tap received in one poll normally spans two updates, so state-based readers see the key down;
 //! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
-//! every held key and button. Both plugins turn on focus reporting for each session, including a
-//! context the app inserted, before it is polled, and retry a failed write each update (see
-//! [`TerminalModeFailed`](crate::event::TerminalModeFailed)). When the
-//! session ends or another replaces it, the key plugin releases every held key, drops staged keys
-//! and sets [`Detected`] from whether the new session reports key releases: the Windows console
-//! always does, other terminals when Kitty is on at the session's first update (so Kitty enabled
-//! during `Startup` is seen); a suspend never leaves a key pressed.
-//! Suspend or replace a context in `Update`, after the frame's input has been forwarded.
+//! every key and button this crate holds, and only those: a distinct key another producer pressed
+//! stays down, but Bevy tracks no owner, so one this crate also holds is released for both. Both
+//! plugins turn on focus reporting for each session, including a context the app inserted, before
+//! it is polled, and retry a failed write each update (see
+//! [`TerminalModeFailed`](crate::event::TerminalModeFailed)). When the session ends or another
+//! replaces it, the key plugin releases every held key and drops staged keys; a suspend never
+//! leaves a key pressed. Suspend or replace a context in `Update`, after the frame's input has been
+//! forwarded.
 //!
-//! Terminals without key releases (no Kitty protocol, for example xterm) report a held key only as
-//! repeated presses: under the default [`ReleaseKey::Immediate`] it turns off and on at each gap
-//! between repeats (see [`ReleaseKey`] for steady holds). Crossterm carries no scan codes, so
-//! physical positions are inferred from a US layout and shifted symbols on other layouts may map to
-//! the wrong [`KeyCode`].
+//! A hold's release is decided when it is first pressed, from the session alone: if the session
+//! reports releases then (the Windows console always does, other terminals when Kitty is on), the
+//! hold waits for its release, focus loss or the session's end; otherwise a [`ReleaseKey`] timer
+//! releases it. No report changes this, so a repeat or release never makes later holds wait.
+//! Terminals without key releases report a held key only as repeated presses: under the default
+//! [`ReleaseKey::Immediate`] it turns off and on at each gap between repeats.
+//!
+//! A report Bevy can represent neither physically nor logically (`F(0)`, `F(36)` and up, `Null`,
+//! `IsoLevel5Shift` or media `Reverse`) is not forwarded and changes no key: read it as a
+//! [`KeyMessage`](crate::event::KeyMessage). Crossterm carries no scan codes or key identity, so
+//! physical positions are inferred from a US layout, shifted symbols on other layouts may map to
+//! the wrong [`KeyCode`], and a release pairs with its press by that position (or case-folded
+//! character) until crossterm reports the key's identity (issue #125).
 //!
 //! Terminal input names no window: its `window` is [`Entity::PLACEHOLDER`].
 //!
@@ -113,26 +122,36 @@ struct TerminalInput<'w, 's, M: Message> {
 }
 
 /// The start of a forwarder's update: the context, whether the session changed (dropping staged
-/// input), focus was lost (a live terminal sends at most one focus change per poll), and to forward
+/// input), focus was lost (a live terminal sends at most one focus change per poll; see
+/// [`TerminalInput::begin`] for several), and to forward
 /// every event at once, on focus loss or for a burst of more than [`MAX_PENDING`]; and the staged
 /// input, then this update's, in wire order.
-struct Begin<'a, I> {
+struct Begin<'a, T> {
     context: Option<&'a CrosstermContext>,
     changed: bool,
     lost: bool,
     flush: bool,
-    events: I,
+    events: std::vec::IntoIter<T>,
 }
 
 impl<'w, 's, M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'w, 's, M> {
     /// Follows the active session (an inactive context, ended by a caught panic, has none), and
     /// takes the input. With no session, input already read is dropped: a suspended app is not
-    /// polled, so only input it writes itself arrives.
-    fn begin<'a>(
-        &'a mut self,
+    /// polled, so only input it writes itself arrives. Of several focus changes, `any_lost` counts
+    /// any loss, else only the last. Only input `admit` accepts counts toward a burst.
+    fn begin(
+        &mut self,
         staged: &mut Staged<T>,
-    ) -> Begin<'a, impl Iterator<Item = T> + use<'a, 'w, 's, M, T>> {
-        let lost = self.focus.read().last() == Some(&FocusMessage::Lost);
+        any_lost: bool,
+        admit: impl Fn(&T) -> bool,
+    ) -> Begin<'_, T> {
+        let focus = self.focus.read().map(|f| *f == FocusMessage::Lost);
+        // Read every message either way, so none is left for the next update.
+        let lost = if any_lost {
+            focus.fold(false, |any, lost| any | lost)
+        } else {
+            focus.last() == Some(true)
+        };
         let context = self.context.as_deref();
         let session = context.and_then(CrosstermContext::active_id);
         let changed = session != staged.session;
@@ -143,29 +162,22 @@ impl<'w, 's, M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'w
                 self.input.clear();
             }
         }
-        let pending = std::mem::take(&mut staged.pending);
-        let flush = lost || pending.len().saturating_add(self.input.len()) > MAX_PENDING;
+        let mut events = std::mem::take(&mut staged.pending);
+        events.extend(self.input.read().map(|m| **m));
+        let flush = lost || events.iter().filter(|e| admit(e)).count() > MAX_PENDING;
         Begin {
             context,
             changed,
             lost,
             flush,
-            events: pending.into_iter().chain(self.input.read().map(|m| **m)),
+            events: events.into_iter(),
         }
     }
 }
 
-/// Keyboard capabilities observed in this terminal session. Key releases are emulated with
-/// [`ReleaseKey`] until the terminal reports one.
-#[derive(Debug, Resource, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Detected {
-    /// The terminal reports key releases and repeats.
-    pub key_release: bool,
-}
-
-/// When to release a key on terminals without native releases (no Kitty protocol, for example
-/// xterm), which report a held key only as repeated presses. A different key press supersedes the
-/// previous timer-managed non-modifier key.
+/// When to release a key born while the session does not report releases (no Kitty protocol, for
+/// example xterm), which then reports a held key only as repeated presses. A different key press
+/// supersedes the previous timer-managed non-modifier key.
 ///
 /// Under the default, [`Immediate`](Self::Immediate), a held key turns off and on at each gap
 /// between repeats. For steady holds (movement, say), use a [`Duration`](Self::Duration) longer

@@ -79,13 +79,15 @@
 //! See the `translation` module for how terminal reports map to Bevy input.
 //!
 //! Messages carry transitions: count presses from `KeyboardInput` or `MouseButtonInput` with
-//! `ButtonState::Pressed`, and filter `!repeat` for one action per key press, as a held key
-//! repeats. `ButtonInput` is the state after this update, so a press and release in one update set
-//! `just_pressed` but never `pressed`.
+//! `ButtonState::Pressed`, and filter `!repeat` to skip the repeats a terminal reports or this
+//! crate recognizes. `ButtonInput` is the state after this update, so a press and release in one
+//! update set `just_pressed` but never `pressed`.
 //!
 //! On terminals without key releases (no Kitty protocol, for example xterm), a held key turns off
-//! and on at each repeat gap under the default `ReleaseKey::Immediate`: for steady holds, use a
-//! `ReleaseKey::Duration` longer than the repeat delay, or the Kitty protocol.
+//! and on at each repeat gap under the default `ReleaseKey::Immediate`, and an autorepeat after
+//! that release is a new press: for steady holds, use a `ReleaseKey::Duration` longer than the
+//! repeat delay, or the Kitty protocol. Whether a key waits for its release is fixed at its press.
+//! Without scan codes, releases pair with presses by inferred US-layout position (issue #125).
 //!
 //! [Bevy]: https://bevyengine.org
 //! [Ratatui]: https://ratatui.rs

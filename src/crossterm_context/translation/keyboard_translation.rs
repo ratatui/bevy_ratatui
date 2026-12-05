@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use bevy::input::keyboard::KeyboardFocusLost;
 use bevy::{
     input::{
         ButtonState,
@@ -11,7 +10,8 @@ use bevy::{
 };
 use ratatui::crossterm::event::{KeyCode as TermKey, KeyEvent, KeyEventKind, KeyModifiers as Mods};
 
-use super::{Detected, ReleaseKey, Staged, TerminalInput, build_shared, finish_shared, mapping};
+use super::mapping::{self, HoldId, Mapped};
+use super::{ReleaseKey, Staged, TerminalInput, build_shared, finish_shared};
 use crate::{
     CrosstermContext, TerminalMode,
     event::{InputSet, KeyMessage},
@@ -26,12 +26,14 @@ use crate::{
 /// a [`ReleaseKey::Duration`] longer than the repeat delay, or use the Kitty protocol.
 pub struct TerminalKeysPlugin;
 
+#[cfg(test)]
+mod tests;
+
 impl Plugin for TerminalKeysPlugin {
     fn build(&self, app: &mut App) {
         build_shared(app, &[TerminalMode::Focus]);
         app.add_message::<KeyMessage>()
             .init_resource::<ReleaseKey>()
-            .init_resource::<Detected>()
             .add_systems(PreUpdate, forward_keys.in_set(InputSet::EmitBevy));
     }
 
@@ -48,9 +50,9 @@ impl Plugin for TerminalKeysPlugin {
 struct Stamp(u64, Duration);
 
 impl Stamp {
-    fn down(self, code: TermKey, press: KeyboardInput, role: Role) -> Down {
+    fn down(self, id: HoldId, press: KeyboardInput, role: Role) -> Down {
         Down {
-            code,
+            id,
             press,
             role,
             since: self.0,
@@ -83,8 +85,9 @@ impl Role {
 
 #[derive(Clone)]
 struct Down {
-    /// The terminal key, so distinct keys that map to one Bevy key keep separate holds.
-    code: TermKey,
+    /// The hold's identity, so distinct keys that map to one Bevy key keep separate holds.
+    id: HoldId,
+    /// The Bevy key fields published at birth, which every later edge of this hold carries.
     press: KeyboardInput,
     role: Role,
     since: u64,
@@ -102,6 +105,7 @@ impl ReleaseKey {
     }
 }
 
+/// Whether two Bevy edges show the same key, for visibility only: holds match by [`HoldId`].
 fn same_key(a: &KeyboardInput, b: &KeyboardInput) -> bool {
     if a.key_code != b.key_code {
         return false;
@@ -109,25 +113,18 @@ fn same_key(a: &KeyboardInput, b: &KeyboardInput) -> bool {
     match a.key_code {
         KeyCode::MediaPlayPause => a.logical_key == b.logical_key,
         KeyCode::Unidentified(_) => match (&a.logical_key, &b.logical_key) {
-            (Key::Character(a), Key::Character(b)) => {
-                // Lower then upper also unifies final sigma and sharp S.
-                fn folded(s: &str) -> impl Iterator<Item = char> {
-                    s.chars()
-                        .flat_map(char::to_lowercase)
-                        .flat_map(char::to_uppercase)
-                }
-                a == b || folded(a).eq(folded(b))
-            }
+            (Key::Character(a), Key::Character(b)) => mapping::fold(a) == mapping::fold(b),
             (a, b) => a == b,
         },
         _ => true,
     }
 }
 
-fn same_hold(d: &Down, code: TermKey, press: &KeyboardInput) -> bool {
-    match (d.code, code) {
-        (TermKey::Modifier(a), TermKey::Modifier(b)) => a == b,
-        _ => same_key(&d.press, press),
+/// Refreshes a matched hold: when it was last seen and a key's chord flags, never its lifetime.
+fn refresh(seen: &mut Stamp, flags: Option<&mut Mods>, now: Stamp, new_flags: Mods) {
+    *seen = now;
+    if let Some(flags) = flags {
+        *flags = new_flags;
     }
 }
 
@@ -227,39 +224,35 @@ impl Held {
         let missing = wanted - synthetic;
         for m in mapping::LEFT_MODIFIERS {
             let bit = mapping::modifier(m).2;
-            if missing.contains(bit) {
-                let (press, _) = mapping::map(KeyEvent::new(TermKey::Modifier(m), bit));
-                let synthetic =
-                    frame.down(TermKey::Modifier(m), press.clone(), Role::Synthetic(bit));
-                self.0.push(synthetic);
-                out.push(press);
+            // Every left modifier maps.
+            if missing.contains(bit)
+                && let Some(Mapped { id, input, .. }) =
+                    mapping::map(KeyEvent::new(TermKey::Modifier(m), bit))
+            {
+                self.0
+                    .push(frame.down(id, input.clone(), Role::Synthetic(bit)));
+                out.push(input);
             }
         }
     }
 
-    fn apply(
-        &mut self,
-        event: KeyEvent,
-        emulate_release: bool,
-        frame: Stamp,
-        out: &mut Vec<KeyboardInput>,
-    ) {
-        let (mut press, flags) = mapping::map(event);
+    /// Applies an admitted report; `native` is the lifetime a hold it creates gets.
+    fn apply(&mut self, event: KeyEvent, native: bool, frame: Stamp, out: &mut Vec<KeyboardInput>) {
+        let Some(Mapped { id, input, flags }) = mapping::map(event) else {
+            return;
+        };
         if event.kind == KeyEventKind::Release {
-            self.release(
-                |d| !matches!(d.role, Role::Synthetic(_)) && same_hold(d, event.code, &press),
-                out,
-            );
+            self.release(|d| !matches!(d.role, Role::Synthetic(_)) && d.id == id, out);
             if let TermKey::Modifier(m) = event.code {
                 self.strip_modifiers(mapping::modifier(m).2);
             }
             self.sync_modifiers(frame, false, out);
             return;
         }
-        let release = if emulate_release {
-            Release::Timer
-        } else {
+        let release = if native {
             Release::Terminal
+        } else {
+            Release::Timer
         };
         let role = match event.code {
             TermKey::Modifier(m) => Role::Native(mapping::modifier(m).2, release),
@@ -271,16 +264,23 @@ impl Held {
                 d.seen = frame;
             }
         }
-        if let Some(d) = self.0.iter_mut().find(|d| same_hold(d, event.code, &press)) {
-            // A real left modifier can take ownership of its synthetic press.
-            let promoted = matches!(d.role, Role::Synthetic(_));
-            d.role = role;
-            d.seen = frame;
-            if promoted {
+        let press = if let Some(d) = self.0.iter_mut().find(|d| d.id == id) {
+            if let Role::Synthetic(_) = d.role {
+                // A real left modifier is born owning its synthetic press, published already.
+                d.role = role;
+                d.seen = frame;
                 return;
             }
-            press.repeat = true;
-            press.logical_key = d.press.logical_key.clone();
+            let key_flags = match &mut d.role {
+                Role::Key(key_flags, _) => Some(key_flags),
+                Role::Native(..) | Role::Synthetic(_) => None,
+            };
+            refresh(&mut d.seen, key_flags, frame, flags);
+            KeyboardInput {
+                text: input.text,
+                repeat: true,
+                ..d.press.clone()
+            }
         } else {
             // Older timed holds may never get a release report, whatever this hold gets.
             if event.kind == KeyEventKind::Press && matches!(role, Role::Key(..)) {
@@ -293,8 +293,9 @@ impl Held {
                     out,
                 );
             }
-            self.0.push(frame.down(event.code, press.clone(), role));
-        }
+            self.0.push(frame.down(id, input.clone(), role));
+            input
+        };
         self.sync_modifiers(frame, false, out);
         out.push(press);
     }
@@ -312,54 +313,47 @@ fn forward_keys(
     mut keyboard: Local<Keyboard>,
     mut input: TerminalInput<KeyMessage>,
     mut output: MessageWriter<KeyboardInput>,
-    mut focus_lost_out: MessageWriter<KeyboardFocusLost>,
     time: Res<Time<Real>>,
     timer: Res<ReleaseKey>,
-    mut detected: ResMut<Detected>,
+    #[cfg(test)] birth_mode: Option<Res<tests::Native>>,
 ) {
     let keyboard = &mut *keyboard;
     keyboard.frame = keyboard.frame.wrapping_add(1);
     let frame = Stamp(keyboard.frame, time.elapsed());
     let held = &mut keyboard.held;
     let mut edges = Vec::new();
-    let mut begin = input.begin(&mut keyboard.staged);
-    // The Windows console reports releases without Kitty; no session reports none.
-    let kitty = || begin.context.is_some_and(CrosstermContext::kitty_enabled);
-    let releases = || keyboard.staged.session.is_some() && (cfg!(windows) || kitty());
+    // Refused reports change no key, so they do not count toward a burst either.
+    let mut begin = input.begin(&mut keyboard.staged, true, |&e| mapping::map(e).is_some());
+    // Whether the session reports releases, so holds born in this update wait for theirs: the
+    // Windows console always does, others with Kitty on. No report can change it.
+    let native = keyboard.staged.session.is_some()
+        && (cfg!(windows) || begin.context.is_some_and(CrosstermContext::kitty_enabled));
+    #[cfg(test)]
+    let native = birth_mode.map_or(native, |mode| mode.0);
 
     // A new session, or none, releases every hold.
     if begin.changed {
         held.release_all(&mut edges);
         output.write_batch(edges.drain(..));
-        detected.set_if_neq(Detected {
-            key_release: releases(),
-        });
-    } else if !detected.key_release && releases() {
-        // Kitty turned on later in the same session, by a retried enable.
-        detected.key_release = true;
     }
 
     // Stays empty while flushing, so nothing is staged or deferred then.
     let mut out: Vec<KeyboardInput> = Vec::new();
     let mut staged = Held::default();
     while let Some(event) = begin.events.next() {
-        let observed = Detected {
-            key_release: detected.key_release || event.kind != KeyEventKind::Press,
-        };
         // Stage the entire event, including implicit modifier and supersession
         // edges. Deferring only its final release would split a chord in half.
         let stage = !out.is_empty();
         if stage {
             staged.0.clone_from(&held.0);
         }
-        held.apply(event, !observed.key_release, frame, &mut edges);
+        held.apply(event, native, frame, &mut edges);
         if stage && edges.iter().any(|edge| staged.hides(edge, &out, frame.0)) {
             std::mem::swap(&mut staged, held);
             keyboard.staged.pending.push(event);
             keyboard.staged.pending.extend(&mut begin.events);
             break;
         }
-        detected.set_if_neq(observed);
         if begin.flush {
             output.write_batch(edges.drain(..));
         } else {
@@ -368,13 +362,10 @@ fn forward_keys(
     }
 
     let queued = |d: &Down| {
-        keyboard.staged.pending.iter().any(|&e| {
-            if e.kind == KeyEventKind::Release {
-                return false;
-            }
-            let (mapped, flags) = mapping::map(e);
-            same_hold(d, e.code, &mapped)
-                || matches!(d.role, Role::Native(bit, _) if flags.intersects(bit))
+        let presses = keyboard.staged.pending.iter();
+        let presses = presses.filter(|e| e.kind != KeyEventKind::Release);
+        presses.filter_map(|&e| mapping::map(e)).any(|e| {
+            e.id == d.id || matches!(d.role, Role::Native(bit, _) if e.flags.intersects(bit))
         })
     };
     held.release(
@@ -389,11 +380,9 @@ fn forward_keys(
         &mut out,
     );
     held.sync_modifiers(frame, true, &mut out);
+    // Focus loss releases only the holds this forwarder made, not other producers' keys.
     if begin.lost {
         held.release_all(&mut out);
     }
     output.write_batch(out);
-    if begin.lost {
-        focus_lost_out.write(KeyboardFocusLost);
-    }
 }
