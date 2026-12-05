@@ -303,6 +303,14 @@ pub struct CrosstermContext {
     live: Option<Live>,
 }
 
+/// `err`, then the failure of the rollback after it, `undo`, if that failed too.
+fn rolled_back(err: io::Error, undo: io::Result<()>, step: &str) -> io::Error {
+    match undo {
+        Ok(()) => err,
+        Err(e) => io::Error::new(err.kind(), format!("{err}; {step}: {e}")),
+    }
+}
+
 /// A session's terminal, whose backend holds the session's id (its only copy).
 #[derive(Debug)]
 struct Live(Terminal<SessionBackend>);
@@ -329,12 +337,8 @@ impl Live {
         let id = SessionId(id.map_err(|n| format!("no session id after {n}: restart the app"))?);
         let raw = Saved::enable_raw()?;
         if let Err(err) = out.execute(EnterAlternateScreen) {
-            // The enter's error comes first; a failed rollback is named in it.
-            return Err(match raw.map_or(Ok(()), Saved::restore) {
-                Ok(()) => err,
-                Err(e) => io::Error::new(err.kind(), format!("{err}; restoring input: {e}")),
-            }
-            .into());
+            let undo = raw.map_or(Ok(()), Saved::restore);
+            return Err(rolled_back(err, undo, "restoring input").into());
         }
         *active() = Some(Session {
             id,
@@ -344,14 +348,9 @@ impl Live {
             reported: default(),
         });
         // Built once its session is active, as the backend's size query is gated; a failure ends it.
-        match Terminal::new(SessionBackend { id, muted: false }) {
-            Ok(terminal) => Ok(Self(terminal)),
-            Err(err) => Err(match Session::end(Some(id)) {
-                Ok(()) => err,
-                Err(e) => io::Error::new(err.kind(), format!("{err}; restoring the terminal: {e}")),
-            }
-            .into()),
-        }
+        let terminal = Terminal::new(SessionBackend { id, muted: false });
+        let undo = |err| rolled_back(err, Session::end(Some(id)), "restoring the terminal");
+        Ok(terminal.map(Self).map_err(undo)?)
     }
 
     fn id(&self) -> SessionId {
