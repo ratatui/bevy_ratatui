@@ -193,7 +193,7 @@ impl Session {
 /// The Ratatui backend of a [`CrosstermContext`]: crossterm's, writing to stdout, each call (and
 /// each [`io::Write`] call) under stdout's lock while its session is active. Once its session has
 /// ended (a caught panic, a replacement), every call that writes or queries the terminal returns an
-/// error first; `size` and `window_size` write nothing, are not gated, and may return `Ok`. It
+/// error first, as do `size` and `window_size`, which write nothing. It
 /// buffers no output of its own; bytes that std's stdout buffer keeps after a failed write (a full
 /// non-blocking stdout) are std's, and a later flush of stdout can send them, as before. `draw`
 /// collects the cells into a `Vec` (an allocation per draw) before it takes stdout, so the
@@ -300,10 +300,12 @@ impl Backend for SessionBackend {
     }
 
     fn size(&self) -> io::Result<Size> {
+        session(self.id, |_| ())?;
         CrosstermBackend::new(io::sink()).size()
     }
 
     fn window_size(&mut self) -> io::Result<WindowSize> {
+        session(self.id, |_| ())?;
         CrosstermBackend::new(io::sink()).window_size()
     }
 
@@ -360,7 +362,6 @@ impl CrosstermContext {
             return Err("a crossterm session is already active".into());
         }
         let id = SessionId(NEXT_ID.fetch_add(1, Ordering::Relaxed));
-        let terminal = Terminal::new(SessionBackend { id, muted: false })?;
         // No session can begin or end while stdout is held: this check holds to the publish.
         let mut out = stdout().lock();
         if active().is_some() {
@@ -382,7 +383,15 @@ impl CrosstermContext {
             kitty: KittyState::Unprobed,
             reported: default(),
         });
-        Ok(Self { terminal, id })
+        // Built once its session is active, as the backend's size query is gated; a failure ends it.
+        match Terminal::new(SessionBackend { id, muted: false }) {
+            Ok(terminal) => Ok(Self { terminal, id }),
+            Err(err) => Err(match Session::end(Some(id)) {
+                Ok(()) => err,
+                Err(e) => io::Error::new(err.kind(), format!("{err}; restoring the terminal: {e}")),
+            }
+            .into()),
+        }
     }
 
     /// This context's session id while it owns the active session; a caught panic can end it early.
@@ -402,9 +411,10 @@ impl CrosstermContext {
             } else {
                 self.enable_mode(mode).map(drop)
             };
-            // Kitty is optional: only a failed push, once the probe found it, is reported.
+            // Kitty is optional: a failed probe or push is reported, not one that is retried (it
+            // could not be written, or stuck bytes refused it) nor a probe that found no support.
             let report = |s: &mut Session| {
-                (mode != Kitty || s.kitty == KittyState::Supported) && s.reported.insert(mode)
+                (mode != Kitty || s.kitty != KittyState::Unprobed) && s.reported.insert(mode)
             };
             if let Err(error) = result
                 && session(self.id, report).is_ok_and(|r| r)

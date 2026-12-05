@@ -3,20 +3,32 @@ use ratatui::{CompletedFrame, Frame};
 
 /// Draw with either group's concrete context, without owning a second session.
 ///
+/// A system that takes it is skipped, as with Bevy's `Single`, while no context exists (before
+/// setup, or while suspended), so it needs no run condition.
+///
 /// It borrows every compiled context type mutably, present or not, so a system that takes it
 /// cannot also take `Res` or `ResMut` of `CrosstermContext` or `WindowedContext`. For more of the
 /// `Terminal` API than [`draw`](Self::draw), use the concrete context instead.
 #[derive(SystemParam)]
-pub struct RatatuiContext<'w> {
+pub struct RatatuiContext<'w, 's> {
+    /// Resources are entities: none matching skips the system. `With` reads no data.
+    _any: Populated<'w, 's, (), Contexts>,
     #[cfg(feature = "crossterm")]
     terminal: Option<ResMut<'w, crate::CrosstermContext>>,
     #[cfg(feature = "windowed")]
     windowed: Option<ResMut<'w, crate::WindowedContext>>,
 }
 
-impl RatatuiContext<'_> {
-    /// Render one frame. Exactly one backend context must exist. Errors are Bevy errors; for the
-    /// backend's own error type, draw through the concrete context.
+#[cfg(all(feature = "crossterm", feature = "windowed"))]
+type Contexts = Or<(With<crate::CrosstermContext>, With<crate::WindowedContext>)>;
+#[cfg(all(feature = "crossterm", not(feature = "windowed")))]
+type Contexts = With<crate::CrosstermContext>;
+#[cfg(all(feature = "windowed", not(feature = "crossterm")))]
+type Contexts = With<crate::WindowedContext>;
+
+impl RatatuiContext<'_, '_> {
+    /// Render one frame. Two backend contexts at once are an error. Errors are Bevy errors; for
+    /// the backend's own error type, draw through the concrete context.
     ///
     /// With the terminal backend, the session must be active when `draw` starts. If a panic hook
     /// ends it while `render` runs (another thread panics and the app catches it), nothing of the

@@ -33,10 +33,10 @@ impl PluginGroup for TerminalPlugins {
 /// not as key input (nor as Bevy `KeyboardInput` when forwarding), and the Kitty protocol if
 /// enabled: a session this plugin creates as it starts, and one the app inserts (on resuming from a
 /// suspend, say) in [`InputSet::Pre`] of its first update, before it is polled; a failed write is
-/// retried each update. A paste failure as this plugin creates its session is that system's error,
-/// and no context is installed; otherwise a mode's first failure in an active session is a
-/// [`TerminalModeFailed`] message, except paste on Windows (not tried) and a Kitty probe that
-/// fails, cannot be written or finds no support (a failed push after a positive probe is reported).
+/// retried each update. A mode's first failure in an active session, the one this plugin creates
+/// included, is a [`TerminalModeFailed`] message, except paste on Windows (not tried) and a Kitty
+/// probe that cannot be written (retried) or finds no support. A probe that fails (no reply in
+/// time, say) is reported once and not repeated, as it can wait for 2 seconds.
 /// Turning off `enable_kitty_protocol` keeps paste: omit this plugin to opt out of both. Mouse
 /// capture belongs to [`TerminalMousePlugin`](crate::TerminalMousePlugin). With the windowed
 /// backend's plugin or context also in the app, setup fails without starting a session.
@@ -68,13 +68,7 @@ impl Plugin for TerminalContextPlugin {
                   -> Result {
                 if setup.create()? {
                     let context = CrosstermContext::init()?;
-                    for failed in context.apply(&modes) {
-                        // Paste is required; Kitty, optional, is retried each update.
-                        if failed.mode == TerminalMode::Paste {
-                            return Err(failed.error.into());
-                        }
-                        out.write(failed);
-                    }
+                    out.write_batch(context.apply(&modes));
                     commands.insert_resource(context);
                 }
                 Ok(())

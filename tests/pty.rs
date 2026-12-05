@@ -294,12 +294,15 @@ mod scenario {
             }
             "silent" => {
                 // A terminal that never answers the Kitty probe: it costs one timeout, startup goes
-                // on without Kitty, and the probe is not repeated.
+                // on without Kitty, the failed probe is reported once and not repeated.
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, plugins(true, false)));
                 app.finish();
-                for _ in 0..3 {
+                app.update();
+                assert_eq!(failed(&mut app), [Kitty], "a failed probe not reported");
+                for _ in 0..2 {
                     app.update();
+                    assert_eq!(failed(&mut app), [], "a failed probe reported again");
                 }
                 let context = app.world().resource::<CrosstermContext>();
                 assert!(!context.mode_enabled(Kitty));
@@ -314,8 +317,18 @@ mod scenario {
                 use bevy_ratatui::{crossterm::event::KeyCode, event::KeyMessage};
                 use std::io::Read;
 
+                // A `RatatuiContext` system is skipped with no context, and runs with one.
+                #[derive(Resource, Default)]
+                struct Drawn(Vec<bool>);
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, plugins(false, false)))
+                    .init_resource::<Drawn>()
+                    .add_systems(
+                        Update,
+                        |mut context: bevy_ratatui::RatatuiContext, mut drawn: ResMut<Drawn>| {
+                            drawn.0.push(context.draw(|_| {}).is_ok());
+                        },
+                    )
                     .add_systems(Startup, |mut commands: Commands| {
                         commands.remove_resource::<CrosstermContext>();
                     })
@@ -331,8 +344,11 @@ mod scenario {
                 app.update();
                 let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
                 assert_eq!(keys.drain().count(), 0, "polled without a context");
+                let drawn = |app: &App| app.world().resource::<Drawn>().0.clone();
+                assert!(drawn(&app).is_empty(), "drew without a context");
                 app.insert_resource(CrosstermContext::init().expect("resumed context"));
                 app.update();
+                assert_eq!(drawn(&app), [true], "no draw once resumed");
                 let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
                 let x = keys.drain().filter(|key| key.code == KeyCode::Char('x'));
                 assert_eq!(x.count(), 1, "a resumed context is polled");
@@ -347,6 +363,7 @@ mod scenario {
                     app.update();
                     let mut keys = app.world_mut().resource_mut::<Messages<KeyMessage>>();
                     assert_eq!(keys.drain().count(), 0, "polled an ended session");
+                    assert_eq!(drawn(&app), [true, false], "stale: skipped or drew");
                 }
             }
             "stale" => {
@@ -429,6 +446,8 @@ mod scenario {
                     refused.push(old.apply_buffer_with_cursor(Some(default())).is_err());
                     refused.push(old.clear().is_err());
                     refused.push(old.get_cursor_position().is_err());
+                    refused.push(old.size().is_err());
+                    refused.push(old.backend_mut().window_size().is_err());
                     refused.push(old.hide_cursor().is_err());
                     refused.push(old.show_cursor().is_err());
                     refused.push(old.set_cursor_position((1, 1)).is_err());
@@ -453,7 +472,7 @@ mod scenario {
                 std::io::stdout().flush().expect("flushed");
                 eprint!("<NEW-END>");
                 drop(new);
-                assert_eq!(refused, [true; 30], "a stale write reported success");
+                assert_eq!(refused, [true; 34], "a stale write reported success");
             }
             #[cfg(target_os = "linux")]
             "lock_order" => {
