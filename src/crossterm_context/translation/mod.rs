@@ -48,9 +48,11 @@
 //!
 //! Like a key tap, a click or drag read in one poll spans two updates: the press update has the
 //! button `pressed` and [`MouseCell`] on the press's cell, and the release, motion and later reports
-//! come in the next. Focus loss and bursts of more than 32 reports forward everything at once. When
-//! the session ends or another replaces it, held buttons are released, staged reports dropped and
-//! [`MouseCell`] set to `None`.
+//! come in the next. Focus loss and bursts of more than 32 reports forward everything at once, but
+//! [`MouseCell`] still shows the cell of the update's last `Down` press, and the final cell (`None`
+//! after focus loss) one update later: under a burst the cell lags an update. When the session ends
+//! or another replaces it, held buttons are released, staged reports dropped and [`MouseCell`] set
+//! to `None`.
 //!
 //! Where the terminal leaves the button unknown, recovery is best effort: a drag of a button not
 //! held presses it, a press of a held button (its release was missed) releases it first so

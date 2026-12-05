@@ -227,6 +227,30 @@ fn a_burst_over_the_cap_is_forwarded_at_once() {
 }
 
 #[test]
+fn a_burst_shows_its_press_on_the_press_cell_then_the_final_cell() {
+    let mut app = app();
+    let mut burst = vec![(Down(L), 2, 2)];
+    burst.extend((3..36).map(|x| (Drag(L), x, 2)));
+    burst.push((Up(L), 35, 2));
+    // Over the cap: everything at once, every report applied, in this update.
+    let seen = poll(&mut app, &burst);
+    assert_eq!(
+        seen,
+        [(MouseButton::Left, Pressed), (MouseButton::Left, Released)]
+    );
+    let buttons = app.world().resource::<ButtonInput<MouseButton>>();
+    assert!(buttons.just_pressed(MouseButton::Left));
+    assert_eq!(cell(&app), Some((2, 2)));
+    // The final cell follows, with nothing replayed.
+    assert_eq!(poll(&mut app, &[]), []);
+    assert_eq!(cell(&app), Some((35, 2)));
+    // A later update's own reports win over a burst's pending final cell.
+    poll(&mut app, &burst);
+    assert_eq!(poll(&mut app, &[(Moved, 7, 7)]), []);
+    assert_eq!(cell(&app), Some((7, 7)));
+}
+
+#[test]
 fn drag_recovers_a_press_and_plain_motion_ends_it() {
     let mut app = app();
     let reports = [
@@ -334,7 +358,8 @@ fn focus_loss_forwards_staged_reports_then_releases_and_clears_the_cell() {
         (MouseButton::Middle, Released),
     ];
     assert_eq!(seen, expected);
-    assert_eq!((held(&app), cell(&app)), (vec![], None));
+    // The loss's update still shows its last press's cell; the cleared cell follows.
+    assert_eq!((held(&app), cell(&app)), (vec![], Some((3, 3))));
 
     // Nothing staged before the loss is replayed after it.
     assert_eq!(poll(&mut app, &[]), []);

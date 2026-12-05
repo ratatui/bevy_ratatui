@@ -88,6 +88,8 @@ struct Mouse {
     held: ButtonMask,
     /// The session, and reports staged for the next update, in wire order.
     staged: Staged<MouseEvent>,
+    /// The cell to publish next update, after a flushed update showed its last press's cell.
+    cell: Option<MouseCell>,
 }
 
 impl Mouse {
@@ -124,7 +126,8 @@ impl Mouse {
 
 /// Forwards [`MouseMessage`]s and focus loss as the module docs describe. A report that would
 /// release a button pressed in this update, or move off the cell of an explicit press in it, is
-/// staged, with every report after it.
+/// staged, with every report after it. A flush stages nothing: it shows its last explicit press's
+/// cell, and the final cell next update.
 fn forward_mouse(
     mut mouse: Local<Mouse>,
     mut input: TerminalInput<MouseMessage>,
@@ -134,7 +137,8 @@ fn forward_mouse(
 ) {
     let mouse = &mut *mouse;
     let mut begin = input.begin(&mut mouse.staged, false, |_| true);
-    let mut write = begin.changed.then_some(MouseCell(None));
+    let next = mouse.cell.take();
+    let mut write = begin.changed.then_some(MouseCell(None)).or(next);
     if begin.changed {
         mouse.release_all(&mut buttons);
     }
@@ -181,6 +185,9 @@ fn forward_mouse(
     if begin.lost {
         mouse.release_all(&mut buttons);
         write = Some(MouseCell(None));
+    }
+    if let (true, Some(down)) = (begin.flush, down_at) {
+        mouse.cell = write.replace(MouseCell(Some(down)));
     }
     if let Some(write) = write {
         cell.set_if_neq(write);
