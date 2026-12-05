@@ -321,7 +321,7 @@ mod scenario {
                 );
             }
             "suspend" => {
-                use bevy_ratatui::RatatuiContext;
+                use bevy_ratatui::{RatatuiContext, crossterm::event};
 
                 /// What each update's draw returned, and how often it rendered.
                 #[derive(Resource, Default)]
@@ -364,31 +364,35 @@ mod scenario {
                 };
                 assert_eq!(drawn(&app), (vec!["suspended"], 0), "drew while suspended");
                 assert_eq!(keys(&mut app), [], "polled while suspended");
-                // No context resource at all: normal completion, no keys; that same `x` waits.
+                // No context resource at all: normal completion, no keys; `x\n` stays on `/dev/tty`
+                // for the program we suspended for, then a fresh key arrives after resume.
                 let mut context = app
                     .world_mut()
                     .remove_resource::<CrosstermContext>()
                     .expect("context");
                 app.update();
                 assert_eq!(keys(&mut app), [], "polled without a context");
+                take_pending();
                 context.resume().expect("resumed");
                 app.insert_resource(context);
+                eprint!("<SEND-KEY>");
+                assert!(event::poll(std::time::Duration::from_secs(5)).expect("driver key"));
                 app.update();
-                let x = bevy_ratatui::crossterm::event::KeyCode::Char('x');
                 assert_eq!(
-                    keys(&mut app).into_iter().filter(|&k| k == x).count(),
-                    1,
+                    keys(&mut app),
+                    [event::KeyCode::Char('y')],
                     "a resumed context is polled"
                 );
                 assert_eq!(drawn(&app), (vec!["suspended", "error", "frame"], 1));
                 // A caught panic ends the session while its context is still installed; the hook
-                // restores cooked mode, so reading `!` leaves `x\n` queued.
+                // restores cooked mode, so reading `!` leaves `x\n` queued on `/dev/tty`.
                 #[cfg(panic = "unwind")]
                 {
                     let _ = thread::spawn(|| panic!("caught panic")).join();
                     pending();
                     app.update();
                     assert_eq!(keys(&mut app), [], "polled an ended session");
+                    take_pending();
                     let mut context = app.world_mut().resource_mut::<CrosstermContext>();
                     context.resume().expect("resumed after the panic");
                     app.update();
@@ -978,6 +982,19 @@ mod scenario {
         eprint!("<PENDING>");
         let mut tty = std::fs::File::open("/dev/tty").expect("the terminal");
         tty.read_exact(&mut [0]).expect("driver line");
+    }
+
+    /// Reads `pending()`'s `x\n` directly from `/dev/tty`, as a suspended-for program would; the
+    /// driver's trailing `!\n` sentinel fails immediately if an inactive update consumed it.
+    fn take_pending() {
+        use std::io::Read;
+        eprint!("<SENTINEL>");
+        let mut tty = std::fs::File::open("/dev/tty").expect("the terminal");
+        let mut got = [0; 2];
+        tty.read_exact(&mut got).expect("queued key");
+        assert_eq!(&got, b"x\n", "inactive update consumed terminal input");
+        tty.read_exact(&mut got).expect("sentinel");
+        assert_eq!(&got, b"!\n", "unexpected sentinel");
     }
 
     /// Key codes this update read.

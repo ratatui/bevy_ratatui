@@ -57,8 +57,8 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
         preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
     )
     out, wire, snaps, queries, deadline = b"", b"", [], 0, time.monotonic() + 45
-    sent_keys = sent_paste = sent_cursor = False
-    pending = filled = fills = query_fills = drains = rollbacks = 0
+    sent_keys = sent_key = sent_paste = sent_cursor = False
+    pending = sentinels = filled = fills = query_fills = drains = rollbacks = 0
 
     def slurp():
         nonlocal out, wire
@@ -137,9 +137,15 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
             os.write(master, b"\n")
         if scenario == "dispatch_panic" and not sent_cursor and QUERY in out:  # Row 0: underflows.
             sent_cursor = os.write(master, b"\x1b[0;1R")
+        if not sent_key and b"<SEND-KEY>" in out:
+            os.write(master, b"y")
+            sent_key = True
         for _ in range(out.count(b"<PENDING>") - pending):
             os.write(master, b"!x\n")
             pending += 1
+        for _ in range(out.count(b"<SENTINEL>") - sentinels):
+            os.write(master, b"!\n")
+            sentinels += 1
         for _ in range(0 if silent else out.count(QUERY) - queries):
             if pipe and out.count(b"<FILL-AT-QUERY>") > query_fills:
                 query_fills += 1
