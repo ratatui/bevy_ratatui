@@ -3,7 +3,7 @@
 Usage: python3 tests/pty.py <test binary>. Works for both unwind and `-C panic=abort` builds.
 """
 
-import fcntl, itertools, os, re, select, signal, struct, subprocess, sys, termios, time
+import fcntl, itertools, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time, tty
 
 def attrs(fd):
     *flags_and_speeds, cc = termios.tcgetattr(fd)
@@ -30,9 +30,10 @@ failures = []
 def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
     """A `silent` terminal answers no queries.
 
-    `pipe` is the read and write end of a non-blocking pipe for stdout: read into the output and the
-    returned wire (stdout alone), filled on `<FILL>` (or, after `<FILL-AT-QUERY>`, as the next Kitty
-    query arrives) so writes fail, and drained of the filler on `<DRAIN>`."""
+    `pipe` is the master and slave of a non-blocking second terminal for stdout (`stdout_pty`), so
+    stdout stays a terminal: read into the output and the returned wire (stdout alone), filled on
+    `<FILL>` (or, after `<FILL-AT-QUERY>`, as the next Kitty query arrives) so writes fail, and
+    drained of the filler on `<DRAIN>`."""
     master, slave = os.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
     # Mutate VEOF to a non-default value so exact termios restoration is distinguished from reset.
@@ -52,7 +53,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
         stderr=slave,
         start_new_session=True,
         # Adopt the PTY slave as controlling terminal so `/dev/tty` sizes it even when
-        # stdout is a pipe and `$TERM`/`tput` are unavailable.
+        # stdout is another PTY or a file and `$TERM`/`tput` are unavailable.
         preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
     )
     out, wire, snaps, queries, deadline = b"", b"", [], 0, time.monotonic() + 45
@@ -65,15 +66,30 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
             data = os.read(pipe[0], 1 << 16)
             out, wire = out + data, wire + data
 
+    def barrier():  # Bytes reach a PTY master late: queue a NUL behind them and read up to it.
+        nonlocal out, wire
+        select.select([], [pipe[1]], [], 5)  # Never full here: drained, or not yet filled.
+        os.write(pipe[1], b"\0")
+        data = b""
+        while not data.endswith(b"\0"):
+            data += os.read(pipe[0], 1 << 16)
+        out, wire = out + data[:-1], wire + data[:-1]
+
     def fill():
         nonlocal filled
-        slurp()
-        for chunk in (4096, 1):
-            try:
-                while True:
-                    filled += os.write(pipe[1], b"\0" * chunk)
-            except BlockingIOError:
-                pass
+        barrier()
+        while True:  # A terminal frees room as its buffers settle: refill until a pause frees none.
+            added = 0
+            for chunk in (4096, 1):
+                try:
+                    while True:
+                        added += os.write(pipe[1], b"\0" * chunk)
+                except BlockingIOError:
+                    pass
+            filled += added
+            if not added:
+                break
+            time.sleep(0.05)
 
     while time.monotonic() < deadline:
         slurp()
@@ -115,7 +131,7 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
             os.write(master, b"\n")
         if pipe and out.count(b"<ROLLED-BACK>") > rollbacks:
             rollbacks += 1
-            slurp()
+            barrier()
             focus = re.findall(re.escape(FOCUS_ON) + b"|" + re.escape(FOCUS_OFF), wire.rsplit(ENTER, 1)[-1])
             check(scenario, focus == [FOCUS_ON, FOCUS_OFF], f"focus not rolled back before its retry: {focus!r}")
             os.write(master, b"\n")
@@ -140,6 +156,10 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
     os.close(master)
     os.close(slave)
     rc = child.wait()
+    if pipe:  # Discard exactly the filler left in stdout, then keep what the child wrote after it.
+        while filled:
+            filled -= len(os.read(pipe[0], filled))
+        barrier()
     reports = re.findall(rb"<(returned|panicking|unwound):([^>]*)>", out)
     expected = {0: b"returned", 101: b"unwound", ABORTED: b"panicking"}.get(rc)
     if rc == 101:
@@ -148,6 +168,14 @@ def run(scenario, kitty=False, stdout=None, env=None, pipe=None, silent=False):
     bad = [value for _, value in reports if value != before]
     check(scenario, not bad, f"termios differs from {before!r}: {bad[:2]!r}")
     return out, rc, before, snaps, wire
+
+
+def stdout_pty():
+    """A second terminal for stdout, raw so bytes pass unchanged: its master, read only by the
+    driver, and its slave, the child's stdout."""
+    master, slave = os.openpty()
+    tty.setraw(slave)
+    return master, slave
 
 
 def check(scenario, condition, what):
@@ -262,10 +290,10 @@ def retry(name, kitty, sessions, unwritable=0):
     per session, each mode to its enables, each disabled before the next and the last before its own
     leave, and `QUERY` to its probes. Judged on stdout alone, so markers on the PTY cannot split its
     bytes; an unwritable session's teardown may be missing whole."""
-    read_fd, write_fd = os.pipe()
-    out, rc, _, _, wire = run(name, kitty, pipe=(read_fd, write_fd))
-    os.close(read_fd)
-    os.close(write_fd)
+    pipe = stdout_pty()
+    out, rc, _, _, wire = run(name, kitty, pipe=pipe)
+    for fd in pipe:
+        os.close(fd)
     if os.environ.get("PTY_VERBOSE"):
         print(f"--- {name} (exit {rc})\n{out!r}")
     check(name, rc == 0, f"unexpected exit {rc}: {out!r}")
@@ -336,16 +364,28 @@ caught, drawn = out.find(b"<CAUGHT>"), out.find(b"<DRAWN>")
 check("dispatch_panic", b"subtract with overflow" in out and (rc == ABORTED or rc == 101 and -1 < caught < drawn
       and out[caught + 8:drawn] == b""), f"exit {rc}, no panic in dispatch, or wrote after the restore: {out!r}")
 
-read_fd, write_fd = os.pipe()
-os.close(read_fd)  # `EnterAlternateScreen` fails with EPIPE after raw mode is enabled
+# Stdout is a terminal, filled: `EnterAlternateScreen` fails after raw mode is enabled.
 # Strip `$TERM` and `PATH` so `tput` cannot hide a broken controlling-terminal size lookup.
 no_tput = {k: v for k, v in os.environ.items() if k != "TERM"} | {"PATH": "/"}
-out, rc, before, snaps, _ = run("rollback", stdout=write_fd, env=no_tput)
-os.close(write_fd)
+pipe = stdout_pty()
+out, rc, before, snaps, wire = run("rollback", env=no_tput, pipe=pipe)
+for fd in pipe:
+    os.close(fd)
 if os.environ.get("PTY_VERBOSE"):
     print(f"--- rollback (exit {rc})\n{out!r}")
 check("rollback", rc == 0 and snaps == [before, before], "raw mode not rolled back")
-check("rollback", b"\x1b" not in out, "wrote escapes to terminal")
+check("rollback", b"\x1b" not in out, f"wrote escapes to a terminal: {wire!r}")
+
+# Stdout is a file, the controlling terminal still the PTY: refused, nothing written or changed.
+with tempfile.TemporaryFile() as file:
+    out, rc, before, snaps, _ = run("redirected", stdout=file.fileno())
+    file.seek(0)
+    written = file.read()
+check("redirected", rc == 0 and snaps == [before], f"exit {rc}, or termios changed: {out!r}")
+check("redirected", b"\x1b" not in out and written == b"", f"bytes written: {written!r}")
+
+out, rc, before, snaps, _ = run("both_backends")
+check("both_backends", rc == 0 and snaps[:1] in ([], [before]) and b"\x1b" not in out.split(b"<SNAP>")[0], f"{out!r}")
 
 out, rc, *_ = scenario("race", sessions=20)
 tokens = {ENTER: "h", LEAVE: "l", PANIC: "P"}

@@ -41,6 +41,37 @@ impl RatatuiContext<'_> {
     }
 }
 
+/// How many backend context plugins the app has, counted as each (a unique plugin) builds.
+#[derive(Resource, Default)]
+pub(crate) struct ContextPlugins(pub(crate) u8);
+
+/// What a context plugin's setup system checks before creating its context `Own`.
+#[derive(SystemParam)]
+pub(crate) struct Setup<'w, Own: Resource> {
+    plugins: Res<'w, ContextPlugins>,
+    own: Option<Res<'w, Own>>,
+    #[cfg(feature = "crossterm")]
+    terminal: Option<Res<'w, crate::CrosstermContext>>,
+    #[cfg(feature = "windowed")]
+    windowed: Option<Res<'w, crate::WindowedContext>>,
+}
+
+impl<Own: Resource> Setup<'_, Own> {
+    /// Whether to create `Own` (not if supplied); an error with another backend's plugin or context.
+    pub(crate) fn create(&self) -> Result<bool> {
+        #[rustfmt::skip]
+        let contexts = [
+            #[cfg(feature = "crossterm")] self.terminal.is_some(),
+            #[cfg(feature = "windowed")] self.windowed.is_some(),
+        ].into_iter().filter(|&c| c).count();
+        if self.plugins.0 > 1 || contexts > usize::from(self.own.is_some()) {
+            let n = format!("{} context plugins, {contexts} contexts", self.plugins.0);
+            return Err(format!("both backends ({n}): add one backend's plugins per app").into());
+        }
+        Ok(self.own.is_none())
+    }
+}
+
 /// The `PreStartup` set in which the selected plugin creates its context.
 ///
 /// The context is inserted with `Commands`, so after successful setup and `PreStartup`'s final
@@ -50,7 +81,8 @@ impl RatatuiContext<'_> {
 /// One already in the world when this set runs is kept: insert it with `App::insert_resource`
 /// after adding the plugins, or from a system `.before(ContextSystems)` (with `Commands`, followed
 /// by an [`ApplyDeferred`] if `auto_insert_apply_deferred` is off). Initial `OnEnter` systems run
-/// before `PreStartup`, so they need a context inserted before `App::run`.
+/// before `PreStartup`, so they need a context inserted before `App::run`. The other backend's
+/// context in the world makes setup fail.
 ///
 /// With the windowed backend, `TerminalRenderConfig` exists only if `WindowedPlugin` was added
 /// before the context was inserted, and `TerminalTexture` only if `Assets<Image>` also existed

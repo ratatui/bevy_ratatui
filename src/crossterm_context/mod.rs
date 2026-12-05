@@ -9,6 +9,7 @@ use bevy::{app::PluginGroupBuilder, prelude::*};
 use crate::{
     ContextSystems, CrosstermContext, TerminalKeysPlugin, TerminalMode,
     event::{EventPlugin, InputSet, TerminalModeFailed, configure_input_sets},
+    ratatui_plugin::{ContextPlugins, Setup},
 };
 
 /// Install the terminal backend, forwarding keys to Bevy's keyboard input, in any order with
@@ -37,7 +38,8 @@ impl PluginGroup for TerminalPlugins {
 /// [`TerminalModeFailed`] message, except paste on Windows (not tried) and a Kitty probe that
 /// fails, cannot be written or finds no support (a failed push after a positive probe is reported).
 /// Turning off `enable_kitty_protocol` keeps paste: omit this plugin to opt out of both. Mouse
-/// capture belongs to [`TerminalMousePlugin`](crate::TerminalMousePlugin).
+/// capture belongs to [`TerminalMousePlugin`](crate::TerminalMousePlugin). With the windowed
+/// backend's plugin or context also in the app, setup fails without starting a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TerminalContextPlugin {
     /// Enable the Kitty keyboard protocol if the terminal supports it.
@@ -57,21 +59,26 @@ impl Plugin for TerminalContextPlugin {
         let kitty = self.enable_kitty_protocol.then_some(TerminalMode::Kitty);
         let modes: Vec<_> = [TerminalMode::Paste].into_iter().chain(kitty).collect();
         want(app, &modes);
+        app.world_mut().get_resource_or_init::<ContextPlugins>().0 += 1;
         app.add_systems(
             PreStartup,
-            (move |mut commands: Commands, mut out: MessageWriter<TerminalModeFailed>| -> Result {
-                let context = CrosstermContext::init()?;
-                for failed in context.apply(&modes) {
-                    // Paste is required; Kitty, optional, is retried each update.
-                    if failed.mode == TerminalMode::Paste {
-                        return Err(failed.error.into());
+            (move |mut commands: Commands,
+                   setup: Setup<CrosstermContext>,
+                   mut out: MessageWriter<TerminalModeFailed>|
+                  -> Result {
+                if setup.create()? {
+                    let context = CrosstermContext::init()?;
+                    for failed in context.apply(&modes) {
+                        // Paste is required; Kitty, optional, is retried each update.
+                        if failed.mode == TerminalMode::Paste {
+                            return Err(failed.error.into());
+                        }
+                        out.write(failed);
                     }
-                    out.write(failed);
+                    commands.insert_resource(context);
                 }
-                commands.insert_resource(context);
                 Ok(())
             })
-            .run_if(not(resource_exists::<CrosstermContext>))
             .in_set(ContextSystems),
         );
         app.add_systems(

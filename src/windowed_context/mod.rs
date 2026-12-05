@@ -1,7 +1,7 @@
 pub mod context;
 pub mod plugin;
 
-use crate::WindowedContext;
+use crate::{WindowedContext, ratatui_plugin::*};
 use bevy::{app::PluginGroupBuilder, prelude::*};
 
 /// Install the window renderer and its context.
@@ -15,18 +15,21 @@ impl PluginGroup for WindowedPlugins {
     }
 }
 
-/// Create the windowed context in [`crate::ContextSystems`] unless the app supplied one.
+/// Create the windowed context in [`crate::ContextSystems`] unless the app supplied one. With the
+/// terminal backend's plugin or context also in the app, setup fails without creating one.
 pub struct WindowedContextPlugin;
 
 impl Plugin for WindowedContextPlugin {
     fn build(&self, app: &mut App) {
+        app.world_mut().get_resource_or_init::<ContextPlugins>().0 += 1;
         app.add_systems(
             PreStartup,
-            (|mut commands: Commands| -> Result {
-                commands.insert_resource(WindowedContext::init()?);
+            (|mut commands: Commands, setup: Setup<WindowedContext>| -> Result {
+                if setup.create()? {
+                    commands.insert_resource(WindowedContext::init()?);
+                }
                 Ok(())
             })
-            .run_if(not(resource_exists::<WindowedContext>))
             .in_set(crate::ContextSystems),
         );
     }

@@ -152,6 +152,30 @@ fn groups_only_install_their_own_backend() {
     assert!(!terminal.is_plugin_added::<WindowedPlugin>());
 }
 
+#[cfg(feature = "crossterm")]
+#[test]
+fn both_backends_fail_setup_before_either_context_exists() {
+    use bevy_ratatui::{CrosstermContext, TerminalPlugins, crossterm::terminal};
+    use std::sync::Mutex;
+    static ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut app = app();
+    app.add_plugins(TerminalPlugins)
+        .set_error_handler(|err, _| ERRORS.lock().expect("errors").push(err.to_string()));
+    let raw = terminal::is_raw_mode_enabled().ok(); // Windows may have no console to query.
+    app.update();
+    // Other systems may fail too here, as this app has no `InputPlugin`.
+    let errors = ERRORS.lock().expect("errors").clone();
+    let refused = errors.iter().filter(|e| e.contains("backends")).count();
+    assert_eq!(refused, 2, "each setup system fails: {errors:?}");
+    let world = app.world();
+    assert!(!world.contains_resource::<CrosstermContext>());
+    assert!(!world.contains_resource::<WindowedContext>());
+    let after = terminal::is_raw_mode_enabled().ok();
+    if let Some(before) = raw {
+        assert_eq!(after, Some(before));
+    }
+}
+
 #[test]
 fn the_default_font_draws_text_in_a_grid_fitted_to_the_window() {
     let mut app = app();
