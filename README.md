@@ -9,6 +9,8 @@
 Set up a Ratatui application, using bevy to manage the update loop, handle
 input events, draw to the buffer, etcetera.
 
+Upgrading from 0.13? See the [migration guide](MIGRATION.md).
+
 ## getting started
 
 `cargo add bevy_ratatui ratatui`
@@ -148,8 +150,7 @@ Bevy's.
 Both backends turn on Ratatui's `scrolling-regions` feature, which extends its
 `Backend` trait across the build: a custom `Backend` in the same build, in the
 application or a third-party crate, must implement `scroll_region_up` and
-`scroll_region_down`. The `scrolling-regions` feature of this crate is removed;
-a dependency that still lists it must drop it.
+`scroll_region_down`.
 
 ## see also
 
