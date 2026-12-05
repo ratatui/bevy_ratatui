@@ -120,14 +120,6 @@ fn same_key(a: &KeyboardInput, b: &KeyboardInput) -> bool {
     }
 }
 
-/// Refreshes a matched hold: when it was last seen and a key's chord flags, never its lifetime.
-fn refresh(seen: &mut Stamp, flags: Option<&mut Mods>, now: Stamp, new_flags: Mods) {
-    *seen = now;
-    if let Some(flags) = flags {
-        *flags = new_flags;
-    }
-}
-
 #[derive(Default)]
 struct Held(Vec<Down>);
 
@@ -271,11 +263,11 @@ impl Held {
                 d.seen = frame;
                 return;
             }
-            let key_flags = match &mut d.role {
-                Role::Key(key_flags, _) => Some(key_flags),
-                Role::Native(..) | Role::Synthetic(_) => None,
-            };
-            refresh(&mut d.seen, key_flags, frame, flags);
+            // Refreshed: when it was last seen and a key's chord flags, never its lifetime.
+            d.seen = frame;
+            if let Role::Key(key_flags, _) = &mut d.role {
+                *key_flags = flags;
+            }
             KeyboardInput {
                 text: input.text,
                 repeat: true,
