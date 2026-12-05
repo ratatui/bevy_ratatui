@@ -50,13 +50,12 @@ a terminal, `TerminalPlugins` forwards keys by default; add `TerminalMousePlugin
 for the mouse, which turns on mouse capture for every session and inserts
 `MouseCell`. Plugin order does not matter (a loop that calls `App::update` by
 hand calls `app.finish()` first). A session mode (bracketed paste, Kitty, mouse
-capture or focus reporting) that fails to turn on is retried every update, and
-its first failure in an active session is a
-`bevy_ratatui::event::TerminalModeFailed` message, except: bracketed paste on
-Windows is not attempted; a Kitty probe that fails, cannot be written or finds
-no support is quiet (a failed push after a positive probe is reported); and a
-paste failure as `TerminalContextPlugin` creates its session in `PreStartup` is
-that system's error, with no context installed.
+capture or focus reporting) whose write fails is retried every update, and its
+first failure in an active session, the one `TerminalContextPlugin` creates
+included, is a `bevy_ratatui::event::TerminalModeFailed` message, except:
+bracketed paste on Windows is not attempted, and a Kitty probe that would block
+(retried) or finds no support is quiet. A Kitty probe that fails (no reply in
+time, say) is reported once and not repeated.
 
 ```rust,ignore
 use bevy_ratatui::{MouseCell, RatatuiContext, TerminalMousePlugin, TerminalPlugins};

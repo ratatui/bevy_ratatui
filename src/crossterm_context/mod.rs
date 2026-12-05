@@ -26,17 +26,19 @@ impl PluginGroup for TerminalPlugins {
     }
 }
 
-/// Create the terminal session in [`ContextSystems`] unless one exists, and end it in
-/// [`bevy::app::OnAppExitSystems`]: following Bevy's convention, write [`AppExit`] before that set.
+/// Create the terminal context, its session started, in [`ContextSystems`] unless one exists,
+/// and end its session in [`bevy::app::OnAppExitSystems`], keeping the context: following Bevy's
+/// convention, write [`AppExit`] before that set. A context the app supplies is kept as it is,
+/// suspended or not.
 ///
 /// Every session gets bracketed paste where supported, so a paste arrives as one `PasteMessage`,
 /// not as key input (nor as Bevy `KeyboardInput` when forwarding), and the Kitty protocol if
-/// enabled: a session this plugin creates as it starts, and one the app inserts (on resuming from a
-/// suspend, say) in [`InputSet::Pre`] of its first update, before it is polled; a failed write is
-/// retried each update. A paste failure as this plugin creates its session is that system's error,
-/// and no context is installed; otherwise a mode's first failure in an active session is a
+/// enabled: the session this plugin creates as it starts, and any other in [`InputSet::Pre`] of its
+/// first update, before it is polled; a failed write is retried each update. A mode's first
+/// failure in an active session, the one this plugin creates included, is a
 /// [`TerminalModeFailed`] message, except paste on Windows (not tried) and a Kitty probe that
-/// fails, cannot be written or finds no support (a failed push after a positive probe is reported).
+/// would block (retried) or finds no support. A probe that fails (no reply in time, say) is
+/// reported once and not repeated, as it can wait for 2 seconds.
 /// Turning off `enable_kitty_protocol` keeps paste: omit this plugin to opt out of both. Mouse
 /// capture belongs to [`TerminalMousePlugin`](crate::TerminalMousePlugin). With the windowed
 /// backend's plugin or context also in the app, setup fails without starting a session.
@@ -67,15 +69,7 @@ impl Plugin for TerminalContextPlugin {
                    mut out: MessageWriter<TerminalModeFailed>|
                   -> Result {
                 if setup.create()? {
-                    let context = CrosstermContext::init()?;
-                    for failed in context.apply(&modes) {
-                        // Paste is required; Kitty, optional, is retried each update.
-                        if failed.mode == TerminalMode::Paste {
-                            return Err(failed.error.into());
-                        }
-                        out.write(failed);
-                    }
-                    commands.insert_resource(context);
+                    CrosstermContext::init()?.install(&modes, &mut commands, &mut out);
                 }
                 Ok(())
             })
@@ -83,9 +77,13 @@ impl Plugin for TerminalContextPlugin {
         );
         app.add_systems(
             Last,
-            (|mut commands: Commands| commands.remove_resource::<CrosstermContext>())
-                .run_if(on_message::<AppExit>)
-                .in_set(bevy::app::OnAppExitSystems),
+            (|context: Option<ResMut<CrosstermContext>>| {
+                if let Some(mut context) = context {
+                    context.end();
+                }
+            })
+            .run_if(on_message::<AppExit>)
+            .in_set(bevy::app::OnAppExitSystems),
         );
     }
 }
@@ -116,5 +114,33 @@ fn apply_modes(
 ) {
     if let Some(context) = context {
         failed.write_batch(context.apply(&modes.0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RatatuiContext;
+
+    /// A suspended context the app supplies stays suspended, and present, from `Startup` on.
+    #[test]
+    fn a_supplied_suspended_context_is_kept_as_it_is() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TerminalPlugins))
+            .insert_resource(CrosstermContext::default())
+            .add_systems(Startup, |context: Res<CrosstermContext>| {
+                assert!(!context.is_active(), "started a supplied context");
+            })
+            .add_systems(Update, |mut context: RatatuiContext| -> Result {
+                assert!(
+                    context
+                        .draw(|_| panic!("rendered"))
+                        .is_ok_and(|f| f.is_none())
+                );
+                Ok(())
+            });
+        app.finish();
+        app.update();
+        assert!(!app.world().resource::<CrosstermContext>().is_active());
     }
 }

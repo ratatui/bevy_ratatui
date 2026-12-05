@@ -4,8 +4,8 @@ use ratatui::{CompletedFrame, Frame};
 /// Draw with either group's concrete context, without owning a second session.
 ///
 /// It borrows every compiled context type mutably, present or not, so a system that takes it
-/// cannot also take `Res` or `ResMut` of `CrosstermContext` or `WindowedContext`. For more of the
-/// `Terminal` API than [`draw`](Self::draw), use the concrete context instead.
+/// cannot also take `Res` or `ResMut` of `CrosstermContext` or `WindowedContext`. For more than
+/// [`draw`](Self::draw), use the concrete context instead.
 #[derive(SystemParam)]
 pub struct RatatuiContext<'w> {
     #[cfg(feature = "crossterm")]
@@ -18,24 +18,22 @@ impl RatatuiContext<'_> {
     /// Render one frame. Exactly one backend context must exist. Errors are Bevy errors; for the
     /// backend's own error type, draw through the concrete context.
     ///
-    /// With the terminal backend, the session must be active when `draw` starts. If a panic hook
-    /// ends it while `render` runs (another thread panics and the app catches it), nothing of the
-    /// frame is written and `draw` returns an error.
-    pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> Result<CompletedFrame<'_>> {
+    /// With the terminal backend, a suspended context draws nothing and returns `Ok(None)`, without
+    /// calling `render`. One whose session a panic hook ended returns an error, also without
+    /// calling `render`; if the hook ends it while `render` runs (another thread panics and the
+    /// app catches it), nothing of the frame is written and `draw` returns an error.
+    pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) -> Result<Option<CompletedFrame<'_>>> {
         #[cfg(all(feature = "crossterm", feature = "windowed"))]
         if self.terminal.is_some() && self.windowed.is_some() {
             return Err("multiple Ratatui contexts: use one backend per app".into());
         }
         #[cfg(feature = "crossterm")]
         if let Some(ctx) = &mut self.terminal {
-            if ctx.active_id().is_none() {
-                return Err("terminal session is not active".into());
-            }
             return Ok(ctx.draw(render)?);
         }
         #[cfg(feature = "windowed")]
         if let Some(ctx) = &mut self.windowed {
-            return Ok(ctx.draw(render)?);
+            return Ok(Some(ctx.draw(render)?));
         }
         Err("no Ratatui context".into())
     }

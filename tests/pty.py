@@ -199,7 +199,7 @@ def ordered(scenario, out, sessions, unwritable=0):
 def session(scenario, out, kitty, mouse, sessions):
     # `TerminalPlugins` forwards keys by default, which turns focus reporting on for each session
     # that reaches an update: none of the hand-made sessions here, nor `suspend`'s first one.
-    focus = {"suspend": 1, "stale": 0, "stale_write": 0, "lock_order": 0, "dispatch_panic": 0, "race": 0}.get(scenario, sessions)
+    focus = {"suspend": sessions - 1, "stale": 0, "stale_write": 0, "lock_order": 0, "dispatch_panic": 0, "race": 0}.get(scenario, sessions)
     # `TerminalContextPlugin` enables paste on every session, including those the app inserts; these
     # scenarios make theirs by hand without it (`stale` opts in by hand).
     paste = {"stale_write": sessions - 1, "lock_order": 0, "dispatch_panic": 0, "race": 0}.get(scenario, sessions)
@@ -316,6 +316,8 @@ retry("capture_retry", False, [{MOUSE_ON: 3, FOCUS_ON: 1}, {MOUSE_ON: 1, FOCUS_O
 # Three sessions: the plugin's, paste on with Kitty rolled back, then Kitty on; paste rolled back
 # with Kitty refused behind it, then both on; with paste on, a probe that would block, then Kitty
 # on. A completed probe is not repeated in its session.
+# The plugin's startup into a full stdout: paste rolled back and reported, then on.
+retry("startup_paste", False, [{PASTE_ON: 2}])
 retry("modes_retry", True, [{PASTE_ON: 1, PUSH: 2, QUERY: 1}, {PASTE_ON: 2, PUSH: 1, QUERY: 1},
                             {PASTE_ON: 1, PUSH: 1, QUERY: 2}])
 
@@ -328,8 +330,13 @@ check("startup_context", rc == 0, f"unexpected exit {rc}: {out!r}")
 out, rc, *_ = scenario("startup_kitty", kitty=True)
 check("startup_kitty", rc == 0, f"unexpected exit {rc}: {out!r}")
 
-out, rc, before, snaps = scenario("suspend", sessions=2)
+# Under `-C panic=abort` the scenario skips the caught panic and the session after it.
+out, rc, before, snaps, _ = run("suspend")
+unwind = b"<UNWIND:true>" in out
+session("suspend", out, False, False, 3 if unwind else 2)
 check("suspend", rc == 0 and snaps == [before], f"terminal not released, or failed: {out!r}")
+check("suspend", all(b"same" in chunk.split(LEAVE)[0] for chunk in out.split(ENTER)[1:]),
+      "a session did not draw its whole first frame")
 
 out, rc, *_ = scenario("stale", kitty=True, mouse=True, sessions=2)
 second = out.rfind(ENTER)
