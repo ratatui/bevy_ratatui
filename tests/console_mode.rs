@@ -36,6 +36,36 @@ fn main() {
                     refused.unwrap_or_else(|| panic!("rollback: failed elsewhere: {err}"));
                 eprintln!("rollback: init failed entering the alternate screen: {refused}");
             }
+            ("suspend", Ok(mut context)) => {
+                let set: u32 = env::args()
+                    .nth(2)
+                    .and_then(|s| s.parse().ok())
+                    .expect("expected mode arg");
+                let console = found.expect("CONIN$");
+                let mode = || console.mode().expect("GetConsoleMode");
+                let m1 = mode();
+                assert!(context.is_active(), "suspend: inactive after init");
+                assert_eq!(m1 & NOT_RAW, 0, "suspend: not raw after init: {m1:#x}");
+                context.suspend().expect("suspend 1");
+                let m2 = mode();
+                assert!(!context.is_active(), "suspend: active after suspend 1");
+                assert_eq!(m2, set, "suspend: after suspend 1: {m2:#x}, set {set:#x}");
+                context.resume().expect("resume");
+                let m3 = mode();
+                assert!(context.is_active(), "suspend: inactive after resume");
+                assert_eq!(m3 & NOT_RAW, 0, "suspend: not raw after resume: {m3:#x}");
+                context.suspend().expect("suspend 2");
+                let m4 = mode();
+                assert!(!context.is_active(), "suspend: active after suspend 2");
+                assert_eq!(m4, set, "suspend: after suspend 2: {m4:#x}, set {set:#x}");
+                drop(context);
+                let m5 = mode();
+                assert_eq!(m5, set, "suspend: after drop: {m5:#x}, set {set:#x}");
+                eprintln!(
+                    "suspend: init raw ({m1:#x}), suspend1 ({m2:#x}), resume raw ({m3:#x}), \
+                     suspend2 ({m4:#x}), drop ({m5:#x})"
+                );
+            }
             (case, res) => panic!("{case}: unexpected init result: {:?}", res.map(drop)),
         }
         return;
@@ -55,6 +85,7 @@ fn main() {
         let stdout = OpenOptions::new().read(true).write(write).open("CONOUT$");
         let mut child = process::Command::new(env::current_exe().map_err(fail)?)
             .arg(format!("--child={case}"))
+            .arg(set.to_string())
             .stdin(process::Stdio::null())
             .stdout(stdout.map_err(fail)?)
             .stderr(process::Stdio::piped())
@@ -78,7 +109,9 @@ fn main() {
             _ => Ok(()),
         }
     };
-    let outcome = run("teardown", true).and_then(|()| run("rollback", false));
+    let outcome = run("teardown", true)
+        .and_then(|()| run("rollback", false))
+        .and_then(|()| run("suspend", true));
     // The parent's mode back, and checked, before any failure is reported.
     let restored = match console.set_mode(parent).and_then(|()| console.mode()) {
         Ok(mode) if mode == parent => Ok(()),
