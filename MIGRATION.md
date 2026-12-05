@@ -53,13 +53,13 @@ alternate screen before setup runs. A second context inserted later makes
 
 `RatatuiContext` is no longer a resource. It is a `SystemParam` that draws
 through whichever context the app installed, so one draw system serves either
-backend. Its `draw` returns Bevy's `Result`. For the rest of the `Terminal` API
-(`size`, `current_buffer_mut`, `backend`, ...), and anything else that named
-the resource (`Res<..>`, `init`, `resource_exists`, `remove_resource`), use the
-concrete resource, `CrosstermContext` or `WindowedContext` (0.13's
-`context::DefaultContext` alias is gone too). A system that takes
-`RatatuiContext` cannot also take either concrete context: Bevy panics on that
-access conflict when the system is first initialized.
+backend. Its `draw` returns Bevy's `Result` of an `Option`: `Ok(None)`, without
+calling the closure, while the terminal session is suspended. For anything else
+that named the resource (`Res<..>`, `init`, `size`), use the concrete resource,
+`CrosstermContext` or `WindowedContext` (0.13's `context::DefaultContext` alias
+is gone too). A system that takes `RatatuiContext` cannot also take either
+concrete context: Bevy panics on that access conflict when the system is first
+initialized.
 
 ```rust,ignore
 // before
@@ -71,11 +71,19 @@ fn size(context: Res<RatatuiContext>) {
     let _ = context.size();
     let _inner = &context.0; // the tuple field
 }
+fn compose(mut context: ResMut<RatatuiContext>) -> Result {
+    context.autoresize()?;
+    let area = context.current_buffer_mut().area;
+    "hello".render(area, context.current_buffer_mut());
+    context.apply_buffer_with_cursor(None)?;
+    Ok(())
+}
 ```
 
 ```rust,no_run
 use bevy::prelude::*;
 use bevy_ratatui::{CrosstermContext, RatatuiContext};
+use ratatui::widgets::Widget;
 
 // after
 fn draw(mut context: RatatuiContext) -> Result {
@@ -83,19 +91,29 @@ fn draw(mut context: RatatuiContext) -> Result {
     Ok(())
 }
 fn size(context: Res<CrosstermContext>) -> Result {
-    let _area = context.size()?;
+    if context.is_active() {
+        let _area = context.size()?;
+    }
     Ok(())
 }
-App::new().add_systems(Update, (draw, size));
+// several systems composing one frame
+fn compose(mut context: ResMut<CrosstermContext>) -> Result {
+    if let Some(buffer) = context.frame_buffer()? {
+        "hello".render(buffer.area, buffer); // fitted to the terminal first
+    }
+    context.present_buffer(None)?; // nothing while suspended
+    Ok(())
+}
+App::new().add_systems(Update, (draw, size, compose));
 ```
 
 `RatatuiContext::draw` returns an error when there is no context, when there
-are two, or when the terminal session has ended. `CrosstermContext` now derefs
-to `Terminal<bevy_ratatui::SessionBackend>`, not
-`Terminal<CrosstermBackend<Stdout>>`; code generic over `B: Backend` is
-unaffected. Once its session has ended, writes and cursor queries return an
-error and write nothing; `size` and `window_size` are not gated and may still
-return `Ok`.
+are two, or when a panic hook has ended the terminal session. `CrosstermContext`
+no longer derefs to `Terminal`, and no method lends one out: `draw`,
+`frame_buffer`/`present_buffer`, `size`, `window_size` and `is_active` replace
+the `Terminal` API (`clear`, cursor and `backend` methods have no substitute).
+`size` and `window_size` return an error while the session is suspended or
+ended. `WindowedContext` still derefs to its `Terminal`.
 
 ## Cargo features
 
@@ -129,9 +147,9 @@ is the `TerminalContext` trait. Contexts and plugin groups live at the crate
 root (`EventPlugin` stays in `event`, `WindowedPlugin` in `windowed`).
 `MousePlugin` became `TerminalMousePlugin` (see Mouse). `CleanupPlugin`,
 `ErrorPlugin` and `KittyPlugin` have no replacement to add: the session
-restores the terminal itself, once and in order, when the context drops, on
-`AppExit` and from a panic hook that `CrosstermContext::init` installs
-(also under `panic = "abort"`).
+restores the terminal itself, once and in order, when it is suspended, when the
+context drops, on `AppExit` and from a panic hook that starting a session
+installs (also under `panic = "abort"`).
 
 ```rust,ignore
 // before
@@ -249,8 +267,9 @@ App::new()
 
 `MouseCell` is one cell per update, not per report. Like a key tap, a click
 read in one poll spans two updates, with `MouseCell` on the press's cell in the
-first; focus loss and bursts of more than 32 reports skip that staging, so the
-cell can be a later report's. For every button and each report's own
+first. Focus loss and bursts of more than 32 reports skip that staging: their
+update shows the cell of its last press, and the final cell (`None` after focus
+loss) follows an update later. For every button and each report's own
 coordinates, keep the `MouseMessage` reader above. Mouse capture begins with
 the session's first update, so a `Startup` system sees it off.
 
@@ -283,21 +302,23 @@ App::new().add_systems(Update, sys);
 ```
 
 The plugins turn the modes they need on for every session, including one the
-app inserts: bracketed paste and Kitty (`TerminalContextPlugin`), focus
-reporting (`TerminalKeysPlugin` or `TerminalMousePlugin`) and mouse capture
-(`TerminalMousePlugin`). A mode that fails to turn on is retried every update,
-and its first failure in a session is a `TerminalModeFailed` message, except:
-bracketed paste on Windows is not attempted; a Kitty probe that fails, cannot
-be written or finds no support is quiet (a failed push after a positive probe
-is reported); and a paste failure as `TerminalContextPlugin` creates its
-session in `PreStartup` is that system's error, with no context installed.
+app inserts or resumes: bracketed paste and Kitty (`TerminalContextPlugin`),
+focus reporting (`TerminalKeysPlugin` or `TerminalMousePlugin`) and mouse
+capture (`TerminalMousePlugin`). They do so in `InputSet::Pre` of the session's
+first update, so a `Startup` system sees every mode off, Kitty included; check
+Kitty in `Update`. A mode that fails to turn on is retried every update, and its
+first failure in a session is a `TerminalModeFailed` message, the plugin's
+first session included (the context stays installed), except: bracketed paste
+on Windows is not attempted; a Kitty probe that finds no support is quiet; and
+one that would block is retried quietly. A probe that fails (no reply in time)
+is reported once and not repeated, as it can wait for 2 seconds.
 
 Bracketed paste is new and on by default: a paste arrives as one `PasteMessage`
 instead of a stream of `KeyMessage`s (and Bevy key input). Windows consoles
 cannot report pastes, so it is not turned on there. Turning off
 `enable_kitty_protocol` keeps paste; an app that needs pastes as keys disables
 `TerminalContextPlugin` and then inserts `CrosstermContext::init()?` itself and
-removes it on `AppExit`.
+suspends it on `AppExit`.
 
 ```rust,no_run
 use bevy::prelude::*;
@@ -314,23 +335,14 @@ fn paste(mut pastes: MessageReader<PasteMessage>, mut failed: MessageReader<Term
 App::new().add_systems(Update, paste);
 ```
 
-## Suspend and resume: remove the context
+## Suspend and resume: in place
 
-`RatatuiContext::restore()` is gone. A `CrosstermContext` is the terminal
-session: while it exists the terminal is in raw mode on the alternate screen,
-and dropping it restores the terminal. To hand the terminal to another program,
-remove the context, and insert a fresh `init()` once the removal has been
-applied (in a later system or frame; `init` refuses while a session is active).
-Do both in `Update`. Input is not read while there is no context, so the child
-program gets the keys.
-
-In 0.13 the resource stayed while suspended; now a system that uses the context
-fails while it is absent: `RatatuiContext::draw` returns an error and
-`Res<CrosstermContext>` fails validation, and Bevy's default error handler
-turns both into a panic. Gate those systems with
-`run_if(resource_exists::<CrosstermContext>)`. The condition is checked when
-the system is about to run, and `resume`'s insert is deferred, so order drawing
-`.after(resume)` to draw on the resume frame; unordered, it skips that frame.
+`RatatuiContext::restore()` is gone. The `CrosstermContext` stays installed
+for the app's life; `suspend()` ends its session, restoring the terminal, and
+`resume()` starts a new one, whose modes the plugins turn on again. Do both in
+one `Update` system, around the program that takes the terminal. No input is
+read while suspended, so the child program gets the keys, and drawing needs no
+run condition: a suspended context draws nothing.
 
 ```rust,ignore
 // before
@@ -344,22 +356,19 @@ fn edit(mut commands: Commands) -> Result {
 
 ```rust,no_run
 use bevy::prelude::*;
-use bevy_ratatui::{CrosstermContext, RatatuiContext};
+use bevy_ratatui::{CrosstermContext, RatatuiContext, event::KeyMessage};
+use bevy_ratatui::crossterm::event::{KeyCode, KeyEventKind};
 
-#[derive(Resource)]
-struct Editing;
-
-// after: one frame suspends ...
-fn suspend(mut commands: Commands) {
-    commands.remove_resource::<CrosstermContext>(); // the drop restores the terminal
-    commands.insert_resource(Editing);
-}
-
-// ... a later one runs the program and resumes; the plugins' modes are turned on again
-fn resume(mut commands: Commands) -> Result {
-    std::process::Command::new("vi").status()?;
-    commands.insert_resource(CrosstermContext::init()?);
-    commands.remove_resource::<Editing>();
+// after
+fn edit(mut keys: MessageReader<KeyMessage>, mut context: ResMut<CrosstermContext>) -> Result {
+    // Press only: with the Kitty protocol, the terminal also reports the key's
+    // release, which would run the editor a second time.
+    if keys.read().any(|k| k.kind == KeyEventKind::Press && k.code == KeyCode::Char('e')) {
+        context.suspend()?;
+        let editor = std::process::Command::new("vi").status();
+        context.resume()?; // resume even if the editor failed to start
+        editor?;
+    }
     Ok(())
 }
 
@@ -368,14 +377,7 @@ fn draw(mut context: RatatuiContext) -> Result {
     Ok(())
 }
 
-App::new().add_systems(
-    Update,
-    (
-        suspend.run_if(|| false), // your trigger, e.g. a key
-        resume.run_if(resource_exists::<Editing>),
-        draw.run_if(resource_exists::<CrosstermContext>).after(resume),
-    ),
-);
+App::new().add_systems(Update, (edit, draw));
 ```
 
 ## When a session is refused or created
@@ -387,11 +389,16 @@ No code change, but an app can notice:
   without redirecting stdout` when stdout is redirected, before touching the
   terminal. In 0.13, `app > out.txt` wrote escapes into the file.
 - **The context exists from `Startup` on.** It is created in `PreStartup`, in
-  the `ContextSystems` set, so `Startup` systems can use it. A context the app
-  inserts before that set runs is kept instead of creating one. The initial
-  state's `OnEnter` runs before `PreStartup`, so it sees no context.
-- **Exit.** `CrosstermContext` is removed in `Last`, in Bevy's
-  `OnAppExitSystems`; write `AppExit` before that set.
+  the `ContextSystems` set, so `Startup` systems can use it (its modes come on
+  in the first update). A context the app inserts before that set runs is kept
+  as it is, even suspended (`CrosstermContext::default()`), instead of creating
+  one. The initial state's `OnEnter` runs before `PreStartup`, so it sees no
+  context.
+- **The resource means installed, not active.** It stays while suspended and
+  after exit, so `resource_exists::<CrosstermContext>`, `Added` and removal
+  observers no longer track the session: ask `is_active()`.
+- **Exit.** The session ends in `Last`, in Bevy's `OnAppExitSystems`, and the
+  context stays, inactive; write `AppExit` before that set.
 - **At most 512 terminal reports per update.** A flood (an unbracketed paste, a
   mouse storm) no longer holds one frame forever. Reports crossterm has already
   read wait, in order, for the next updates. On Unix, bytes still in the kernel
