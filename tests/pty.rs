@@ -154,8 +154,8 @@ mod scenario {
                              _cell: Res<bevy_ratatui::MouseCell>,
                              mut exit: MessageWriter<AppExit>|
                              -> Result {
-                                assert!(context.kitty_enabled());
-                                assert!(!context.mouse_enabled());
+                                assert!(context.mode_enabled(Kitty));
+                                assert!(!context.mode_enabled(Mouse));
                                 context.draw(|frame| frame.render_widget("hello", frame.area()))?;
                                 exit.write_default();
                                 Ok(())
@@ -164,7 +164,7 @@ mod scenario {
                     )
                     // Capture begins with the session's first update.
                     .add_systems(Update, |context: Res<CrosstermContext>| {
-                        assert!(context.mouse_enabled());
+                        assert!(context.mode_enabled(Mouse));
                     })
                     .run();
             }
@@ -173,13 +173,13 @@ mod scenario {
                 app.add_plugins((MinimalPlugins, plugins(false, false)));
                 strict_startup(&mut app, false);
                 app.add_systems(Startup, |context: Res<CrosstermContext>| {
-                    assert!(context.enable_kitty_protocol().expect("kitty"));
+                    assert!(context.enable_mode(Kitty).expect("kitty"));
                 });
                 app.finish();
                 app.update();
                 assert!(waits_for_release(&mut app), "Kitty from Startup not seen");
                 let context = app.world().resource::<CrosstermContext>();
-                assert!(context.focus_reporting_enabled());
+                assert!(context.mode_enabled(Focus));
             }
             "forwarding" | "forwarding_panic" => forwarding(scenario == "forwarding_panic"),
             "paste" => paste(),
@@ -192,8 +192,11 @@ mod scenario {
                 app.add_plugins((MinimalPlugins, TerminalMousePlugin))
                     .insert_resource(CrosstermContext::init().expect("a context"));
                 app.finish();
-                let captured =
-                    |app: &App| app.world().resource::<CrosstermContext>().mouse_enabled();
+                let captured = |app: &App| {
+                    app.world()
+                        .resource::<CrosstermContext>()
+                        .mode_enabled(Mouse)
+                };
                 handshake("<FILL>");
                 app.update();
                 assert!(!captured(&app), "captured into a full pipe");
@@ -216,12 +219,12 @@ mod scenario {
                 // Focus is retried too: on a session with capture on, it fails, then comes on.
                 drop(app.world_mut().remove_resource::<CrosstermContext>());
                 let context = CrosstermContext::init().expect("a resumed context");
-                context.enable_mouse_capture().expect("mouse");
+                context.enable_mode(Mouse).expect("mouse");
                 app.insert_resource(context);
                 let focus = |app: &App| {
                     app.world()
                         .resource::<CrosstermContext>()
-                        .focus_reporting_enabled()
+                        .mode_enabled(Focus)
                 };
                 handshake("<FILL>");
                 app.update();
@@ -245,7 +248,11 @@ mod scenario {
                 let mut app = App::new();
                 app.add_plugins((MinimalPlugins, plugins(true, false)));
                 app.finish();
-                let kitty = |app: &App| app.world().resource::<CrosstermContext>().kitty_enabled();
+                let kitty = |app: &App| {
+                    app.world()
+                        .resource::<CrosstermContext>()
+                        .mode_enabled(Kitty)
+                };
                 // Kitty turned on by a retry, within the same session, must reach the key
                 // forwarder at once: a key pressed next waits for its release.
                 eprint!("<FILL-AT-QUERY>");
@@ -274,7 +281,7 @@ mod scenario {
                 // is retried.
                 drop(app.world_mut().remove_resource::<CrosstermContext>());
                 let context = CrosstermContext::init().expect("a resumed context");
-                context.enable_bracketed_paste().expect("paste");
+                context.enable_mode(Paste).expect("paste");
                 app.insert_resource(context);
                 handshake("<FILL>");
                 app.update();
@@ -294,7 +301,10 @@ mod scenario {
                 for _ in 0..3 {
                     app.update();
                 }
-                assert!(!app.world().resource::<CrosstermContext>().kitty_enabled());
+                let context = app.world().resource::<CrosstermContext>();
+                assert!(!context.mode_enabled(Kitty));
+                // Unsupported, not an error, and not probed again (that would wait again).
+                assert!(!context.enable_mode(Kitty).expect("no probe"));
                 assert!(
                     !waits_for_release(&mut app),
                     "a live session without Kitty waited"
@@ -344,25 +354,25 @@ mod scenario {
                 if CrosstermContext::init().is_err() {
                     eprint!("<REFUSED>");
                 }
-                old.enable_bracketed_paste().expect("paste");
-                old.enable_bracketed_paste().expect("already enabled");
-                assert!(old.enable_kitty_protocol().expect("kitty"));
-                assert!(old.kitty_enabled());
-                old.enable_mouse_capture().expect("mouse");
-                assert!(old.mouse_enabled());
+                old.enable_mode(Paste).expect("paste");
+                assert!(old.enable_mode(Paste).expect("already enabled"));
+                assert!(old.enable_mode(Kitty).expect("kitty"));
+                assert!(old.mode_enabled(Kitty));
+                old.enable_mode(Mouse).expect("mouse");
+                assert!(old.mode_enabled(Mouse));
                 old.draw(|frame| frame.render_widget("first", frame.area()))
                     .expect("drawn");
                 // Only a caught panic leaves a context whose session has already ended.
                 let _ = thread::spawn(|| panic!("caught panic")).join();
-                assert!(!old.kitty_enabled());
-                assert!(old.enable_focus_reporting().is_err());
-                assert!(!old.mouse_enabled());
+                assert!(!old.mode_enabled(Kitty));
+                assert!(old.enable_mode(Focus).is_err());
+                assert!(!old.mode_enabled(Mouse));
                 let new = CrosstermContext::init().expect("resumed context");
-                assert!(old.enable_bracketed_paste().is_err());
+                assert!(old.enable_mode(Paste).is_err());
                 eprint!("<STALE-PASTE>");
-                new.enable_bracketed_paste().expect("resumed paste");
-                assert!(new.enable_kitty_protocol().expect("kitty resumed"));
-                new.enable_mouse_capture().expect("mouse resumed");
+                new.enable_mode(Paste).expect("resumed paste");
+                assert!(new.enable_mode(Kitty).expect("kitty resumed"));
+                new.enable_mode(Mouse).expect("mouse resumed");
                 // `TerminalKeysPlugin` starts on a context that cannot report focus, the neutral
                 // draw refuses it without rendering, and the app then drops that stale context.
                 let mut app = App::new();
@@ -376,7 +386,7 @@ mod scenario {
                 app.update();
                 drop(app);
                 eprint!("<STALE-DROPPED>");
-                assert!(new.kitty_enabled());
+                assert!(new.mode_enabled(Kitty));
             }
             "stale_write" => {
                 // A caught panic ends the session mid-render: the old context then writes nothing.
@@ -434,7 +444,7 @@ mod scenario {
                 eprint!("<STALE-END>");
                 // The same again, and its `Drop`, with a replacement session live and in paste mode.
                 let new = CrosstermContext::init().expect("a replacement session");
-                new.enable_bracketed_paste().expect("paste");
+                new.enable_mode(Paste).expect("paste");
                 eprint!("<NEW-BEGIN>");
                 stale(&mut old, &mut refused);
                 drop(old);
@@ -597,8 +607,8 @@ mod scenario {
         app.add_systems(
             PreUpdate,
             (|context: Res<CrosstermContext>| {
-                assert!(context.mouse_enabled(), "capture off at the poll");
-                assert!(context.focus_reporting_enabled(), "focus off at the poll");
+                assert!(context.mode_enabled(Mouse), "capture off at the poll");
+                assert!(context.mode_enabled(Focus), "focus off at the poll");
                 eprint!("<SEND-PASTE>");
                 assert!(event::poll(Duration::from_secs(5)).expect("driver input"));
             })
@@ -630,8 +640,8 @@ mod scenario {
         app.update();
         assert!(waits_for_release(&mut app), "no Kitty for forwarding");
         let context = app.world().resource::<CrosstermContext>();
-        assert!(context.focus_reporting_enabled());
-        context.enable_focus_reporting().expect("already enabled");
+        assert!(context.mode_enabled(Focus));
+        assert!(context.enable_mode(Focus).expect("already enabled"));
 
         // The driver writes a, focus lost, b, focus gained, c. Each focus change ends a poll
         // batch, so phases never merge into one update.
@@ -679,7 +689,11 @@ mod scenario {
             plugins(false, false).disable::<TerminalKeysPlugin>(),
         ));
         app.finish();
-        let captured = |app: &App| app.world().resource::<CrosstermContext>().mouse_enabled();
+        let captured = |app: &App| {
+            app.world()
+                .resource::<CrosstermContext>()
+                .mode_enabled(Mouse)
+        };
         let cell = |app: &App| app.world().resource::<MouseCell>().0;
         let left = |app: &App| app.world().resource::<ButtonInput<MouseButton>>().clone();
         // A press and a drag off its cell in one poll: the drag is staged for the next update, so

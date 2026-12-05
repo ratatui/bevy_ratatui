@@ -342,35 +342,16 @@ impl CrosstermContext {
         session(self.id, |s| s.id).ok()
     }
 
-    /// Turns `mode` on, with `out` held throughout: `ACTIVE` only to read, then record, the state.
-    fn turn_on(&self, out: &mut StdoutLock<'static>, mode: TerminalMode) -> io::Result<()> {
-        if session(self.id, |s| s.is_on(mode))? {
-            return Ok(());
-        }
-        // Bytes stuck from an earlier failure fail this first, so nothing more queues.
-        out.flush()?;
-        if let Err(err) = mode.write(out, true) {
-            // A failed flush may still send the escape; the rollback is best effort, and the
-            // enable's error is the one to report.
-            let _ = mode.write(out, false);
-            return Err(err);
-        }
-        session(self.id, |s| match mode {
-            Kitty => s.kitty = KittyState::Enabled,
-            Paste | Mouse | Focus => s.modes.push(mode),
-        })
-    }
-
     /// Turns on each of `modes` not yet on, in order, and returns each mode's first failure in the
     /// session. Every mode is tried: each fails at once while earlier bytes are stuck.
     pub(crate) fn apply(&self, modes: &[TerminalMode]) -> Vec<TerminalModeFailed> {
         let mut failed = Vec::new();
         for mode in TerminalMode::ALL.into_iter().filter(|m| modes.contains(m)) {
-            let result = match mode {
-                // Crossterm cannot read pastes on Windows.
-                Paste if cfg!(windows) => Ok(()),
-                Kitty => self.enable_kitty_protocol().map(drop),
-                Paste | Mouse | Focus => self.turn_on(&mut stdout().lock(), mode),
+            // Crossterm cannot read pastes on Windows: not tried, so not reported.
+            let result = if mode == Paste && cfg!(windows) {
+                Ok(())
+            } else {
+                self.enable_mode(mode).map(drop)
             };
             // Kitty is optional: only a failed push, once the probe found it, is reported.
             let report = |s: &mut Session| {
@@ -385,19 +366,31 @@ impl CrosstermContext {
         failed
     }
 
-    fn enabled(&self, mode: TerminalMode) -> bool {
+    /// Whether this session has `mode` on.
+    pub fn mode_enabled(&self, mode: TerminalMode) -> bool {
         session(self.id, |s| s.is_on(mode)).is_ok_and(|on| on)
     }
 
-    /// Enable the Kitty keyboard protocol if supported; returns whether it is enabled. The terminal
-    /// is probed once per session: a failed probe, which may have waited for a reply, returns its
-    /// error, and later calls return `Ok(false)` without probing again, unless the probe failed
-    /// because output would block. The probe holds stdout's lock, so no restore can come between it
-    /// and the push; a panic hook on another thread waits for it.
-    pub fn enable_kitty_protocol(&self) -> io::Result<bool> {
+    /// Turn `mode` on for this session (nothing to do if it is on); returns `Ok(true)` once it is
+    /// on, and `Ok(false)` only for [`TerminalMode::Kitty`] when the terminal does not support it.
+    /// A failed write is rolled back, best effort, and returns its error.
+    ///
+    /// - [`Paste`](TerminalMode::Paste): a paste arrives as one
+    ///   [`PasteMessage`](crate::event::PasteMessage). On Windows, crossterm cannot read pastes:
+    ///   this returns [`io::ErrorKind::Unsupported`] without writing anything.
+    /// - [`Kitty`](TerminalMode::Kitty): the terminal is probed once per session: a failed probe,
+    ///   which may have waited for a reply, returns its error, and later calls return `Ok(false)`
+    ///   without probing again, unless the probe failed because output would block. The probe
+    ///   holds stdout's lock, so no restore can come between it and the push; a panic hook on
+    ///   another thread waits for it.
+    pub fn enable_mode(&self, mode: TerminalMode) -> io::Result<bool> {
+        if mode == Paste && cfg!(windows) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        // `out` is held throughout: `ACTIVE` only to read, then record, the state.
         let mut out = stdout().lock();
-        if session(self.id, |s| s.kitty)? == KittyState::Unprobed {
-            // Bytes stuck from an earlier failure fail this first, as for the enables.
+        if mode == Kitty && session(self.id, |s| s.kitty)? == KittyState::Unprobed {
+            // Bytes stuck from an earlier failure fail this first, as for the write below.
             out.flush()?;
             let probe = terminal::supports_keyboard_enhancement();
             if !matches!(&probe, Err(err) if err.kind() == io::ErrorKind::WouldBlock) {
@@ -409,47 +402,30 @@ impl CrosstermContext {
             }
             probe?;
         }
-        match session(self.id, |s| s.kitty)? {
-            KittyState::Unprobed | KittyState::Unsupported => Ok(false),
-            KittyState::Supported | KittyState::Enabled => {
-                self.turn_on(&mut out, Kitty).map(|()| true)
-            }
+        if mode == Kitty
+            && matches!(
+                session(self.id, |s| s.kitty)?,
+                KittyState::Unprobed | KittyState::Unsupported
+            )
+        {
+            return Ok(false);
         }
-    }
-
-    /// Whether this session has the Kitty keyboard protocol enabled.
-    pub fn kitty_enabled(&self) -> bool {
-        self.enabled(Kitty)
-    }
-
-    /// Enable bracketed paste for this session, so a paste arrives as one
-    /// [`PasteMessage`](crate::event::PasteMessage). On Windows, crossterm cannot read pastes: this
-    /// returns [`io::ErrorKind::Unsupported`] without writing anything.
-    pub fn enable_bracketed_paste(&self) -> io::Result<()> {
-        if cfg!(windows) {
-            return Err(io::ErrorKind::Unsupported.into());
+        if session(self.id, |s| s.is_on(mode))? {
+            return Ok(true);
         }
-        self.turn_on(&mut stdout().lock(), Paste)
-    }
-
-    /// Enable focus reporting for this session.
-    pub fn enable_focus_reporting(&self) -> io::Result<()> {
-        self.turn_on(&mut stdout().lock(), Focus)
-    }
-
-    /// Whether this session reports focus changes.
-    pub fn focus_reporting_enabled(&self) -> bool {
-        self.enabled(Focus)
-    }
-
-    /// Enable mouse capture for this session.
-    pub fn enable_mouse_capture(&self) -> io::Result<()> {
-        self.turn_on(&mut stdout().lock(), Mouse)
-    }
-
-    /// Whether this session captures mouse input.
-    pub fn mouse_enabled(&self) -> bool {
-        self.enabled(Mouse)
+        // Bytes stuck from an earlier failure fail this first, so nothing more queues.
+        out.flush()?;
+        if let Err(err) = mode.write(&mut out, true) {
+            // A failed flush may still send the escape; the rollback is best effort, and the
+            // enable's error is the one to report.
+            let _ = mode.write(&mut out, false);
+            return Err(err);
+        }
+        session(self.id, |s| match mode {
+            Kitty => s.kitty = KittyState::Enabled,
+            Paste | Mouse | Focus => s.modes.push(mode),
+        })
+        .map(|()| true)
     }
 }
 

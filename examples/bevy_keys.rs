@@ -9,7 +9,7 @@ use bevy::{
     },
     prelude::*,
 };
-use bevy_ratatui::{CrosstermContext, TerminalPlugins, translation::ReleaseKey};
+use bevy_ratatui::{CrosstermContext, TerminalMode, TerminalPlugins, translation::ReleaseKey};
 use ratatui::text::Text;
 
 fn main() -> Result<()> {
@@ -39,7 +39,7 @@ fn draw_scene_system(
     if let Some(key) = forwarded.read().last() {
         *last_bevy_keypress = Some(key.clone());
     }
-    let kitty_enabled = context.kitty_enabled();
+    let kitty_enabled = context.mode_enabled(TerminalMode::Kitty);
     context.draw(|frame| {
         let mut text = Text::raw(if kitty_enabled {
             "Kitty protocol enabled!"

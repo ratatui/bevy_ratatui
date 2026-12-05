@@ -5,7 +5,9 @@ use bevy::{
     app::{AppExit, ScheduleRunnerPlugin},
     prelude::*,
 };
-use bevy_ratatui::{CrosstermContext, TerminalKeysPlugin, TerminalPlugins, event::KeyMessage};
+use bevy_ratatui::{
+    CrosstermContext, TerminalKeysPlugin, TerminalMode, TerminalPlugins, event::KeyMessage,
+};
 use ratatui::crossterm::event::KeyEventKind;
 use ratatui::text::Text;
 
@@ -32,7 +34,7 @@ fn draw_scene_system(
     mut context: ResMut<CrosstermContext>,
     last_keypress: Option<Res<LastKeypress>>,
 ) -> Result {
-    let kitty_enabled = context.kitty_enabled();
+    let kitty_enabled = context.mode_enabled(TerminalMode::Kitty);
     context.draw(|frame| {
         let mut text = Text::raw(if kitty_enabled {
             "Kitty protocol enabled!"
