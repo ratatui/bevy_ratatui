@@ -183,16 +183,13 @@ fn follow_camera(
             })
     });
     let default = ui_camera.get();
-    let own = usable.clone().filter(|(.., fallback)| !fallback);
-    let chosen = match own.clone().find(|(camera, ..)| Some(*camera) == default) {
+    // The app's own before a fallback, then Bevy UI's default, then the highest order.
+    let chosen = usable.max_by_key(|(camera, settings, _, fallback)| {
+        (!fallback, Some(*camera) == default, settings.order, *camera)
+    });
+    let chosen = match chosen {
         Some((camera, ..)) => camera,
-        None => match own.max_by_key(|(camera, settings, ..)| (settings.order, *camera)) {
-            Some((camera, ..)) => camera,
-            None => match usable.map(|(camera, ..)| camera).next() {
-                Some(fallback) => fallback,
-                None => commands.spawn((Camera2d, FallbackCamera)).id(),
-            },
-        },
+        None => commands.spawn((Camera2d, FallbackCamera)).id(),
     };
     for (camera, .., fallback) in &cameras {
         if fallback && camera != chosen {
