@@ -1414,6 +1414,7 @@ dependencies = [
  "bevy",
  "bevy_terminal_ratatui",
  "color-eyre",
+ "crossterm_winapi",
  "rand 0.9.4",
  "ratatui",
 ]
