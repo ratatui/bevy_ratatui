@@ -562,8 +562,8 @@ fn an_inactive_camera_does_not_stand_in_for_one_that_draws() {
 
 #[test]
 fn the_default_ui_camera_takes_the_terminal_only_where_it_can_show_it() {
-    // Ahead of a camera that wins on entity order; on another window; wholly off the window, and
-    // then clamped by Bevy's camera update to a sliver too narrow for a cell.
+    // Ahead of a camera with a higher order; on another window; wholly off the window, and then
+    // clamped by Bevy's camera update to a sliver too narrow for a cell.
     for case in 0..3 {
         let mut app = app();
         app.add_message::<WindowResized>()
@@ -583,7 +583,11 @@ fn the_default_ui_camera_takes_the_terminal_only_where_it_can_show_it() {
             });
         }
         let marked = marked.id();
-        let later = app.world_mut().spawn(Camera2d).id();
+        let later = Camera {
+            order: 1,
+            ..default()
+        };
+        let later = app.world_mut().spawn((Camera2d, later)).id();
         for _ in 0..4 {
             app.update();
             assert_eq!(cameras(&mut app).len(), 2, "none is spawned");
