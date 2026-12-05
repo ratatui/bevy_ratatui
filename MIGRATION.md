@@ -394,8 +394,8 @@ No code change, but an app can notice:
   `OnAppExitSystems`; write `AppExit` before that set.
 - **At most 512 terminal reports per update.** A flood (an unbracketed paste, a
   mouse storm) no longer holds one frame forever. Reports crossterm has already
-  read wait, in order, for the next updates; bytes still in the kernel wait for
-  crossterm's next wake-up, which only new input brings.
+  read wait, in order, for the next updates. On Unix, bytes still in the kernel
+  may wait for crossterm's next wake-up, which only new input brings.
 - **Windows console mode is restored exactly.** Ending a session sets the
   console input mode back to what it was, instead of turning on line input,
   echo and processed input.
