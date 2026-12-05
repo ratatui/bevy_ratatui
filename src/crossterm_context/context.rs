@@ -93,9 +93,59 @@ enum KittyState {
     Enabled,
 }
 
+// The input mode a session restores. Unix: raw mode is turned on unless it is on, and only then off
+// again. Windows: crossterm's `disable_raw_mode` turns echo, line and processed input on, and its
+// mouse capture restores the process's first mode, so `CONIN$`'s mode is always saved and set back;
+// the console calls here name the failing call.
+#[cfg(not(windows))]
+struct Saved;
+#[cfg(not(windows))]
+impl Saved {
+    fn enable_raw() -> io::Result<Option<Self>> {
+        if terminal::is_raw_mode_enabled()? {
+            return Ok(None);
+        }
+        terminal::enable_raw_mode().map(|()| Some(Self))
+    }
+
+    fn restore(self) -> io::Result<()> {
+        terminal::disable_raw_mode()
+    }
+}
+
+#[cfg(windows)]
+struct Saved(u32);
+#[cfg(windows)]
+impl Saved {
+    fn enable_raw() -> io::Result<Option<Self>> {
+        let mode = console()?.mode().map_err(named("GetConsoleMode"))?;
+        if !terminal::is_raw_mode_enabled()? {
+            terminal::enable_raw_mode()?;
+        }
+        Ok(Some(Self(mode)))
+    }
+
+    fn restore(self) -> io::Result<()> {
+        let set = console()?.set_mode(self.0);
+        set.map_err(named(format!("SetConsoleMode({:#x})", self.0)))
+    }
+}
+
+#[cfg(windows)]
+fn console() -> io::Result<crossterm_winapi::ConsoleMode> {
+    let handle = crossterm_winapi::Handle::current_in_handle().map_err(named("open"))?;
+    Ok(handle.into())
+}
+
+/// Keeps the error's kind, not its OS code.
+#[cfg(windows)]
+fn named(call: impl std::fmt::Display) -> impl FnOnce(io::Error) -> io::Error {
+    move |e| io::Error::new(e.kind(), format!("{call} on CONIN$: {e}"))
+}
+
 struct Session {
     id: SessionId,
-    raw: bool,
+    raw: Option<Saved>,
     /// The modes on, but Kitty, which `kitty` tracks.
     modes: Vec<TerminalMode>,
     kitty: KittyState,
@@ -133,8 +183,8 @@ impl Session {
         }
         record(out.execute(LeaveAlternateScreen).map(drop));
         record(out.execute(cursor::Show).map(drop));
-        if session.raw {
-            record(terminal::disable_raw_mode());
+        if let Some(saved) = session.raw {
+            record(saved.restore());
         }
         first_err.map_or(Ok(()), Err)
     }
@@ -316,15 +366,14 @@ impl CrosstermContext {
         if active().is_some() {
             return Err("a crossterm session is already active".into());
         }
-        let raw = !terminal::is_raw_mode_enabled()?;
-        if raw {
-            terminal::enable_raw_mode()?;
-        }
+        let raw = Saved::enable_raw()?;
         if let Err(err) = out.execute(EnterAlternateScreen) {
-            if raw {
-                let _ = terminal::disable_raw_mode();
+            // The enter's error comes first; a failed rollback is named in it.
+            return Err(match raw.map_or(Ok(()), Saved::restore) {
+                Ok(()) => err,
+                Err(e) => io::Error::new(err.kind(), format!("{err}; restoring input: {e}")),
             }
-            return Err(err.into());
+            .into());
         }
         *active() = Some(Session {
             id,
