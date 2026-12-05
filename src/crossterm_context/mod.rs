@@ -7,9 +7,9 @@ pub use ratatui::crossterm;
 use bevy::{app::PluginGroupBuilder, prelude::*};
 
 use crate::{
-    ContextSystems, CrosstermContext, TerminalKeysPlugin, TerminalMode,
+    CrosstermContext, TerminalKeysPlugin, TerminalMode,
     event::{EventPlugin, InputSet, TerminalModeFailed, configure_input_sets},
-    ratatui_plugin::{ContextPlugins, Setup},
+    ratatui_plugin::add_context,
 };
 
 /// Install the terminal backend, forwarding keys to Bevy's keyboard input, in any order with
@@ -26,10 +26,10 @@ impl PluginGroup for TerminalPlugins {
     }
 }
 
-/// Create the terminal context, its session started, in [`ContextSystems`] unless one exists,
-/// and end its session in [`bevy::app::OnAppExitSystems`], keeping the context: following Bevy's
-/// convention, write [`AppExit`] before that set. A context the app supplies is kept as it is,
-/// suspended or not.
+/// Create the terminal context, its session started, in [`ContextSystems`](crate::ContextSystems)
+/// unless one exists, and end its session in [`bevy::app::OnAppExitSystems`], keeping the context:
+/// following Bevy's convention, write [`AppExit`] before that set. A context the app supplies is
+/// kept as it is, suspended or not.
 ///
 /// Every session gets bracketed paste where supported, so a paste arrives as one `PasteMessage`,
 /// not as key input (nor as Bevy `KeyboardInput` when forwarding), and the Kitty protocol if
@@ -60,17 +60,7 @@ impl Plugin for TerminalContextPlugin {
         let kitty = self.enable_kitty_protocol.then_some(TerminalMode::Kitty);
         let modes: Vec<_> = [TerminalMode::Paste].into_iter().chain(kitty).collect();
         want(app, &modes);
-        app.world_mut().get_resource_or_init::<ContextPlugins>().0 += 1;
-        app.add_systems(
-            PreStartup,
-            (|mut commands: Commands, setup: Setup<CrosstermContext>| -> Result {
-                if setup.create()? {
-                    commands.insert_resource(CrosstermContext::init()?);
-                }
-                Ok(())
-            })
-            .in_set(ContextSystems),
-        );
+        add_context(app, CrosstermContext::init);
         app.add_systems(
             Last,
             (|context: Option<ResMut<CrosstermContext>>| {

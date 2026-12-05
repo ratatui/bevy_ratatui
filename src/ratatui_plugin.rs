@@ -41,11 +41,11 @@ impl RatatuiContext<'_> {
 
 /// How many backend context plugins the app has, counted as each (a unique plugin) builds.
 #[derive(Resource, Default)]
-pub(crate) struct ContextPlugins(pub(crate) u8);
+struct ContextPlugins(u8);
 
 /// What a context plugin's setup system checks before creating its context `Own`.
 #[derive(SystemParam)]
-pub(crate) struct Setup<'w, Own: Resource> {
+struct Setup<'w, Own: Resource> {
     plugins: Res<'w, ContextPlugins>,
     own: Option<Res<'w, Own>>,
     #[cfg(feature = "crossterm")]
@@ -56,7 +56,7 @@ pub(crate) struct Setup<'w, Own: Resource> {
 
 impl<Own: Resource> Setup<'_, Own> {
     /// Whether to create `Own` (not if supplied); an error with another backend's plugin or context.
-    pub(crate) fn create(&self) -> Result<bool> {
+    fn create(&self) -> Result<bool> {
         #[rustfmt::skip]
         let contexts = [
             #[cfg(feature = "crossterm")] self.terminal.is_some(),
@@ -68,6 +68,22 @@ impl<Own: Resource> Setup<'_, Own> {
         }
         Ok(self.own.is_none())
     }
+}
+
+/// Counts a context plugin as it builds, and creates its context `Own` with `init` in
+/// [`ContextSystems`] if [`Setup::create`] says to.
+pub(crate) fn add_context<Own: Resource>(app: &mut App, init: fn() -> Result<Own>) {
+    app.world_mut().get_resource_or_init::<ContextPlugins>().0 += 1;
+    app.add_systems(
+        PreStartup,
+        (move |mut commands: Commands, setup: Setup<Own>| -> Result {
+            if setup.create()? {
+                commands.insert_resource(init()?);
+            }
+            Ok(())
+        })
+        .in_set(ContextSystems),
+    );
 }
 
 /// The `PreStartup` set in which the selected plugin creates its context.
