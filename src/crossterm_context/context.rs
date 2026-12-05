@@ -93,14 +93,19 @@ enum KittyState {
     Enabled,
 }
 
-/// Restores the input mode raw mode replaced. On Windows, crossterm's `disable_raw_mode` turns echo,
-/// line and processed input on, so there `CONIN$`'s mode is set back; errors name the failing call.
+// The input mode a session restores. Unix: raw mode is turned on unless it is on, and only then off
+// again. Windows: crossterm's `disable_raw_mode` turns echo, line and processed input on, and its
+// mouse capture restores the process's first mode, so `CONIN$`'s mode is always saved and set back;
+// the console calls here name the failing call.
 #[cfg(not(windows))]
 struct Saved;
 #[cfg(not(windows))]
 impl Saved {
-    fn enable_raw() -> io::Result<Self> {
-        terminal::enable_raw_mode().map(|()| Self)
+    fn enable_raw() -> io::Result<Option<Self>> {
+        if terminal::is_raw_mode_enabled()? {
+            return Ok(None);
+        }
+        terminal::enable_raw_mode().map(|()| Some(Self))
     }
 
     fn restore(self) -> io::Result<()> {
@@ -112,9 +117,12 @@ impl Saved {
 struct Saved(u32);
 #[cfg(windows)]
 impl Saved {
-    fn enable_raw() -> io::Result<Self> {
+    fn enable_raw() -> io::Result<Option<Self>> {
         let mode = console()?.mode().map_err(named("GetConsoleMode"))?;
-        terminal::enable_raw_mode().map(|()| Self(mode))
+        if !terminal::is_raw_mode_enabled()? {
+            terminal::enable_raw_mode()?;
+        }
+        Ok(Some(Self(mode)))
     }
 
     fn restore(self) -> io::Result<()> {
@@ -129,6 +137,7 @@ fn console() -> io::Result<crossterm_winapi::ConsoleMode> {
     Ok(handle.into())
 }
 
+/// Keeps the error's kind, not its OS code.
 #[cfg(windows)]
 fn named(call: impl std::fmt::Display) -> impl FnOnce(io::Error) -> io::Error {
     move |e| io::Error::new(e.kind(), format!("{call} on CONIN$: {e}"))
@@ -357,14 +366,14 @@ impl CrosstermContext {
         if active().is_some() {
             return Err("a crossterm session is already active".into());
         }
-        let raw = (!terminal::is_raw_mode_enabled()?).then(Saved::enable_raw);
-        let raw = raw.transpose()?;
+        let raw = Saved::enable_raw()?;
         if let Err(err) = out.execute(EnterAlternateScreen) {
-            // The enter's error is the one to report; the rollback is best effort.
-            if let Some(saved) = raw {
-                let _ = saved.restore();
+            // The enter's error comes first; a failed rollback is named in it.
+            return Err(match raw.map_or(Ok(()), Saved::restore) {
+                Ok(()) => err,
+                Err(e) => io::Error::new(err.kind(), format!("{err}; restoring input: {e}")),
             }
-            return Err(err.into());
+            .into());
         }
         *active() = Some(Session {
             id,

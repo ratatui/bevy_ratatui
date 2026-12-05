@@ -8,49 +8,82 @@ fn main() {}
 #[cfg(windows)]
 fn main() {
     use crossterm_winapi::{ConsoleMode, Handle};
-    use std::{env, fs::OpenOptions, process::Command};
+    use io::ErrorKind::PermissionDenied;
+    use std::{env, fs::OpenOptions, io, process, thread, time::Duration, time::Instant};
 
-    if let Ok(case) = env::var("CONSOLE_MODE_CASE") {
-        let ok = bevy_ratatui::CrosstermContext::init().is_ok(); // and dropped at once
-        return eprintln!("{case}: init {}", if ok { "succeeded" } else { "failed" });
-    }
     const ENABLE_LINE_INPUT: u32 = 0x2;
     const ENABLE_ECHO_INPUT: u32 = 0x4;
-
-    /// Sets the parent's mode back however the test ends.
-    struct Restore(ConsoleMode, u32);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            if let Err(err) = self.0.set_mode(self.1) {
-                eprintln!("console_mode: restoring mode {:#x}: {err}", self.1);
-            }
-        }
-    }
+    const NOT_RAW: u32 = 0x1 | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT; // and processed input
     let found = Handle::current_in_handle().map(ConsoleMode::from);
+
+    // The child runs one case, reports it on stderr, and panics (exits nonzero) if it went wrong.
+    let arg = env::args().nth(1).unwrap_or_default();
+    if let Some(case) = arg.strip_prefix("--child=") {
+        match (case, bevy_ratatui::CrosstermContext::init()) {
+            ("teardown", Ok(context)) => {
+                let mode = found.and_then(|c| c.mode()).expect("GetConsoleMode");
+                assert_eq!(mode & NOT_RAW, 0, "teardown: not raw: {mode:#x}");
+                drop(context);
+                eprintln!("teardown: init succeeded, raw in the session ({mode:#x})");
+            }
+            ("rollback", Err(err)) => {
+                // The write to the read-only `CONOUT$` is refused: no `CONIN$` call failed first.
+                let refused = err
+                    .downcast_ref::<io::Error>()
+                    .filter(|e| e.kind() == PermissionDenied);
+                let refused = refused.filter(|e| !e.to_string().contains("CONIN$"));
+                let refused =
+                    refused.unwrap_or_else(|| panic!("rollback: failed elsewhere: {err}"));
+                eprintln!("rollback: init failed entering the alternate screen: {refused}");
+            }
+            (case, res) => panic!("{case}: unexpected init result: {:?}", res.map(drop)),
+        }
+        return;
+    }
+
     let (console, parent) = match found.and_then(|c| c.mode().map(|mode| (c, mode))) {
         Ok(found) => found,
         Err(err) => return println!("console_mode: SKIPPED, no console on CONIN$ ({err})"),
     };
-    let _restore = Restore(console.clone(), parent);
     let set = (parent | ENABLE_LINE_INPUT) & !ENABLE_ECHO_INPUT;
     console.set_mode(set).expect("SetConsoleMode");
 
     // A read-only `CONOUT$` is a terminal that refuses writes, so entering the alternate screen
     // fails and `init` rolls back, if crossterm writes it as an escape, not through the console API.
-    for (case, write) in [("teardown", true), ("rollback", false)] {
+    let run = |case: &str, write: bool| -> Result<(), String> {
+        let fail = |e: io::Error| format!("{case}: {e}");
         let stdout = OpenOptions::new().read(true).write(write).open("CONOUT$");
-        let child = Command::new(env::current_exe().expect("the test binary"))
-            .env("CONSOLE_MODE_CASE", case)
-            .stdout(stdout.expect("CONOUT$"))
-            .output()
-            .expect("the child");
-        let after = console.mode().expect("GetConsoleMode");
+        let mut child = process::Command::new(env::current_exe().map_err(fail)?)
+            .arg(format!("--child={case}"))
+            .stdin(process::Stdio::null())
+            .stdout(stdout.map_err(fail)?)
+            .stderr(process::Stdio::piped())
+            .spawn()
+            .map_err(fail)?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while child.try_wait().map_err(fail)?.is_none() {
+            if Instant::now() > deadline {
+                let reaped = child.kill().and_then(|()| child.wait());
+                return Err(format!("{case}: hung for 60 s; killed: {reaped:?}"));
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let child = child.wait_with_output().map_err(fail)?;
+        let after = console.mode().map_err(fail)?;
         let report = String::from_utf8_lossy(&child.stderr).trim().to_owned();
         println!("console_mode: {report} -> mode {after:#x}, set {set:#x}");
-        if case == "rollback" && report.contains("succeeded") {
-            println!("console_mode: rollback NOT exercised: the alternate screen did not fail");
+        match (child.status.success(), after == set) {
+            (false, _) => Err(format!("{case}: the child failed: {report}")),
+            (_, false) => Err(format!("{case}: the session changed the input mode")),
+            _ => Ok(()),
         }
-        assert!(child.status.success(), "{case}: the child failed: {report}");
-        assert_eq!(after, set, "{case}: the session changed the input mode");
-    }
+    };
+    let outcome = run("teardown", true).and_then(|()| run("rollback", false));
+    // The parent's mode back, and checked, before any failure is reported.
+    let restored = match console.set_mode(parent).and_then(|()| console.mode()) {
+        Ok(mode) if mode == parent => Ok(()),
+        other => Err(format!("restoring mode {parent:#x}: {other:x?}")),
+    };
+    let failures = Vec::from_iter([outcome, restored].into_iter().flat_map(Result::err));
+    assert!(failures.is_empty(), "console_mode: {}", failures.join("; "));
 }
