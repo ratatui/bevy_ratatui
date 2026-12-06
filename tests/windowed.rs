@@ -394,6 +394,28 @@ fn a_change_of_scale_factor_keeps_the_window_filled() {
     assert!(after.grid().width < before.grid().width);
 }
 
+/// The raster scale does not wait for the view, its camera or a fit: it is set in the first
+/// `PreUpdate` even with no sync point there to make the view or its binding visible.
+#[test]
+fn the_raster_scale_follows_the_window_from_the_first_update() {
+    let mut app = app();
+    app.edit_schedule(PreUpdate, |s| {
+        s.set_build_settings(ScheduleBuildSettings {
+            auto_insert_apply_deferred: false,
+            ..default()
+        });
+    });
+    window(&mut app, |window| {
+        window.resolution.set_scale_factor_override(Some(2.0));
+    });
+    app.update();
+    let mut config = app
+        .world_mut()
+        .query_filtered::<&TerminalRenderConfig, With<WindowedContext>>();
+    let config = config.single(app.world()).expect("the context's config");
+    assert_eq!(config.raster.scale, 2.0);
+}
+
 #[test]
 fn a_minimized_window_keeps_its_grid() {
     let mut app = app();

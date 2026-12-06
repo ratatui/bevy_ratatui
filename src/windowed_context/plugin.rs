@@ -275,15 +275,15 @@ fn fitted_grid(
 fn fit_to_window(
     window: Single<&Window, With<PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
-    texture: Single<&TerminalTexture, With<WindowedContext>>,
+    fitting: Single<(&TerminalTexture, &mut WindowedContext)>,
     view: Single<(&mut TerminalView, &UiTargetCamera)>,
     cameras: Query<&Camera>,
-    mut context: ResMut<WindowedContext>,
 ) {
+    let (texture, mut context) = fitting.into_inner();
     let (view, camera) = view.into_inner();
     let camera = cameras.get(camera.0).ok();
     // A minimized window has no size; keep the grid, and what is drawn in it, until it returns.
-    let Some(grid) = fitted_grid(&window, ui_scale.as_deref(), camera, &texture) else {
+    let Some(grid) = fitted_grid(&window, ui_scale.as_deref(), camera, texture) else {
         return;
     };
     // Compared first, so that an unchanged context is not marked changed.
