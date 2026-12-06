@@ -400,14 +400,12 @@ fn present(
     };
     // None if not fitted since the context was inserted, or removed.
     let texture = texture.as_deref().filter(|_| view.fitted);
-    let (width, height, shown) = match texture.map(|texture| (texture, texture.measured())) {
-        Some((texture, Some(geometry))) if Some(geometry.grid()) == fit(texture) => {
+    let (width, height, shown) = match texture.and_then(|t| Some((t, t.measured()?))) {
+        Some((texture, geometry)) if Some(geometry.grid()) == fit(texture) => {
             let size = geometry.logical_size();
             (px(size.x), px(size.y), texture.image().clone())
         }
-        // Loading or failed: keep the last frame shown, which was fitted.
-        Some((texture, None)) if image.image == *texture.image() => return,
-        // Drawn at a grid that does not fit, another context's image, unfitted or removed.
+        // Loading or failed, drawn at a grid that does not fit, unfitted or removed.
         _ => (Val::Auto, Val::Auto, ImageNode::default().image),
     };
     node.reborrow()
