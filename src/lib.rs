@@ -1,9 +1,12 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![forbid(unsafe_code)]
 // These lints deny the listed panicking constructs in library code (not every possible panic);
-// `dbg_macro` is here because debug output corrupts the terminal, and `mem_forget` because a
-// forgotten terminal leaks its cell buffers on every stale drop. Any local `#[allow]` of them
-// needs review. The crate root covers only this library: examples, integration and doc tests are
-// other crates, and `cfg(test)` builds (unit tests) are exempt.
+// `dbg_macro` and the print lints are here because stray output corrupts the terminal (deliberate
+// writes to `stderr()` stay allowed), and `mem_forget` because a forgotten terminal leaks its cell
+// buffers on every stale drop. `unused_must_use` keeps an ignored `Result` visible, and
+// `allow_attributes_without_reason` makes every local `#[allow]` say why; any of them needs
+// review. The crate root covers only this library: examples, integration and doc tests are other
+// crates, and `cfg(test)` builds (unit tests) are exempt from the denies, not from `forbid`.
 #![cfg_attr(
     not(test),
     deny(
@@ -15,7 +18,15 @@
         clippy::todo,
         clippy::unimplemented,
         clippy::dbg_macro,
-        clippy::mem_forget
+        clippy::mem_forget,
+        unused_must_use,
+        clippy::string_slice,
+        clippy::print_stdout,
+        clippy::print_stderr,
+        clippy::exit,
+        clippy::panic_in_result_fn,
+        clippy::fallible_impl_from,
+        clippy::allow_attributes_without_reason
     )
 )]
 //! Plugins for building terminal applications with [Bevy] and [Ratatui].
