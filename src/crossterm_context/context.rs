@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::event::TerminalModeFailed;
-use TerminalMode::{Focus, Kitty, Mouse, Paste};
+use TerminalMode::{Kitty, Paste};
 use bevy::prelude::*;
 use ratatui::{
     CompletedFrame, Frame, Terminal,
@@ -84,13 +84,12 @@ impl TerminalMode {
     }
 }
 
-/// The Kitty protocol in a session: probed once, then pushed if supported.
+/// What a session's probe found of the Kitty protocol: probed once, then pushed if supported.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KittyState {
     Unprobed,
     Unsupported,
     Supported,
-    Enabled,
 }
 
 // The input mode a session restores. Unix: raw mode is turned on unless it is on, and only then off
@@ -146,7 +145,7 @@ fn named(call: impl std::fmt::Display) -> impl FnOnce(io::Error) -> io::Error {
 struct Session {
     id: SessionId,
     raw: Option<Saved>,
-    /// The modes on, but Kitty, which `kitty` tracks.
+    /// The modes on.
     modes: Vec<TerminalMode>,
     kitty: KittyState,
     /// The modes whose failure to turn on was reported.
@@ -154,13 +153,6 @@ struct Session {
 }
 
 impl Session {
-    fn is_on(&self, mode: TerminalMode) -> bool {
-        match mode {
-            Kitty => self.kitty == KittyState::Enabled,
-            Paste | Mouse | Focus => self.modes.contains(&mode),
-        }
-    }
-
     /// End the active session with this `id`, or for the panic hook (`None`) any. Takes it out under
     /// stdout's lock, which it holds through teardown, so a racing hook, `Drop`, `init` or draw
     /// cannot overtake it. Every step is tried, as one can fail and the next still work; returns
@@ -170,23 +162,15 @@ impl Session {
         let Some(session) = active().take_if(|s| id.is_none_or(|id| id == s.id)) else {
             return Ok(());
         };
-        let mut first_err = None;
-        let mut record = |res: io::Result<()>| {
-            if let Err(err) = res {
-                first_err.get_or_insert(err);
-            }
-        };
-
         // Every mode off before the leave: Kitty's flags belong to the alternate screen.
-        for mode in TerminalMode::ALL.into_iter().filter(|&m| session.is_on(m)) {
-            record(mode.write(&mut out, false));
-        }
-        record(out.execute(LeaveAlternateScreen).map(drop));
-        record(out.execute(cursor::Show).map(drop));
-        if let Some(saved) = session.raw {
-            record(saved.restore());
-        }
-        first_err.map_or(Ok(()), Err)
+        let on = TerminalMode::ALL
+            .into_iter()
+            .filter(|m| session.modes.contains(m));
+        let mut steps: Vec<_> = on.map(|mode| mode.write(&mut out, false)).collect();
+        steps.push(out.execute(LeaveAlternateScreen).map(drop));
+        steps.push(out.execute(cursor::Show).map(drop));
+        steps.push(session.raw.map_or(Ok(()), Saved::restore));
+        steps.into_iter().collect()
     }
 }
 
@@ -319,6 +303,14 @@ pub struct CrosstermContext {
     live: Option<Live>,
 }
 
+/// `err`, then the failure of the rollback after it, `undo`, if that failed too.
+fn rolled_back(err: io::Error, undo: io::Result<()>, step: &str) -> io::Error {
+    match undo {
+        Ok(()) => err,
+        Err(e) => io::Error::new(err.kind(), format!("{err}; {step}: {e}")),
+    }
+}
+
 /// A session's terminal, whose backend holds the session's id (its only copy).
 #[derive(Debug)]
 struct Live(Terminal<SessionBackend>);
@@ -345,12 +337,8 @@ impl Live {
         let id = SessionId(id.map_err(|n| format!("no session id after {n}: restart the app"))?);
         let raw = Saved::enable_raw()?;
         if let Err(err) = out.execute(EnterAlternateScreen) {
-            // The enter's error comes first; a failed rollback is named in it.
-            return Err(match raw.map_or(Ok(()), Saved::restore) {
-                Ok(()) => err,
-                Err(e) => io::Error::new(err.kind(), format!("{err}; restoring input: {e}")),
-            }
-            .into());
+            let undo = raw.map_or(Ok(()), Saved::restore);
+            return Err(rolled_back(err, undo, "restoring input").into());
         }
         *active() = Some(Session {
             id,
@@ -360,14 +348,9 @@ impl Live {
             reported: default(),
         });
         // Built once its session is active, as the backend's size query is gated; a failure ends it.
-        match Terminal::new(SessionBackend { id, muted: false }) {
-            Ok(terminal) => Ok(Self(terminal)),
-            Err(err) => Err(match Session::end(Some(id)) {
-                Ok(()) => err,
-                Err(e) => io::Error::new(err.kind(), format!("{err}; restoring the terminal: {e}")),
-            }
-            .into()),
-        }
+        let terminal = Terminal::new(SessionBackend { id, muted: false });
+        let undo = |err| rolled_back(err, Session::end(Some(id)), "restoring the terminal");
+        Ok(terminal.map(Self).map_err(undo)?)
     }
 
     fn id(&self) -> SessionId {
@@ -496,31 +479,26 @@ impl CrosstermContext {
     /// Turns on each of `modes` not yet on, in order, and returns each mode's first failure in the
     /// session. Every mode is tried: each fails at once while earlier bytes are stuck.
     pub(crate) fn apply(&self, modes: &[TerminalMode]) -> Vec<TerminalModeFailed> {
-        let mut failed = Vec::new();
-        for mode in TerminalMode::ALL.into_iter().filter(|m| modes.contains(m)) {
-            // Crossterm cannot read pastes on Windows: not tried, so not reported.
-            let result = if mode == Paste && cfg!(windows) {
-                Ok(())
-            } else {
-                self.enable_mode(mode).map(drop)
-            };
+        let wanted = TerminalMode::ALL.into_iter().filter(|m| modes.contains(m));
+        // Crossterm cannot read pastes on Windows: not tried, so not reported.
+        let tried = wanted.filter(|&mode| !(mode == Paste && cfg!(windows)));
+        let reported = tried.filter_map(|mode| {
+            let error = self.enable_mode(mode).err()?;
             // Kitty is optional: a failed probe or push is reported, not one that is retried (it
             // would block, or stuck bytes refused it) nor a probe that found no support.
             let report = |s: &mut Session| {
                 (mode != Kitty || s.kitty != KittyState::Unprobed) && s.reported.insert(mode)
             };
-            if let Err(error) = result
-                && self.with_session(report).is_ok_and(|r| r)
-            {
-                failed.push(TerminalModeFailed { mode, error });
-            }
-        }
-        failed
+            let report = self.with_session(report).is_ok_and(|r| r);
+            report.then_some(TerminalModeFailed { mode, error })
+        });
+        reported.collect()
     }
 
     /// Whether this context's session is active with `mode` on.
     pub fn mode_enabled(&self, mode: TerminalMode) -> bool {
-        self.with_session(|s| s.is_on(mode)).is_ok_and(|on| on)
+        self.with_session(|s| s.modes.contains(&mode))
+            .is_ok_and(|on| on)
     }
 
     /// Turn `mode` on for this session (nothing to do if it is on); returns `Ok(true)` once it is
@@ -556,15 +534,10 @@ impl CrosstermContext {
             }
             probe?;
         }
-        if mode == Kitty
-            && matches!(
-                session(id, |s| s.kitty)?,
-                KittyState::Unprobed | KittyState::Unsupported
-            )
-        {
+        if mode == Kitty && session(id, |s| s.kitty)? != KittyState::Supported {
             return Ok(false);
         }
-        if session(id, |s| s.is_on(mode))? {
+        if session(id, |s| s.modes.contains(&mode))? {
             return Ok(true);
         }
         // Bytes stuck from an earlier failure fail this first, so nothing more queues.
@@ -575,11 +548,7 @@ impl CrosstermContext {
             let _ = mode.write(&mut out, false);
             return Err(err);
         }
-        session(id, |s| match mode {
-            Kitty => s.kitty = KittyState::Enabled,
-            Paste | Mouse | Focus => s.modes.push(mode),
-        })
-        .map(|()| true)
+        session(id, |s| s.modes.push(mode)).map(|()| true)
     }
 }
 

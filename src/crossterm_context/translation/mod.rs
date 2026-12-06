@@ -123,13 +123,12 @@ struct TerminalInput<'w, 's, M: Message> {
     focus: MessageReader<'w, 's, FocusMessage>,
 }
 
-/// The start of a forwarder's update: the context, whether the session changed (dropping staged
+/// The start of a forwarder's update: whether the session changed (dropping staged
 /// input), focus was lost (a live terminal sends at most one focus change per poll; see
 /// [`TerminalInput::begin`] for several), and to forward
 /// every event at once, on focus loss or for a burst of more than [`MAX_PENDING`]; and the staged
 /// input, then this update's, in wire order.
-struct Begin<'a, T> {
-    context: Option<&'a CrosstermContext>,
+struct Begin<T> {
     changed: bool,
     lost: bool,
     flush: bool,
@@ -146,7 +145,7 @@ impl<'w, 's, M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'w
         staged: &mut Staged<T>,
         any_lost: bool,
         admit: impl Fn(&T) -> bool,
-    ) -> Begin<'_, T> {
+    ) -> Begin<T> {
         let focus = self.focus.read().map(|f| *f == FocusMessage::Lost);
         // Read every message either way, so none is left for the next update.
         let lost = if any_lost {
@@ -168,7 +167,6 @@ impl<'w, 's, M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'w
         events.extend(self.input.read().map(|m| **m));
         let flush = lost || events.iter().filter(|e| admit(e)).count() > MAX_PENDING;
         Begin {
-            context,
             changed,
             lost,
             flush,

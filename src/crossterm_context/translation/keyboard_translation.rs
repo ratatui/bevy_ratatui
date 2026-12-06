@@ -74,15 +74,6 @@ enum Role {
     Synthetic(Mods),
 }
 
-impl Role {
-    fn modifier_bit(self) -> Mods {
-        match self {
-            Self::Native(bit, _) | Self::Synthetic(bit) => bit,
-            Self::Key(..) => Mods::empty(),
-        }
-    }
-}
-
 #[derive(Clone)]
 struct Down {
     /// The hold's identity, so distinct keys that map to one Bevy key keep separate holds.
@@ -117,14 +108,6 @@ fn same_key(a: &KeyboardInput, b: &KeyboardInput) -> bool {
             (a, b) => a == b,
         },
         _ => true,
-    }
-}
-
-/// Refreshes a matched hold: when it was last seen and a key's chord flags, never its lifetime.
-fn refresh(seen: &mut Stamp, flags: Option<&mut Mods>, now: Stamp, new_flags: Mods) {
-    *seen = now;
-    if let Some(flags) = flags {
-        *flags = new_flags;
     }
 }
 
@@ -193,7 +176,11 @@ impl Held {
         match edge.state {
             ButtonState::Released => self.0.iter().any(|d| {
                 same_key(&d.press, edge)
-                    && (d.since == frame || new_chord_uses(d.role.modifier_bit()))
+                    && (d.since == frame
+                        || match d.role {
+                            Role::Native(bit, _) | Role::Synthetic(bit) => new_chord_uses(bit),
+                            Role::Key(..) => false,
+                        })
             }),
             ButtonState::Pressed => {
                 !edge.repeat
@@ -236,8 +223,8 @@ impl Held {
         }
     }
 
-    /// Applies an admitted report; `native` is the lifetime a hold it creates gets.
-    fn apply(&mut self, event: KeyEvent, native: bool, frame: Stamp, out: &mut Vec<KeyboardInput>) {
+    /// Applies an admitted report; `end` is how a hold it creates is released.
+    fn apply(&mut self, event: KeyEvent, end: Release, frame: Stamp, out: &mut Vec<KeyboardInput>) {
         let Some(Mapped { id, input, flags }) = mapping::map(event) else {
             return;
         };
@@ -249,14 +236,9 @@ impl Held {
             self.sync_modifiers(frame, false, out);
             return;
         }
-        let release = if native {
-            Release::Terminal
-        } else {
-            Release::Timer
-        };
         let role = match event.code {
-            TermKey::Modifier(m) => Role::Native(mapping::modifier(m).2, release),
-            _ => Role::Key(flags, release),
+            TermKey::Modifier(m) => Role::Native(mapping::modifier(m).2, end),
+            _ => Role::Key(flags, end),
         };
         // Any key carrying modifier flags keeps the real modifiers it uses alive.
         for d in &mut self.0 {
@@ -271,11 +253,11 @@ impl Held {
                 d.seen = frame;
                 return;
             }
-            let key_flags = match &mut d.role {
-                Role::Key(key_flags, _) => Some(key_flags),
-                Role::Native(..) | Role::Synthetic(_) => None,
-            };
-            refresh(&mut d.seen, key_flags, frame, flags);
+            // Refreshed: when it was last seen and a key's chord flags, never its lifetime.
+            d.seen = frame;
+            if let Role::Key(key_flags, _) = &mut d.role {
+                *key_flags = flags;
+            }
             KeyboardInput {
                 text: input.text,
                 repeat: true,
@@ -288,7 +270,9 @@ impl Held {
                     |d| match d.role {
                         Role::Key(_, Release::Timer) => true,
                         Role::Native(bit, Release::Timer) => !flags.intersects(bit),
-                        _ => false,
+                        Role::Key(_, Release::Terminal)
+                        | Role::Native(_, Release::Terminal)
+                        | Role::Synthetic(_) => false,
                     },
                     out,
                 );
@@ -328,11 +312,14 @@ fn forward_keys(
     // Windows console always does, others with Kitty on. No report can change it.
     let native = keyboard.staged.session.is_some()
         && (cfg!(windows)
-            || begin
+            || input
                 .context
+                .as_deref()
                 .is_some_and(|c| c.mode_enabled(TerminalMode::Kitty)));
     #[cfg(test)]
     let native = birth_mode.map_or(native, |mode| mode.0);
+    use Release::{Terminal, Timer};
+    let release = if native { Terminal } else { Timer };
 
     // A new session, or none, releases every hold.
     if begin.changed {
@@ -349,7 +336,7 @@ fn forward_keys(
         if stage {
             staged.0.clone_from(&held.0);
         }
-        held.apply(event, native, frame, &mut edges);
+        held.apply(event, release, frame, &mut edges);
         if stage && edges.iter().any(|edge| staged.hides(edge, &out, frame.0)) {
             std::mem::swap(&mut staged, held);
             keyboard.staged.pending.push(event);
