@@ -166,12 +166,7 @@ fn follow_camera(
     // Without exactly one primary window there is no window to clip viewports to.
     let window = primary_window.single().ok();
     let usable = cameras.iter().filter(|(_, camera, target, _)| {
-        camera.is_active
-            && match target {
-                RenderTarget::Window(WindowRef::Primary) => true,
-                RenderTarget::Window(WindowRef::Entity(window)) => primary_window.contains(*window),
-                _ => false,
-            }
+        on_primary(camera, target, |window| primary_window.contains(window))
             // Holding a cell (a pixel before measuring) in a window with room: not Bevy's sliver.
             && window.is_none_or(|window| {
                 let cell = texture.as_deref().and_then(|texture| texture.cell());
@@ -200,6 +195,16 @@ fn follow_camera(
     if bound.map(|bound| bound.0) != Some(chosen) {
         commands.entity(view).insert(UiTargetCamera(chosen));
     }
+}
+
+/// Whether `camera` is active and renders to the primary window, an entity `primary` accepts.
+fn on_primary(camera: &Camera, target: &RenderTarget, primary: impl Fn(Entity) -> bool) -> bool {
+    camera.is_active
+        && match target {
+            RenderTarget::Window(WindowRef::Primary) => true,
+            RenderTarget::Window(WindowRef::Entity(window)) => primary(*window),
+            _ => false,
+        }
 }
 
 /// Physical pixels per logical UI pixel. A scale that is not a positive number counts as one, as
@@ -315,12 +320,7 @@ fn track_cursor(
         }
 
         let (camera, target) = cameras.get(view.target_camera.get()?).ok()?;
-        let RenderTarget::Window(target) = target else {
-            return None;
-        };
-        if !camera.is_active
-            || matches!(target, WindowRef::Entity(entity) if *entity != window_entity)
-        {
+        if !on_primary(camera, target, |window| window == window_entity) {
             return None;
         }
 
