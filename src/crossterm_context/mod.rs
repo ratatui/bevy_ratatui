@@ -127,7 +127,8 @@ mod tests {
         assert!(!app.world().resource::<CrosstermContext>().is_active());
     }
 
-    /// An exit with no context left completes: there is no session to end.
+    /// An exit with no context left completes, and still consumes the exit so a context inserted
+    /// afterwards is not torn down by it.
     #[test]
     fn an_exit_without_a_context_completes() {
         let mut app = App::new();
@@ -139,5 +140,20 @@ mod tests {
         app.world_mut().write_message(AppExit::Success);
         app.update();
         assert_eq!(app.should_exit(), Some(AppExit::Success));
+        // Reinserting a context and rerunning `Last` without another exit must not touch it.
+        app.world_mut().insert_resource(CrosstermContext::default());
+        let inserted = app
+            .world()
+            .get_resource_change_ticks::<CrosstermContext>()
+            .unwrap()
+            .changed;
+        app.world_mut().increment_change_tick();
+        app.world_mut().run_schedule(Last);
+        let after = app
+            .world()
+            .get_resource_change_ticks::<CrosstermContext>()
+            .unwrap()
+            .changed;
+        assert_eq!(after, inserted, "the old exit was not consumed");
     }
 }

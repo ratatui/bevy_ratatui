@@ -249,7 +249,8 @@ mod tests {
         assert_eq!(out, [key(1), event::Event::FocusLost]);
     }
 
-    /// Each Ctrl+C press, whatever its key state, exits once; Ctrl+Shift+C does not.
+    /// Each Ctrl+C press, whatever its key state, exits once with `AppExit::Success`; repeats,
+    /// releases, uppercase `C` and extra modifiers do not.
     #[test]
     fn each_ctrl_c_press_exits_once() {
         let mut app = App::new();
@@ -258,20 +259,34 @@ mod tests {
             .add_systems(Update, control_c_interrupt_system);
         let ctrl_c = event::KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         let shifted = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
-        let presses = [
+        let events = [
             ctrl_c,
             event::KeyEvent::new(KeyCode::Char('c'), shifted),
+            event::KeyEvent::new(KeyCode::Char('C'), KeyModifiers::CONTROL),
+            event::KeyEvent {
+                kind: KeyEventKind::Repeat,
+                ..ctrl_c
+            },
+            event::KeyEvent {
+                kind: KeyEventKind::Release,
+                ..ctrl_c
+            },
             event::KeyEvent {
                 state: event::KeyEventState::CAPS_LOCK,
                 ..ctrl_c
             },
         ];
-        for press in presses {
-            app.world_mut().write_message(KeyMessage(press));
+        for key in events {
+            app.world_mut().write_message(KeyMessage(key));
         }
         app.update();
-        let exits = app.world().resource::<Messages<AppExit>>();
-        assert_eq!(exits.iter_current_update_messages().count(), 2);
+        let exits: Vec<_> = app
+            .world()
+            .resource::<Messages<AppExit>>()
+            .iter_current_update_messages()
+            .cloned()
+            .collect();
+        assert_eq!(exits, [AppExit::Success, AppExit::Success]);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 Usage: python3 tests/pty.py <test binary>. Works for both unwind and `-C panic=abort` builds.
 """
 
-import fcntl, itertools, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time, tty
+import fcntl, os, re, select, signal, struct, subprocess, sys, tempfile, termios, time, tty
 
 def attrs(fd):
     *flags_and_speeds, cc = termios.tcgetattr(fd)
@@ -220,13 +220,14 @@ def session(scenario, out, kitty, mouse, sessions):
         check(scenario, len(with_mode) == count and all(
             setup.count(on) == setup.count(off) == 1 and setup.find(on) < setup.find(off) for setup in with_mode
         ), f"{on!r} not on then off once in each of {count} sessions")
-    # Its modes stay on until teardown: from its first mode off to its leave, only its offs, in any
-    # order.
+    # Its modes stay on until teardown: from its first mode off to its leave, only its offs, in
+    # reverse enable order (last on, first off).
     for setup in setups:
-        offs = [off for on, (off, _) in modes.items() if on in setup]
+        on_order = sorted((setup.find(on), off) for on, (off, _) in modes.items() if on in setup)
+        offs = [off for _, off in reversed(on_order)]
         first = min((setup.find(off) for off in offs if off in setup), default=len(setup))
-        check(scenario, any(setup[first:] == b"".join(order) for order in itertools.permutations(offs)),
-              f"not only mode offs before the leave: {setup[first:]!r}")
+        check(scenario, setup[first:] == b"".join(offs),
+              f"not LIFO mode offs before the leave: {setup[first:]!r} != {b''.join(offs)!r}")
     if sessions == 1 and PANIC in out:
         panic = out.index(PANIC)
         check(scenario, b"\x1b" not in out[panic:], f"escapes after panic: {out[panic:]!r}")
