@@ -194,14 +194,12 @@ fn control_c_interrupt_system(
     mut key_messages: MessageReader<KeyMessage>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    for message in key_messages.read() {
-        if message.kind == KeyEventKind::Press
+    let presses = key_messages.read().filter(|message| {
+        message.kind == KeyEventKind::Press
             && message.modifiers == KeyModifiers::CONTROL
             && message.code == KeyCode::Char('c')
-        {
-            exit.write_default();
-        }
-    }
+    });
+    exit.write_batch(presses.map(|_| AppExit::Success));
 }
 
 #[cfg(test)]
@@ -249,6 +247,31 @@ mod tests {
         let mut out = Vec::new();
         read_batch(|| Ok(ready.pop_front()), |event| out.push(event)).unwrap();
         assert_eq!(out, [key(1), event::Event::FocusLost]);
+    }
+
+    /// Each Ctrl+C press, whatever its key state, exits once; Ctrl+Shift+C does not.
+    #[test]
+    fn each_ctrl_c_press_exits_once() {
+        let mut app = App::new();
+        app.add_message::<KeyMessage>()
+            .add_message::<AppExit>()
+            .add_systems(Update, control_c_interrupt_system);
+        let ctrl_c = event::KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let shifted = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
+        let presses = [
+            ctrl_c,
+            event::KeyEvent::new(KeyCode::Char('c'), shifted),
+            event::KeyEvent {
+                state: event::KeyEventState::CAPS_LOCK,
+                ..ctrl_c
+            },
+        ];
+        for press in presses {
+            app.world_mut().write_message(KeyMessage(press));
+        }
+        app.update();
+        let exits = app.world().resource::<Messages<AppExit>>();
+        assert_eq!(exits.iter_current_update_messages().count(), 2);
     }
 
     #[test]
