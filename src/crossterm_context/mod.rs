@@ -58,8 +58,7 @@ impl Default for TerminalContextPlugin {
 impl Plugin for TerminalContextPlugin {
     fn build(&self, app: &mut App) {
         let kitty = self.enable_kitty_protocol.then_some(TerminalMode::Kitty);
-        let modes: Vec<_> = [TerminalMode::Paste].into_iter().chain(kitty).collect();
-        want(app, &modes);
+        want(app, [TerminalMode::Paste].into_iter().chain(kitty));
         add_context(app, CrosstermContext::init);
         app.add_systems(
             Last,
@@ -78,7 +77,7 @@ struct SessionModes(Vec<TerminalMode>);
 
 /// Turns `modes` on for every session in [`InputSet::Pre`], before it is polled or forwarded;
 /// each plugin that needs them calls it as it builds.
-pub(crate) fn want(app: &mut App, modes: &[TerminalMode]) {
+pub(crate) fn want(app: &mut App, modes: impl IntoIterator<Item = TerminalMode>) {
     if !app.world().contains_resource::<SessionModes>() {
         configure_input_sets(app);
         app.add_message::<TerminalModeFailed>()

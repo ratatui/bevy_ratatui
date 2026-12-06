@@ -88,7 +88,7 @@ const MAX_PENDING: usize = 32;
 const WINDOW: Entity = Entity::PLACEHOLDER;
 
 /// What both plugins need, with the session `modes` each wants; adding it twice is harmless.
-fn build_shared(app: &mut App, modes: &[TerminalMode]) {
+fn build_shared(app: &mut App, modes: impl IntoIterator<Item = TerminalMode>) {
     want(app, modes);
     app.add_message::<FocusMessage>();
 }

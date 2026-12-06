@@ -31,7 +31,7 @@ mod tests;
 
 impl Plugin for TerminalKeysPlugin {
     fn build(&self, app: &mut App) {
-        build_shared(app, &[TerminalMode::Focus]);
+        build_shared(app, [TerminalMode::Focus]);
         app.add_message::<KeyMessage>()
             .init_resource::<ReleaseKey>()
             .add_systems(PreUpdate, forward_keys.in_set(InputSet::EmitBevy));
