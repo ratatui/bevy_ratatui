@@ -221,6 +221,12 @@ fn unicode_matching_folds_sharp_s_and_final_sigma() {
     let up = step(&mut app, &[key('ς', Release)]);
     assert_eq!(up[0].logical_key, logical('Σ'));
     assert_empty(&app);
+    // In one poll, a re-press differing only in case waits so the release is seen first.
+    step(&mut app, &[key('σ', Press)]);
+    let up = step(&mut app, &[key('Σ', Release), key('Σ', Press)]);
+    assert_eq!((up.len(), up[0].state), (1, Released));
+    let down = step(&mut app, &[]);
+    assert_eq!((down.len(), &down[0].logical_key), (1, &logical('Σ')));
 }
 
 #[test]
@@ -667,6 +673,14 @@ fn overlapping_media_play_and_pause_stay_distinct() {
     assert_eq!(r1[0].logical_key, Key::MediaPlay);
     assert_eq!(r1[0].state, Released);
     assert_empty(&app);
+    // In one poll, ending Play does not hide pressing Pause: they are different keys.
+    step(&mut app, &[play(Press)]);
+    let both = step(&mut app, &[play(Release), pause(Press)]);
+    let both: Vec<_> = both.iter().map(|m| (&m.logical_key, m.state)).collect();
+    assert_eq!(
+        both,
+        [(&Key::MediaPlay, Released), (&Key::MediaPause, Pressed)]
+    );
 }
 
 #[test]
