@@ -355,18 +355,13 @@ fn track_cursor(
         // Invert the 2×2 transform and map to the grid with one `f64` division:
         // `UiGlobalTransform::try_inverse` can panic, and `f32` steps drift on cell boundaries.
         let m = view.transform.matrix2;
-        let (a, b, c, d) = (
-            f64::from(m.x_axis.x),
-            f64::from(m.y_axis.x),
-            f64::from(m.x_axis.y),
-            f64::from(m.y_axis.y),
-        );
-        let det = a * d - b * c;
+        let (x, y) = (m.x_axis.as_dvec2(), m.y_axis.as_dvec2());
+        let det = x.perp_dot(y);
         if !det.is_finite() || det == 0.0 {
             return None;
         }
         let delta = viewport_pos.as_dvec2() - view.transform.translation.as_dvec2();
-        let adj = DVec2::new(d * delta.x - b * delta.y, a * delta.y - c * delta.x);
+        let adj = DVec2::new(delta.perp_dot(y), x.perp_dot(delta));
 
         let content = view.computed.content_box();
         let min = content.min.as_dvec2();

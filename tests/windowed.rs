@@ -1056,6 +1056,35 @@ fn cursor_maps_exact_seams_and_ui_transforms() {
             "reflected left edge maps to last column"
         );
     }
+
+    // 6. A quarter turn (a non-diagonal matrix): a cell centre placed by the view's own transform
+    // maps back to that cell, off both centre lines so a mirrored axis lands elsewhere.
+    {
+        let mut app = ui_app();
+        frames(&mut app, 4);
+        let grid = ready(&mut app).grid();
+        app.world_mut()
+            .query_filtered::<&mut UiTransform, With<ImageNode>>()
+            .single_mut(app.world_mut())
+            .expect("view transform")
+            .rotation = Rot2::degrees(90.0);
+        frames(&mut app, 2);
+        let (computed, transform) = app
+            .world_mut()
+            .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<ImageNode>>()
+            .single(app.world())
+            .expect("one laid-out view");
+        let content = computed.content_box();
+        let (col, row) = (grid.width / 2 + 3, grid.height / 2 + 1);
+        let dimensions = Vec2::new(grid.width.into(), grid.height.into());
+        let centre = Vec2::new(col.into(), row.into()) + 0.5;
+        let pixel = transform.transform_point2(content.min + centre * content.size() / dimensions);
+        assert_eq!(
+            cell_at(&mut app, Some((pixel.x.into(), pixel.y.into()))),
+            Some((col, row)),
+            "turned cell centre at {pixel}"
+        );
+    }
 }
 
 #[test]
