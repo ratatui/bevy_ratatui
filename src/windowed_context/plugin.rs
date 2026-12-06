@@ -33,8 +33,9 @@ use crate::{MouseCell, WindowedContext};
 /// Every `PreUpdate`, and again in `PostUpdate` before Bevy updates cameras, the view is bound with
 /// [`UiTargetCamera`] to Bevy UI's default camera if that is an active [`Camera2d`] or [`Camera3d`]
 /// on the primary window whose viewport holds a cell inside it, otherwise to the highest-order such
-/// camera, otherwise to a [`Camera2d`] the plugin spawns. The plugin despawns that camera once the
-/// app has one of its own. The view is centred in the viewport.
+/// camera, otherwise to a [`Camera2d`] the plugin spawns, which it keeps while no camera qualifies
+/// (in a window too small for a cell, say). The plugin despawns that camera once the app has one of
+/// its own. The view is centred in the viewport.
 pub struct WindowedPlugin;
 
 /// [`WindowedPlugin`]'s per-frame `PreUpdate` systems, after Bevy's
@@ -182,7 +183,14 @@ fn follow_camera(
     let chosen = usable.max_by_key(|(camera, settings, _, fallback)| {
         (!fallback, Some(*camera) == default, settings.order, *camera)
     });
-    let chosen = match chosen {
+    // With none usable, an active fallback on the primary window stays: a new one would fare no
+    // better, and replacing it every run churns cameras.
+    let kept = || {
+        cameras.iter().find(|&(_, camera, target, fallback)| {
+            fallback && on_primary(camera, target, |window| primary_window.contains(window))
+        })
+    };
+    let chosen = match chosen.or_else(kept) {
         Some((camera, ..)) => camera,
         None => commands.spawn((Camera2d, FallbackCamera)).id(),
     };

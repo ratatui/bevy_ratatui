@@ -531,6 +531,38 @@ fn a_camera_is_spawned_only_when_the_primary_window_has_none() {
 }
 
 #[test]
+fn a_window_smaller_than_a_cell_keeps_its_one_fallback_camera() {
+    let mut app = app();
+    frames(&mut app, 3);
+    let half = (ready(&mut app).physical_cell_size() / 2.0).max(Vec2::ONE);
+    window(&mut app, |window| {
+        let resolution = &mut window.resolution;
+        resolution.set_physical_resolution(half.x as u32, half.y as u32);
+    });
+    let mut fallback = None;
+    for _ in 0..4 {
+        app.update();
+        assert_eq!(cameras(&mut app).len(), 1, "one camera");
+        let bound = view(&mut app).2.expect("a camera");
+        assert_eq!(
+            *fallback.get_or_insert(bound),
+            bound,
+            "the fallback was replaced"
+        );
+    }
+    // One the app deactivated is not kept.
+    let fallback = fallback.expect("a fallback");
+    let mut camera = app
+        .world_mut()
+        .get_mut::<Camera>(fallback)
+        .expect("a camera");
+    camera.is_active = false;
+    app.update();
+    assert!(view(&mut app).2.is_some_and(|camera| camera != fallback));
+    assert_eq!(cameras(&mut app).len(), 1, "the inactive one is despawned");
+}
+
+#[test]
 fn an_inactive_camera_does_not_stand_in_for_one_that_draws() {
     let mut app = app();
     let inactive = app
