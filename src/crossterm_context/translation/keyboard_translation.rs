@@ -307,7 +307,7 @@ fn forward_keys(
     let held = &mut keyboard.held;
     let mut edges = Vec::new();
     // Refused reports change no key, so they do not count toward a burst either.
-    let mut begin = input.begin(&mut keyboard.staged, true, |&e| mapping::map(e).is_some());
+    let mut begin = input.begin(&mut keyboard.staged, |&e| mapping::map(e).is_some());
     // Whether the session reports releases, so holds born in this update wait for theirs: the
     // Windows console always does, others with Kitty on. No report can change it.
     let native = keyboard.staged.session.is_some()

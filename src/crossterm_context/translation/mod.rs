@@ -12,15 +12,15 @@
 //! terminal reports or this crate recognizes: after a timed release, another plain press is new.
 //!
 //! A tap received in one poll normally spans two updates, so state-based readers see the key down;
-//! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss releases
-//! every key and button this crate holds, and only those: a distinct key another producer pressed
-//! stays down, but Bevy tracks no owner, so one this crate also holds is released for both. Both
-//! plugins turn on focus reporting for each session, including one the app supplied or resumed, before
-//! it is polled, and retry a failed write each update (see
-//! [`TerminalModeFailed`](crate::event::TerminalModeFailed)). When the session ends or another
-//! replaces it, the key plugin releases every held key and drops staged keys; a suspend never
-//! leaves a key pressed. Suspend or resume a context in `Update`, after the frame's input has been
-//! forwarded.
+//! focus loss and bursts of more than 32 pending keys skip that deferral. Focus loss (any in an
+//! update, even with a gain after it) releases every key and button this crate holds, and only
+//! those: a distinct key another producer pressed stays down, but Bevy tracks no owner, so one this
+//! crate also holds is released for both. Both plugins turn on focus reporting for each session,
+//! including one the app supplied or resumed, before it is polled, and retry a failed write each
+//! update (see [`TerminalModeFailed`](crate::event::TerminalModeFailed)). When the session ends or
+//! another replaces it, the key plugin releases every held key and drops staged keys; a suspend
+//! never leaves a key pressed. Suspend or resume a context in `Update`, after the frame's input has
+//! been forwarded.
 //!
 //! A hold's release is decided when it is first pressed, from the session alone: if the session
 //! reports releases then (the Windows console always does, other terminals when Kitty is on), the
@@ -124,8 +124,7 @@ struct TerminalInput<'w, 's, M: Message> {
 }
 
 /// The start of a forwarder's update: whether the session changed (dropping staged
-/// input), focus was lost (a live terminal sends at most one focus change per poll; see
-/// [`TerminalInput::begin`] for several), and to forward
+/// input), focus was lost (any loss among the update's focus changes), and to forward
 /// every event at once, on focus loss or for a burst of more than [`MAX_PENDING`]; and the staged
 /// input, then this update's, in wire order.
 struct Begin<T> {
@@ -138,21 +137,12 @@ struct Begin<T> {
 impl<'w, 's, M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'w, 's, M> {
     /// Follows the active session (an inactive context, ended by a caught panic, has none), and
     /// takes the input. With no session, input already read is dropped: a suspended app is not
-    /// polled, so only input it writes itself arrives. Of several focus changes, `any_lost` counts
-    /// any loss, else only the last. Only input `admit` accepts counts toward a burst.
-    fn begin(
-        &mut self,
-        staged: &mut Staged<T>,
-        any_lost: bool,
-        admit: impl Fn(&T) -> bool,
-    ) -> Begin<T> {
+    /// polled, so only input it writes itself arrives. Only input `admit` accepts counts toward a
+    /// burst.
+    fn begin(&mut self, staged: &mut Staged<T>, admit: impl Fn(&T) -> bool) -> Begin<T> {
         let focus = self.focus.read().map(|f| *f == FocusMessage::Lost);
-        // Read every message either way, so none is left for the next update.
-        let lost = if any_lost {
-            focus.fold(false, |any, lost| any | lost)
-        } else {
-            focus.last() == Some(true)
-        };
+        // Not `any`: read every message, so none is left for the next update.
+        let lost = focus.fold(false, |any, lost| any | lost);
         let context = self.context.as_deref();
         let session = context.and_then(CrosstermContext::active_id);
         let changed = session != staged.session;

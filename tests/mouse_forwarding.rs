@@ -374,6 +374,13 @@ fn focus_loss_forwards_staged_reports_then_releases_and_clears_the_cell() {
         [(MouseButton::Left, Pressed)]
     );
     assert_eq!(cell(&app), Some((3, 3)));
+
+    // A loss counts though a gain follows it in the update: with no press in that update, the held
+    // button is released and the cell cleared at once.
+    app.world_mut().write_message(FocusMessage::Lost);
+    app.world_mut().write_message(FocusMessage::Gained);
+    assert_eq!(poll(&mut app, &[]), [(MouseButton::Left, Released)]);
+    assert_eq!((held(&app), cell(&app)), (vec![], None));
 }
 
 #[test]
