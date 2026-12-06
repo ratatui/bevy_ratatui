@@ -534,24 +534,20 @@ fn a_camera_is_spawned_only_when_the_primary_window_has_none() {
 fn a_window_smaller_than_a_cell_keeps_its_one_fallback_camera() {
     let mut app = app();
     frames(&mut app, 3);
+    // The fallback bound before the window shrinks is the one kept, from the first update on.
+    let fallback = view(&mut app).2.expect("a fallback");
     let half = (ready(&mut app).physical_cell_size() / 2.0).max(Vec2::ONE);
     window(&mut app, |window| {
         let resolution = &mut window.resolution;
         resolution.set_physical_resolution(half.x as u32, half.y as u32);
     });
-    let mut fallback = None;
     for _ in 0..4 {
         app.update();
         assert_eq!(cameras(&mut app).len(), 1, "one camera");
         let bound = view(&mut app).2.expect("a camera");
-        assert_eq!(
-            *fallback.get_or_insert(bound),
-            bound,
-            "the fallback was replaced"
-        );
+        assert_eq!(bound, fallback, "the fallback was replaced");
     }
     // One the app deactivated is not kept.
-    let fallback = fallback.expect("a fallback");
     let mut camera = app
         .world_mut()
         .get_mut::<Camera>(fallback)
