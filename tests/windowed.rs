@@ -704,31 +704,36 @@ fn a_shown_context_that_fails_to_measure_hides_and_recovers() {
     ready(&mut app);
     assert_eq!(view(&mut app).1, image(&mut app));
 
-    // Failing on the same context hides the stale image, even before or across a resize.
+    // Failing on the same context hides the stale image on the very first failed frame, and
+    // stays hidden across a resize.
+    let hidden = (Val::Auto, Val::Auto, ImageNode::default().image);
     configure(&mut app, |config| {
         config.sizing = TerminalSizing::font(f32::NAN);
     });
-    frames(&mut app, 2);
+    app.update();
     assert!(matches!(status(&mut app), TerminalStatus::Failed(_)));
     let (node, shown, _) = view(&mut app);
-    assert_eq!(
-        (node.width, node.height, shown),
-        (Val::Auto, Val::Auto, ImageNode::default().image)
-    );
+    assert_eq!((node.width, node.height, shown), hidden);
 
     window(&mut app, |window| {
         window.resolution.set_physical_resolution(320, 200);
     });
     frames(&mut app, 2);
-    assert_eq!(view(&mut app).1, ImageNode::default().image);
+    assert!(matches!(status(&mut app), TerminalStatus::Failed(_)));
+    let (node, shown, _) = view(&mut app);
+    assert_eq!((node.width, node.height, shown), hidden);
 
-    // Restoring valid sizing re-measures, fits the resized window, and shows again.
+    // Restoring valid sizing re-measures, fits the resized window, and shows at the measured size.
     configure(&mut app, |config| {
         config.sizing = TerminalSizing::font(16.0);
     });
     frames(&mut app, 3);
-    ready(&mut app);
-    assert_eq!(view(&mut app).1, image(&mut app));
+    let size = ready(&mut app).logical_size();
+    let (node, shown, _) = view(&mut app);
+    assert_eq!(
+        (node.width, node.height, shown),
+        (px(size.x), px(size.y), image(&mut app))
+    );
 }
 
 /// Stands in for Bevy's render `camera_system`, which sets each camera's target info.
