@@ -98,17 +98,14 @@ impl ReleaseKey {
 
 /// Whether two Bevy edges show the same key, for visibility only: holds match by [`HoldId`].
 fn same_key(a: &KeyboardInput, b: &KeyboardInput) -> bool {
-    if a.key_code != b.key_code {
-        return false;
-    }
-    match a.key_code {
-        KeyCode::MediaPlayPause => a.logical_key == b.logical_key,
-        KeyCode::Unidentified(_) => match (&a.logical_key, &b.logical_key) {
-            (Key::Character(a), Key::Character(b)) => mapping::fold(a) == mapping::fold(b),
-            (a, b) => a == b,
-        },
-        _ => true,
-    }
+    a.key_code == b.key_code
+        && match (a.key_code, &a.logical_key, &b.logical_key) {
+            (KeyCode::Unidentified(_), Key::Character(a), Key::Character(b)) => {
+                mapping::fold(a) == mapping::fold(b)
+            }
+            (KeyCode::Unidentified(_) | KeyCode::MediaPlayPause, a, b) => a == b,
+            _ => true,
+        }
 }
 
 #[derive(Default)]
