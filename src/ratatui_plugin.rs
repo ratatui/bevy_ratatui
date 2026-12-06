@@ -43,47 +43,33 @@ impl RatatuiContext<'_> {
 #[derive(Resource, Default)]
 struct ContextPlugins(u8);
 
-/// What a context plugin's setup system checks before creating its context `Own`.
-#[derive(SystemParam)]
-struct Setup<'w, Own: Resource> {
-    plugins: Res<'w, ContextPlugins>,
-    own: Option<Res<'w, Own>>,
-    #[cfg(feature = "crossterm")]
-    terminal: Option<Res<'w, crate::CrosstermContext>>,
-    #[cfg(feature = "windowed")]
-    windowed: Option<Res<'w, crate::WindowedContext>>,
-}
-
-impl<Own: Resource> Setup<'_, Own> {
-    /// Whether to create `Own` (not if supplied); an error with another backend's plugin or context.
-    fn create(&self) -> Result<bool> {
-        #[rustfmt::skip]
-        let contexts = [
-            #[cfg(feature = "crossterm")] self.terminal.is_some(),
-            #[cfg(feature = "windowed")] self.windowed.is_some(),
-        ].into_iter().filter(|&c| c).count();
-        if self.plugins.0 > 1 || contexts > usize::from(self.own.is_some()) {
-            let n = format!("{} context plugins, {contexts} contexts", self.plugins.0);
-            return Err(format!("both backends ({n}): add one backend's plugins per app").into());
-        }
-        Ok(self.own.is_none())
-    }
-}
-
 /// Counts a context plugin as it builds, and creates its context `Own` with `init` in
-/// [`ContextSystems`] if [`Setup::create`] says to.
+/// [`ContextSystems`], unless one was supplied; an error with another backend's plugin or context.
 pub(crate) fn add_context<Own: Resource>(app: &mut App, init: fn() -> Result<Own>) {
     app.world_mut().get_resource_or_init::<ContextPlugins>().0 += 1;
-    app.add_systems(
-        PreStartup,
-        (move |mut commands: Commands, setup: Setup<Own>| -> Result {
-            if setup.create()? {
+    let setup =
+        move |mut commands: Commands,
+              plugins: Res<ContextPlugins>,
+              own: Option<Res<Own>>,
+              #[cfg(feature = "crossterm")] terminal: Option<Res<crate::CrosstermContext>>,
+              #[cfg(feature = "windowed")] windowed: Option<Res<crate::WindowedContext>>|
+              -> Result {
+            #[rustfmt::skip]
+            let contexts = [
+                #[cfg(feature = "crossterm")] terminal.is_some(),
+                #[cfg(feature = "windowed")] windowed.is_some(),
+            ].into_iter().filter(|&c| c).count();
+            if plugins.0 > 1 || contexts > usize::from(own.is_some()) {
+                let n = format!("{} context plugins, {contexts} contexts", plugins.0);
+                let error = format!("both backends ({n}): add one backend's plugins per app");
+                return Err(error.into());
+            }
+            if own.is_none() {
                 commands.insert_resource(init()?);
             }
             Ok(())
-        })
-        .in_set(ContextSystems),
-    );
+        };
+    app.add_systems(PreStartup, setup.in_set(ContextSystems));
 }
 
 /// The `PreStartup` set in which the selected plugin creates its context.

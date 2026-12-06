@@ -11,7 +11,7 @@ use ratatui::{
     layout::Position,
 };
 
-use super::{Staged, TerminalInput, WINDOW, build_shared, finish_shared};
+use super::{Staged, TerminalInput, WINDOW, build_shared, finish_shared, forward};
 use crate::{
     MouseCell, TerminalMode,
     event::{InputSet, MouseMessage},
@@ -75,30 +75,26 @@ struct Mouse {
     cell: Option<MouseCell>,
 }
 
+/// What `kind` does with `held` down: the buttons it releases, then those it presses, best effort
+/// as the module docs describe, and its wheel step in winit's signs (positive lines reveal content
+/// above and to the left).
+fn transition(held: u8, kind: MouseEventKind) -> (u8, u8, Option<(f32, f32)>) {
+    use MouseEventKind::*;
+    match kind {
+        Down(button) => (held & bit(button), bit(button), None),
+        Up(button) if held & bit(button) != 0 => (bit(button), 0, None),
+        Up(_) if held.count_ones() == 1 => (held, 0, None),
+        Up(_) => (0, 0, None),
+        Drag(button) => (0, bit(button) & !held, None),
+        Moved => (held, 0, None),
+        ScrollUp => (0, 0, Some((0.0, 1.0))),
+        ScrollDown => (0, 0, Some((0.0, -1.0))),
+        ScrollLeft => (0, 0, Some((1.0, 0.0))),
+        ScrollRight => (0, 0, Some((-1.0, 0.0))),
+    }
+}
+
 impl Mouse {
-    /// The held buttons that `kind` releases, best effort as the module docs describe.
-    fn releases(&self, kind: MouseEventKind) -> u8 {
-        let held = self.held;
-        match kind {
-            MouseEventKind::Down(button) => held & bit(button),
-            MouseEventKind::Up(button) if held & bit(button) != 0 => bit(button),
-            MouseEventKind::Up(_) if held.count_ones() == 1 => held,
-            MouseEventKind::Moved => held,
-            // Drags and wheel steps release nothing.
-            _ => 0,
-        }
-    }
-
-    /// The buttons `kind` presses; a drag of a button not held recovers a missed press.
-    fn presses(&self, kind: MouseEventKind) -> u8 {
-        match kind {
-            MouseEventKind::Down(button) => bit(button),
-            MouseEventKind::Drag(button) => bit(button) & !self.held,
-            // Releases, motion and wheel steps press nothing.
-            _ => 0,
-        }
-    }
-
     /// Releases every held button.
     fn release_all(&mut self, out: &mut MessageWriter<MouseButtonInput>) {
         emit(std::mem::take(&mut self.held), out, ButtonState::Released);
@@ -117,7 +113,7 @@ fn forward_mouse(
     mut cell: ResMut<MouseCell>,
 ) {
     let mouse = &mut *mouse;
-    let mut begin = input.begin(&mut mouse.staged, false, |_| true);
+    let begin = input.begin(&mut mouse.staged, |mouse| Some(mouse.0));
     let next = mouse.cell.take();
     let mut write = begin.changed.then_some(MouseCell(None)).or(next);
     if begin.changed {
@@ -125,32 +121,20 @@ fn forward_mouse(
     }
     let mut pressed_now = 0;
     let mut down_at = None;
-    while let Some(event) = begin.events.next() {
+    forward(&mut mouse.staged.pending, |event| {
         let at = Position::new(event.column, event.row);
-        let released = mouse.releases(event.kind);
+        let (released, pressed, step) = transition(mouse.held, event.kind);
         let moved_off = down_at.is_some_and(|down| down != at);
         if !begin.flush && (released & pressed_now != 0 || moved_off) {
-            mouse.staged.pending.push(event);
-            mouse.staged.pending.extend(&mut begin.events);
-            break;
+            return false;
         }
         emit(released, &mut buttons, ButtonState::Released);
-        mouse.held &= !released;
-        let pressed = mouse.presses(event.kind);
         emit(pressed, &mut buttons, ButtonState::Pressed);
-        mouse.held |= pressed;
+        mouse.held = mouse.held & !released | pressed;
         pressed_now |= pressed;
         if matches!(event.kind, MouseEventKind::Down(_)) {
             down_at = Some(at);
         }
-        // Winit's signs: positive lines reveal content above and to the left.
-        let step = match event.kind {
-            MouseEventKind::ScrollUp => Some((0.0, 1.0)),
-            MouseEventKind::ScrollDown => Some((0.0, -1.0)),
-            MouseEventKind::ScrollLeft => Some((1.0, 0.0)),
-            MouseEventKind::ScrollRight => Some((-1.0, 0.0)),
-            _ => None,
-        };
         if let Some((x, y)) = step {
             wheel.write(MouseWheel {
                 unit: MouseScrollUnit::Line,
@@ -161,7 +145,8 @@ fn forward_mouse(
             });
         }
         write = Some(MouseCell(Some(at)));
-    }
+        true
+    });
 
     if begin.lost {
         mouse.release_all(&mut buttons);
