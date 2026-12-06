@@ -343,6 +343,9 @@ session("suspend", out, False, False, 3 if unwind else 2)
 check("suspend", rc == 0 and snaps == [before], f"terminal not released, or failed: {out!r}")
 check("suspend", all(b"same" in chunk.split(LEAVE)[0] for chunk in out.split(ENTER)[1:]),
       "a session did not draw its whole first frame")
+# Resuming replaces the revoked terminal, which hid its cursor: it relinquished its session as it
+# ended, so Ratatui's drop writes nothing and has nothing to fail.
+check("suspend", b"Failed to show the cursor:" not in out, f"a revoked terminal's drop wrote: {out!r}")
 
 out, rc, *_ = scenario("stale", kitty=True, mouse=True, sessions=2)
 second = out.rfind(ENTER)
