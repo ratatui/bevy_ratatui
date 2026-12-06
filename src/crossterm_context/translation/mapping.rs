@@ -216,13 +216,12 @@ pub(super) fn map(event: KeyEvent) -> Option<Mapped> {
     if key_code == UNKNOWN && logical_key == UNKNOWN_KEY {
         return None;
     }
+    // Only a character lacks both a position and a media or modifier code.
     let id = match (event.code, &logical_key) {
         (Modifier(m), _) => HoldId::Modifier(m),
         (Media(m), _) => HoldId::Media(m),
-        _ if key_code != UNKNOWN => HoldId::Position(key_code),
-        (_, Key::Character(s)) => HoldId::FoldedChar(fold(s)),
-        // Every other key above has a position, a media or a modifier code: none reach here.
-        _ => return None,
+        (_, Key::Character(s)) if key_code == UNKNOWN => HoldId::FoldedChar(fold(s)),
+        _ => HoldId::Position(key_code),
     };
     Some(Mapped {
         id,
