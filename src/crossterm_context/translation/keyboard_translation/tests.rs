@@ -155,7 +155,8 @@ fn synthetic_modifiers_transfer_to_native_left_or_right() {
 #[test]
 fn focus_loss_flushes_pending_releases_every_hold_and_allows_future_input() {
     use FocusMessage::{Gained, Lost};
-    for focus in [&[Lost][..], &[Lost, Gained]] {
+    // Every loss is read in its update: none left unread clears the next update's press.
+    for focus in [&[Lost][..], &[Lost, Gained], &[Lost, Gained, Lost]] {
         let mut app = kitty();
         // Another producer's key, which terminal focus loss leaves alone.
         app.world_mut().write_message(KeyboardInput {

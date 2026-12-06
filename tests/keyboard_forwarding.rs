@@ -13,6 +13,16 @@ fn key_forwarding_is_on_in_the_group_and_the_mouse_is_not() {
     assert!(!group.contains::<bevy_ratatui::TerminalMousePlugin>());
 }
 
+/// A suspended app is not polled, but a key it writes itself on a later update is forwarded.
+#[test]
+fn a_suspended_apps_own_keys_are_forwarded() {
+    let mut app = app();
+    app.insert_resource(bevy_ratatui::CrosstermContext::default());
+    step(&mut app, &[]);
+    step(&mut app, &[key('a', Press)]);
+    assert!(physical(&app).pressed(KeyCode::KeyA));
+}
+
 #[test]
 fn native_modifier_release_strips_flags_and_later_chords_still_emulate() {
     let mut app = app();

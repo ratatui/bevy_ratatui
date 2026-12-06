@@ -142,8 +142,9 @@ struct Begin {
 impl<M: Message> TerminalInput<'_, '_, M> {
     /// Follows the active session (an inactive context, ended by a caught panic, has none), and
     /// stages the input that `admit` parses after any staged before; input it refuses is dropped,
-    /// so it does not count toward a burst. With no session, input already read is dropped: a
-    /// suspended app is not polled, so only input it writes itself arrives.
+    /// so it does not count toward a burst. On losing the session, its unread input is dropped
+    /// with what was staged; a suspended app is not polled after that, so input it writes itself is
+    /// staged as usual.
     fn begin<T>(&mut self, staged: &mut Staged<T>, admit: impl Fn(&M) -> Option<T>) -> Begin {
         let focus = self.focus.read().map(|f| *f == FocusMessage::Lost);
         // Not `any`: read every message, so none is left for the next update.
