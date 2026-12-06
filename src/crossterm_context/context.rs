@@ -163,11 +163,10 @@ impl Session {
         let Some(session) = active().take_if(|s| id.is_none_or(|id| id == s.id)) else {
             return Ok(());
         };
-        // Every mode off before the leave: Kitty's flags belong to the alternate screen.
-        let on = TerminalMode::ALL
-            .into_iter()
-            .filter(|m| session.modes.contains(m));
-        let mut steps: Vec<_> = on.map(|mode| mode.write(&mut out, false)).collect();
+        // Every mode off, the last turned on first, before the leave: Kitty's flags belong to the
+        // alternate screen.
+        let off = |mode: TerminalMode| mode.write(&mut out, false);
+        let mut steps: Vec<_> = session.modes.into_iter().rev().map(off).collect();
         steps.push(out.execute(LeaveAlternateScreen).map(drop));
         steps.push(out.execute(cursor::Show).map(drop));
         steps.push(session.raw.map_or(Ok(()), Saved::restore));
