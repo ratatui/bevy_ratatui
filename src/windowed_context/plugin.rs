@@ -362,19 +362,11 @@ fn track_cursor(
 
         let content = view.computed.content_box();
         let min = content.min.as_dvec2();
-        let max = content.max.as_dvec2();
-        let extent = max - min;
-        if !extent.is_finite() || !extent.cmpgt(DVec2::ZERO).all() {
-            return None;
-        }
         let offset = (adj - min * det) * det.signum();
-        let span = extent * det.abs();
-        if !offset.is_finite()
-            || !span.is_finite()
-            || !span.cmpgt(DVec2::ZERO).all()
-            || !offset.cmpge(DVec2::ZERO).all()
-            || !offset.cmplt(span).all()
-        {
+        let span = (content.max.as_dvec2() - min) * det.abs();
+        // Enough: comparisons with NaN are false, and `0 <= offset < span` with a finite `span`
+        // rules out an infinite `offset` and a NaN, infinite, zero or negative extent.
+        if !span.is_finite() || !offset.cmpge(DVec2::ZERO).all() || !offset.cmplt(span).all() {
             return None;
         }
 
