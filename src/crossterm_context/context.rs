@@ -35,12 +35,13 @@ fn active() -> MutexGuard<'static, Option<Session>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Runs `f` on the session `id` if it is active. `ACTIVE` is a leaf lock: `f` only reads or records
-/// state, with no I/O or caller code, so the panic hook can always take it.
-fn session<R>(id: SessionId, f: impl FnOnce(&mut Session) -> R) -> io::Result<R> {
+/// Runs `f` on the session `id` if it is active; `None`, a backend that relinquished its session,
+/// has none. `ACTIVE` is a leaf lock: `f` only reads or records state, with no I/O or caller code,
+/// so the panic hook can always take it.
+fn session<R>(id: Option<SessionId>, f: impl FnOnce(&mut Session) -> R) -> io::Result<R> {
     active()
         .as_mut()
-        .filter(|s| s.id == id)
+        .filter(|s| Some(s.id) == id)
         .map(f)
         .ok_or_else(|| io::Error::other("the crossterm session has ended: resume its context"))
 }
@@ -175,25 +176,23 @@ impl Session {
 }
 
 /// The Ratatui backend of a [`CrosstermContext`]: crossterm's on stdout, while its session is active.
+/// `None` once it relinquished its session as that ended: Ratatui's own `Drop` follows, and must
+/// write nothing.
 #[derive(Debug)]
-struct SessionBackend {
-    id: SessionId,
-    /// Set as its session ends: Ratatui's own `Drop` follows, and must write nothing.
-    muted: bool,
-}
+struct SessionBackend(Option<SessionId>);
 
 impl SessionBackend {
-    /// Runs `f` on stdout if this session is active, holding stdout's lock throughout; muted,
+    /// Runs `f` on stdout if this session is active, holding stdout's lock throughout; relinquished,
     /// nothing. No session can end or begin while stdout is held.
     fn gate<R: Default>(
         &mut self,
         f: impl FnOnce(&mut CrosstermBackend<&mut StdoutLock<'static>>) -> io::Result<R>,
     ) -> io::Result<R> {
-        if self.muted {
+        let Some(id) = self.0 else {
             return Ok(R::default());
-        }
+        };
         let mut out = stdout().lock();
-        session(self.id, |_| ())?;
+        session(Some(id), |_| ())?;
         f(&mut CrosstermBackend::new(&mut out))
     }
 }
@@ -255,12 +254,12 @@ impl Backend for SessionBackend {
     }
 
     fn size(&self) -> io::Result<Size> {
-        session(self.id, |_| ())?;
+        session(self.0, |_| ())?;
         CrosstermBackend::new(io::sink()).size()
     }
 
     fn window_size(&mut self) -> io::Result<WindowSize> {
-        session(self.id, |_| ())?;
+        session(self.0, |_| ())?;
         CrosstermBackend::new(io::sink()).window_size()
     }
 
@@ -348,20 +347,20 @@ impl Live {
             reported: default(),
         });
         // Built once its session is active, as the backend's size query is gated; a failure ends it.
-        let terminal = Terminal::new(SessionBackend { id, muted: false });
+        let terminal = Terminal::new(SessionBackend(Some(id)));
         let undo = |err| rolled_back(err, Session::end(Some(id)), "restoring the terminal");
         Ok(terminal.map(Self).map_err(undo)?)
     }
 
-    fn id(&self) -> SessionId {
-        self.0.backend().id
+    fn id(&self) -> Option<SessionId> {
+        self.0.backend().0
     }
 
-    /// Ends its session if still active, not one that replaced it, muted first: Ratatui's own
-    /// `Drop` follows, and must write nothing.
+    /// Ends its session if still active, not one that replaced it, relinquishing it first (once,
+    /// even if restoring fails): Ratatui's own `Drop` follows, and must write nothing.
     fn end(&mut self) -> io::Result<()> {
-        self.0.backend_mut().muted = true;
-        Session::end(Some(self.id()))
+        let id = self.0.backend_mut().0.take();
+        id.map_or(Ok(()), |id| Session::end(Some(id)))
     }
 }
 
@@ -378,7 +377,7 @@ impl Drop for Live {
 pub(crate) fn while_active<R>(id: SessionId, read: impl FnOnce() -> R) -> Option<R> {
     let _out = stdout().lock();
     // The only error is that the session is not active.
-    session(id, |_| ()).ok().map(|()| read())
+    session(Some(id), |_| ()).ok().map(|()| read())
 }
 
 impl CrosstermContext {
@@ -426,7 +425,8 @@ impl CrosstermContext {
 
     /// This context's session id while it owns the active session; a caught panic can end it early.
     pub(crate) fn active_id(&self) -> Option<SessionId> {
-        Some(self.live.as_ref()?.id()).filter(|&id| active().as_ref().is_some_and(|s| s.id == id))
+        // The only errors are that it is suspended or revoked: no active session.
+        self.with_session(|s| s.id).ok()
     }
 
     /// Render one frame, as [`Terminal::draw`] does; `Ok(None)` while suspended. Neither calls
@@ -590,10 +590,7 @@ pub(crate) mod tests {
     #[test]
     fn a_stale_backend_refuses_and_u16_max_is_invalid() {
         // Ids start at 1: 0 was never active.
-        let mut stale = SessionBackend {
-            id: SessionId(0),
-            muted: false,
-        };
+        let mut stale = SessionBackend(Some(SessionId(0)));
         let cell = Cell::default();
         let refused = [
             stale.draw(std::iter::once((0, 0, &cell))).is_err(),
@@ -610,8 +607,8 @@ pub(crate) mod tests {
             Backend::flush(&mut stale).is_err(),
         ];
         assert_eq!(refused, [true; 12], "a stale call reported success");
-        // Muted, the gate succeeds without I/O: only the coordinate check can refuse.
-        stale.muted = true;
+        // Relinquished, the gate succeeds without I/O: only the coordinate check can refuse.
+        stale.0 = None;
         for (x, y) in [(u16::MAX, 0), (0, u16::MAX)] {
             let kinds = [
                 stale.draw(std::iter::once((x, y, &cell))),

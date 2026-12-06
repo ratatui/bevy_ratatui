@@ -33,8 +33,9 @@ use crate::{MouseCell, WindowedContext};
 /// Every `PreUpdate`, and again in `PostUpdate` before Bevy updates cameras, the view is bound with
 /// [`UiTargetCamera`] to Bevy UI's default camera if that is an active [`Camera2d`] or [`Camera3d`]
 /// on the primary window whose viewport holds a cell inside it, otherwise to the highest-order such
-/// camera, otherwise to a [`Camera2d`] the plugin spawns. The plugin despawns that camera once the
-/// app has one of its own. The view is centred in the viewport.
+/// camera, otherwise to a [`Camera2d`] the plugin spawns, which it keeps while no camera qualifies
+/// (in a window too small for a cell, say). The plugin despawns that camera once the app has one of
+/// its own. The view is centred in the viewport.
 pub struct WindowedPlugin;
 
 /// [`WindowedPlugin`]'s per-frame `PreUpdate` systems, after Bevy's
@@ -166,12 +167,7 @@ fn follow_camera(
     // Without exactly one primary window there is no window to clip viewports to.
     let window = primary_window.single().ok();
     let usable = cameras.iter().filter(|(_, camera, target, _)| {
-        camera.is_active
-            && match target {
-                RenderTarget::Window(WindowRef::Primary) => true,
-                RenderTarget::Window(WindowRef::Entity(window)) => primary_window.contains(*window),
-                _ => false,
-            }
+        on_primary(camera, target, |window| primary_window.contains(window))
             // Holding a cell (a pixel before measuring) in a window with room: not Bevy's sliver.
             && window.is_none_or(|window| {
                 let cell = texture.as_deref().and_then(|texture| texture.cell());
@@ -187,7 +183,14 @@ fn follow_camera(
     let chosen = usable.max_by_key(|(camera, settings, _, fallback)| {
         (!fallback, Some(*camera) == default, settings.order, *camera)
     });
-    let chosen = match chosen {
+    // With none usable, an active fallback on the primary window stays: a new one would fare no
+    // better, and replacing it every run churns cameras.
+    let kept = || {
+        cameras.iter().find(|&(_, camera, target, fallback)| {
+            fallback && on_primary(camera, target, |window| primary_window.contains(window))
+        })
+    };
+    let chosen = match chosen.or_else(kept) {
         Some((camera, ..)) => camera,
         None => commands.spawn((Camera2d, FallbackCamera)).id(),
     };
@@ -200,6 +203,16 @@ fn follow_camera(
     if bound.map(|bound| bound.0) != Some(chosen) {
         commands.entity(view).insert(UiTargetCamera(chosen));
     }
+}
+
+/// Whether `camera` is active and renders to the primary window, an entity `primary` accepts.
+fn on_primary(camera: &Camera, target: &RenderTarget, primary: impl Fn(Entity) -> bool) -> bool {
+    camera.is_active
+        && match target {
+            RenderTarget::Window(WindowRef::Primary) => true,
+            RenderTarget::Window(WindowRef::Entity(window)) => primary(*window),
+            _ => false,
+        }
 }
 
 /// Physical pixels per logical UI pixel. A scale that is not a positive number counts as one, as
@@ -315,12 +328,7 @@ fn track_cursor(
         }
 
         let (camera, target) = cameras.get(view.target_camera.get()?).ok()?;
-        let RenderTarget::Window(target) = target else {
-            return None;
-        };
-        if !camera.is_active
-            || matches!(target, WindowRef::Entity(entity) if *entity != window_entity)
-        {
+        if !on_primary(camera, target, |window| window == window_entity) {
             return None;
         }
 
@@ -401,18 +409,16 @@ fn present(
     let fit = |texture: &TerminalTexture| {
         fitted_grid(window.as_deref()?, ui_scale.as_deref(), camera, texture)
     };
-    let (width, height, shown) = match &texture {
-        Some(texture) if view.fitted => match texture.measured() {
-            Some(geometry) if Some(geometry.grid()) == fit(texture) => {
-                let size = geometry.logical_size();
-                (px(size.x), px(size.y), texture.image().clone())
-            }
-            // Loading or failed: keep the last frame shown, which was fitted.
-            None if image.image == *texture.image() => return,
-            // Drawn at a grid that does not fit, or another context's image.
-            _ => (Val::Auto, Val::Auto, ImageNode::default().image),
-        },
-        // Not fitted since the context was inserted, or removed.
+    // None if not fitted since the context was inserted, or removed.
+    let texture = texture.as_deref().filter(|_| view.fitted);
+    let (width, height, shown) = match texture.map(|texture| (texture, texture.measured())) {
+        Some((texture, Some(geometry))) if Some(geometry.grid()) == fit(texture) => {
+            let size = geometry.logical_size();
+            (px(size.x), px(size.y), texture.image().clone())
+        }
+        // Loading or failed: keep the last frame shown, which was fitted.
+        Some((texture, None)) if image.image == *texture.image() => return,
+        // Drawn at a grid that does not fit, another context's image, unfitted or removed.
         _ => (Val::Auto, Val::Auto, ImageNode::default().image),
     };
     node.reborrow()
