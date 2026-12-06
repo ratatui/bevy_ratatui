@@ -379,8 +379,7 @@ fn track_cursor(
         }
         let dimensions = DVec2::new(f64::from(grid.width), f64::from(grid.height));
         let cell = ((offset * dimensions) / span).min(dimensions - DVec2::ONE);
-        (cell.cmpge(DVec2::ZERO).all() && cell.cmplt(dimensions).all())
-            .then(|| Position::new(cell.x as u16, cell.y as u16))
+        Some(Position::new(cell.x as u16, cell.y as u16))
     };
     cursor.set_if_neq(MouseCell(cell()));
 }

@@ -1087,6 +1087,43 @@ fn cursor_maps_exact_seams_and_ui_transforms() {
     }
 }
 
+/// A cursor whose `f64` offset rounds to just inside the far edge maps to the last column, not
+/// one past it. The layout is set by hand: the cursor lies on the view's right edge exactly, but
+/// rounding in the inverse transform leaves its offset an ulp short of the span, and
+/// `offset * 58 / span` then rounds up to 58. The grid is one row tall.
+#[test]
+fn rounding_at_the_far_edge_stays_in_the_last_cell() {
+    let mut app = ui_app();
+    window(&mut app, |window| {
+        window.resolution.set_physical_resolution(638, 20);
+    });
+    frames(&mut app, 2);
+    configure(&mut app, |config| {
+        config.sizing = TerminalSizing::Fixed {
+            font_size: 16.0,
+            cell_size: Vec2::new(11.0, 20.0),
+        };
+    });
+    frames(&mut app, 4);
+    assert_eq!(ready(&mut app).grid(), GridSize::new(58, 1));
+    let (mut computed, mut transform) = app
+        .world_mut()
+        .query_filtered::<(&mut ComputedNode, &mut UiGlobalTransform), With<ImageNode>>()
+        .single_mut(app.world_mut())
+        .expect("one laid-out view");
+    computed.size = Vec2::new(592.9844, 16.0);
+    *transform = bevy::math::Affine2::from_mat2_translation(
+        Mat2::from_cols(
+            Vec2::new(1.0319519, 0.0030392373),
+            Vec2::new(0.1678009, 0.82142466),
+        ),
+        Vec2::new(-5.699694e-06, -3.631976e-08),
+    )
+    .into();
+    let cursor = Some((f64::from(306.4331_f32), f64::from(3.1893072_f32)));
+    assert_eq!(cell_at(&mut app, cursor), Some((57, 0)));
+}
+
 #[test]
 fn cursor_respects_camera_viewport_and_clipping_ancestor() {
     let mut app = ui_app();
