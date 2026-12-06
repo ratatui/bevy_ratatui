@@ -91,13 +91,11 @@ pub(crate) fn want(app: &mut App, modes: impl IntoIterator<Item = TerminalMode>)
 
 /// Applies the modes to the session until they turn on, reporting each mode's first failure in it.
 fn apply_modes(
-    context: Option<Res<CrosstermContext>>,
+    context: If<Res<CrosstermContext>>,
     modes: Res<SessionModes>,
     mut failed: MessageWriter<TerminalModeFailed>,
 ) {
-    if let Some(context) = context {
-        failed.write_batch(context.apply(&modes.0));
-    }
+    failed.write_batch(context.apply(&modes.0));
 }
 
 #[cfg(test)]
