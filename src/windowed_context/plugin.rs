@@ -166,32 +166,27 @@ fn follow_camera(
 ) {
     // Without exactly one primary window there is no window to clip viewports to.
     let window = primary_window.single().ok();
-    let usable = cameras.iter().filter(|(_, camera, target, _)| {
-        on_primary(camera, target, |window| primary_window.contains(window))
-            // Holding a cell (a pixel before measuring) in a window with room: not Bevy's sliver.
-            && window.is_none_or(|window| {
-                let cell = texture.as_deref().and_then(|texture| texture.cell());
-                let (scale, cell) = cell.map_or((1.0, Vec2::ONE), |cell| {
-                    (raster_per_window(window, ui_scale.as_deref(), cell), cell.physical_size())
-                });
-                (visible_size(window, Some(camera)).as_vec2() * scale).cmpge(cell).all()
-                    || visible_size(window, None).min_element() == 0
-            })
-    });
     let default = ui_camera.get();
-    // The app's own before a fallback, then Bevy UI's default, then the highest order.
-    let chosen = usable.max_by_key(|(camera, settings, _, fallback)| {
-        (!fallback, Some(*camera) == default, settings.order, *camera)
+    // One that fits first, then the app's own before a fallback, then Bevy UI's default, then the
+    // highest order. With none that fits, an active fallback on the primary window stays: a new
+    // one would fare no better, and replacing it every run churns cameras.
+    let ranked = cameras.iter().filter_map(|(id, camera, target, fallback)| {
+        // Holding a cell (a pixel before measuring) in a window with room: not Bevy's sliver.
+        let fits = window.is_none_or(|window| {
+            let cell = texture.as_deref().and_then(|texture| texture.cell());
+            let (scale, cell) = cell.map_or((1.0, Vec2::ONE), |cell| {
+                let scale = raster_per_window(window, ui_scale.as_deref(), cell);
+                (scale, cell.physical_size())
+            });
+            let room = visible_size(window, Some(camera)).as_vec2() * scale;
+            room.cmpge(cell).all() || visible_size(window, None).min_element() == 0
+        });
+        let on_window = on_primary(camera, target, |window| primary_window.contains(window));
+        let rank = (fits, !fallback, Some(id) == default, camera.order, id);
+        (on_window && (fits || fallback)).then_some(rank)
     });
-    // With none usable, an active fallback on the primary window stays: a new one would fare no
-    // better, and replacing it every run churns cameras.
-    let kept = || {
-        cameras.iter().find(|&(_, camera, target, fallback)| {
-            fallback && on_primary(camera, target, |window| primary_window.contains(window))
-        })
-    };
-    let chosen = match chosen.or_else(kept) {
-        Some((camera, ..)) => camera,
+    let chosen = match ranked.max() {
+        Some((.., id)) => id,
         None => commands.spawn((Camera2d, FallbackCamera)).id(),
     };
     for (camera, .., fallback) in &cameras {
