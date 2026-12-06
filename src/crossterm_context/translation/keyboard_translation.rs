@@ -312,8 +312,9 @@ fn forward_keys(
     // Windows console always does, others with Kitty on. No report can change it.
     let native = keyboard.staged.session.is_some()
         && (cfg!(windows)
-            || begin
+            || input
                 .context
+                .as_deref()
                 .is_some_and(|c| c.mode_enabled(TerminalMode::Kitty)));
     #[cfg(test)]
     let native = birth_mode.map_or(native, |mode| mode.0);
