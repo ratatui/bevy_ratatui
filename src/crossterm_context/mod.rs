@@ -63,14 +63,11 @@ impl Plugin for TerminalContextPlugin {
         add_context(app, CrosstermContext::init);
         app.add_systems(
             Last,
-            (|context: Option<ResMut<CrosstermContext>>| {
-                if let Some(mut context) = context {
-                    // Dropping its session ends it, as dropping the context would.
-                    *context = CrosstermContext::default();
-                }
-            })
-            .run_if(on_message::<AppExit>)
-            .in_set(bevy::app::OnAppExitSystems),
+            // Dropping its session ends it, as dropping the context would. The message condition
+            // comes first, so exits are read even with no context.
+            (|mut context: ResMut<CrosstermContext>| *context = CrosstermContext::default())
+                .run_if(on_message::<AppExit>.and_then(resource_exists::<CrosstermContext>))
+                .in_set(bevy::app::OnAppExitSystems),
         );
     }
 }
@@ -129,5 +126,19 @@ mod tests {
         app.finish();
         app.update();
         assert!(!app.world().resource::<CrosstermContext>().is_active());
+    }
+
+    /// An exit with no context left completes: there is no session to end.
+    #[test]
+    fn an_exit_without_a_context_completes() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TerminalPlugins))
+            .insert_resource(CrosstermContext::default());
+        app.finish();
+        app.update();
+        app.world_mut().remove_resource::<CrosstermContext>();
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        assert_eq!(app.should_exit(), Some(AppExit::Success));
     }
 }
