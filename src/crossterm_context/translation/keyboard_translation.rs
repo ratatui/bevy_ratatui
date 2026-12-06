@@ -74,15 +74,6 @@ enum Role {
     Synthetic(Mods),
 }
 
-impl Role {
-    fn modifier_bit(self) -> Mods {
-        match self {
-            Self::Native(bit, _) | Self::Synthetic(bit) => bit,
-            Self::Key(..) => Mods::empty(),
-        }
-    }
-}
-
 #[derive(Clone)]
 struct Down {
     /// The hold's identity, so distinct keys that map to one Bevy key keep separate holds.
@@ -185,7 +176,11 @@ impl Held {
         match edge.state {
             ButtonState::Released => self.0.iter().any(|d| {
                 same_key(&d.press, edge)
-                    && (d.since == frame || new_chord_uses(d.role.modifier_bit()))
+                    && (d.since == frame
+                        || match d.role {
+                            Role::Native(bit, _) | Role::Synthetic(bit) => new_chord_uses(bit),
+                            Role::Key(..) => false,
+                        })
             }),
             ButtonState::Pressed => {
                 !edge.repeat
