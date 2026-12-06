@@ -28,7 +28,7 @@ pub struct TerminalMousePlugin;
 
 impl Plugin for TerminalMousePlugin {
     fn build(&self, app: &mut App) {
-        build_shared(app, &[TerminalMode::Mouse, TerminalMode::Focus]);
+        build_shared(app, [TerminalMode::Mouse, TerminalMode::Focus]);
         app.add_message::<MouseMessage>()
             .init_resource::<MouseCell>()
             .add_systems(PreUpdate, forward_mouse.in_set(InputSet::EmitBevy));

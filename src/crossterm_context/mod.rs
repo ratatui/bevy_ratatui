@@ -58,19 +58,15 @@ impl Default for TerminalContextPlugin {
 impl Plugin for TerminalContextPlugin {
     fn build(&self, app: &mut App) {
         let kitty = self.enable_kitty_protocol.then_some(TerminalMode::Kitty);
-        let modes: Vec<_> = [TerminalMode::Paste].into_iter().chain(kitty).collect();
-        want(app, &modes);
+        want(app, [TerminalMode::Paste].into_iter().chain(kitty));
         add_context(app, CrosstermContext::init);
         app.add_systems(
             Last,
-            (|context: Option<ResMut<CrosstermContext>>| {
-                if let Some(mut context) = context {
-                    // Dropping its session ends it, as dropping the context would.
-                    *context = CrosstermContext::default();
-                }
-            })
-            .run_if(on_message::<AppExit>)
-            .in_set(bevy::app::OnAppExitSystems),
+            // Dropping its session ends it, as dropping the context would. The message condition
+            // comes first, so exits are read even with no context.
+            (|mut context: ResMut<CrosstermContext>| *context = CrosstermContext::default())
+                .run_if(on_message::<AppExit>.and_then(resource_exists::<CrosstermContext>))
+                .in_set(bevy::app::OnAppExitSystems),
         );
     }
 }
@@ -81,7 +77,7 @@ struct SessionModes(Vec<TerminalMode>);
 
 /// Turns `modes` on for every session in [`InputSet::Pre`], before it is polled or forwarded;
 /// each plugin that needs them calls it as it builds.
-pub(crate) fn want(app: &mut App, modes: &[TerminalMode]) {
+pub(crate) fn want(app: &mut App, modes: impl IntoIterator<Item = TerminalMode>) {
     if !app.world().contains_resource::<SessionModes>() {
         configure_input_sets(app);
         app.add_message::<TerminalModeFailed>()
@@ -95,13 +91,11 @@ pub(crate) fn want(app: &mut App, modes: &[TerminalMode]) {
 
 /// Applies the modes to the session until they turn on, reporting each mode's first failure in it.
 fn apply_modes(
-    context: Option<Res<CrosstermContext>>,
+    context: If<Res<CrosstermContext>>,
     modes: Res<SessionModes>,
     mut failed: MessageWriter<TerminalModeFailed>,
 ) {
-    if let Some(context) = context {
-        failed.write_batch(context.apply(&modes.0));
-    }
+    failed.write_batch(context.apply(&modes.0));
 }
 
 #[cfg(test)]
@@ -129,5 +123,35 @@ mod tests {
         app.finish();
         app.update();
         assert!(!app.world().resource::<CrosstermContext>().is_active());
+    }
+
+    /// An exit with no context left completes, and still consumes the exit so a context inserted
+    /// afterwards is not torn down by it.
+    #[test]
+    fn an_exit_without_a_context_completes() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TerminalPlugins))
+            .insert_resource(CrosstermContext::default());
+        app.finish();
+        app.update();
+        app.world_mut().remove_resource::<CrosstermContext>();
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        assert_eq!(app.should_exit(), Some(AppExit::Success));
+        // Reinserting a context and rerunning `Last` without another exit must not touch it.
+        app.world_mut().insert_resource(CrosstermContext::default());
+        let inserted = app
+            .world()
+            .get_resource_change_ticks::<CrosstermContext>()
+            .unwrap()
+            .changed;
+        app.world_mut().increment_change_tick();
+        app.world_mut().run_schedule(Last);
+        let after = app
+            .world()
+            .get_resource_change_ticks::<CrosstermContext>()
+            .unwrap()
+            .changed;
+        assert_eq!(after, inserted, "the old exit was not consumed");
     }
 }

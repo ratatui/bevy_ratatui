@@ -394,6 +394,28 @@ fn a_change_of_scale_factor_keeps_the_window_filled() {
     assert!(after.grid().width < before.grid().width);
 }
 
+/// The raster scale does not wait for the view, its camera or a fit: it is set in the first
+/// `PreUpdate` even with no sync point there to make the view or its binding visible.
+#[test]
+fn the_raster_scale_follows_the_window_from_the_first_update() {
+    let mut app = app();
+    app.edit_schedule(PreUpdate, |s| {
+        s.set_build_settings(ScheduleBuildSettings {
+            auto_insert_apply_deferred: false,
+            ..default()
+        });
+    });
+    window(&mut app, |window| {
+        window.resolution.set_scale_factor_override(Some(2.0));
+    });
+    app.update();
+    let mut config = app
+        .world_mut()
+        .query_filtered::<&TerminalRenderConfig, With<WindowedContext>>();
+    let config = config.single(app.world()).expect("the context's config");
+    assert_eq!(config.raster.scale, 2.0);
+}
+
 #[test]
 fn a_minimized_window_keeps_its_grid() {
     let mut app = app();
@@ -1034,6 +1056,72 @@ fn cursor_maps_exact_seams_and_ui_transforms() {
             "reflected left edge maps to last column"
         );
     }
+
+    // 6. A quarter turn (a non-diagonal matrix): a cell centre placed by the view's own transform
+    // maps back to that cell, off both centre lines so a mirrored axis lands elsewhere.
+    {
+        let mut app = ui_app();
+        frames(&mut app, 4);
+        let grid = ready(&mut app).grid();
+        app.world_mut()
+            .query_filtered::<&mut UiTransform, With<ImageNode>>()
+            .single_mut(app.world_mut())
+            .expect("view transform")
+            .rotation = Rot2::degrees(90.0);
+        frames(&mut app, 2);
+        let (computed, transform) = app
+            .world_mut()
+            .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<ImageNode>>()
+            .single(app.world())
+            .expect("one laid-out view");
+        let content = computed.content_box();
+        let (col, row) = (grid.width / 2 + 3, grid.height / 2 + 1);
+        let dimensions = Vec2::new(grid.width.into(), grid.height.into());
+        let centre = Vec2::new(col.into(), row.into()) + 0.5;
+        let pixel = transform.transform_point2(content.min + centre * content.size() / dimensions);
+        assert_eq!(
+            cell_at(&mut app, Some((pixel.x.into(), pixel.y.into()))),
+            Some((col, row)),
+            "turned cell centre at {pixel}"
+        );
+    }
+}
+
+/// A cursor whose `f64` offset rounds to just inside the far edge maps to the last column, not
+/// one past it. The layout is set by hand: the cursor lies on the view's right edge exactly, but
+/// rounding in the inverse transform leaves its offset an ulp short of the span, and
+/// `offset * 58 / span` then rounds up to 58. The grid is one row tall.
+#[test]
+fn rounding_at_the_far_edge_stays_in_the_last_cell() {
+    let mut app = ui_app();
+    window(&mut app, |window| {
+        window.resolution.set_physical_resolution(638, 20);
+    });
+    frames(&mut app, 2);
+    configure(&mut app, |config| {
+        config.sizing = TerminalSizing::Fixed {
+            font_size: 16.0,
+            cell_size: Vec2::new(11.0, 20.0),
+        };
+    });
+    frames(&mut app, 4);
+    assert_eq!(ready(&mut app).grid(), GridSize::new(58, 1));
+    let (mut computed, mut transform) = app
+        .world_mut()
+        .query_filtered::<(&mut ComputedNode, &mut UiGlobalTransform), With<ImageNode>>()
+        .single_mut(app.world_mut())
+        .expect("one laid-out view");
+    computed.size = Vec2::new(592.9844, 16.0);
+    *transform = bevy::math::Affine2::from_mat2_translation(
+        Mat2::from_cols(
+            Vec2::new(1.0319519, 0.0030392373),
+            Vec2::new(0.1678009, 0.82142466),
+        ),
+        Vec2::new(-5.699694e-06, -3.631976e-08),
+    )
+    .into();
+    let cursor = Some((f64::from(306.4331_f32), f64::from(3.1893072_f32)));
+    assert_eq!(cell_at(&mut app, cursor), Some((57, 0)));
 }
 
 #[test]

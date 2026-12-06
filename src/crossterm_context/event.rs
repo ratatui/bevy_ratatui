@@ -194,14 +194,12 @@ fn control_c_interrupt_system(
     mut key_messages: MessageReader<KeyMessage>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    for message in key_messages.read() {
-        if message.kind == KeyEventKind::Press
+    let presses = key_messages.read().filter(|message| {
+        message.kind == KeyEventKind::Press
             && message.modifiers == KeyModifiers::CONTROL
             && message.code == KeyCode::Char('c')
-        {
-            exit.write_default();
-        }
-    }
+    });
+    exit.write_batch(presses.map(|_| AppExit::Success));
 }
 
 #[cfg(test)]
@@ -249,6 +247,46 @@ mod tests {
         let mut out = Vec::new();
         read_batch(|| Ok(ready.pop_front()), |event| out.push(event)).unwrap();
         assert_eq!(out, [key(1), event::Event::FocusLost]);
+    }
+
+    /// Each Ctrl+C press, whatever its key state, exits once with `AppExit::Success`; repeats,
+    /// releases, uppercase `C` and extra modifiers do not.
+    #[test]
+    fn each_ctrl_c_press_exits_once() {
+        let mut app = App::new();
+        app.add_message::<KeyMessage>()
+            .add_message::<AppExit>()
+            .add_systems(Update, control_c_interrupt_system);
+        let ctrl_c = event::KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let shifted = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
+        let events = [
+            ctrl_c,
+            event::KeyEvent::new(KeyCode::Char('c'), shifted),
+            event::KeyEvent::new(KeyCode::Char('C'), KeyModifiers::CONTROL),
+            event::KeyEvent {
+                kind: KeyEventKind::Repeat,
+                ..ctrl_c
+            },
+            event::KeyEvent {
+                kind: KeyEventKind::Release,
+                ..ctrl_c
+            },
+            event::KeyEvent {
+                state: event::KeyEventState::CAPS_LOCK,
+                ..ctrl_c
+            },
+        ];
+        for key in events {
+            app.world_mut().write_message(KeyMessage(key));
+        }
+        app.update();
+        let exits: Vec<_> = app
+            .world()
+            .resource::<Messages<AppExit>>()
+            .iter_current_update_messages()
+            .cloned()
+            .collect();
+        assert_eq!(exits, [AppExit::Success, AppExit::Success]);
     }
 
     #[test]
