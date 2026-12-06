@@ -11,7 +11,7 @@ use ratatui::{
     layout::Position,
 };
 
-use super::{Staged, TerminalInput, WINDOW, build_shared, finish_shared};
+use super::{Staged, TerminalInput, WINDOW, build_shared, finish_shared, forward};
 use crate::{
     MouseCell, TerminalMode,
     event::{InputSet, MouseMessage},
@@ -113,7 +113,7 @@ fn forward_mouse(
     mut cell: ResMut<MouseCell>,
 ) {
     let mouse = &mut *mouse;
-    let mut begin = input.begin(&mut mouse.staged, |_| true);
+    let begin = input.begin(&mut mouse.staged, |mouse| Some(mouse.0));
     let next = mouse.cell.take();
     let mut write = begin.changed.then_some(MouseCell(None)).or(next);
     if begin.changed {
@@ -121,14 +121,12 @@ fn forward_mouse(
     }
     let mut pressed_now = 0;
     let mut down_at = None;
-    while let Some(event) = begin.events.next() {
+    forward(&mut mouse.staged.pending, |event| {
         let at = Position::new(event.column, event.row);
         let (released, pressed, step) = transition(mouse.held, event.kind);
         let moved_off = down_at.is_some_and(|down| down != at);
         if !begin.flush && (released & pressed_now != 0 || moved_off) {
-            mouse.staged.pending.push(event);
-            mouse.staged.pending.extend(&mut begin.events);
-            break;
+            return false;
         }
         emit(released, &mut buttons, ButtonState::Released);
         emit(pressed, &mut buttons, ButtonState::Pressed);
@@ -147,7 +145,8 @@ fn forward_mouse(
             });
         }
         write = Some(MouseCell(Some(at)));
-    }
+        true
+    });
 
     if begin.lost {
         mouse.release_all(&mut buttons);

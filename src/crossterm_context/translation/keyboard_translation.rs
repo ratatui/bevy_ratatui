@@ -8,10 +8,10 @@ use bevy::{
     prelude::*,
     time::TimePlugin,
 };
-use ratatui::crossterm::event::{KeyCode as TermKey, KeyEvent, KeyEventKind, KeyModifiers as Mods};
+use ratatui::crossterm::event::{KeyCode as TermKey, KeyEvent, KeyModifiers as Mods};
 
 use super::mapping::{self, HoldId, Mapped};
-use super::{ReleaseKey, Staged, TerminalInput, build_shared, finish_shared};
+use super::{ReleaseKey, Staged, TerminalInput, build_shared, finish_shared, forward};
 use crate::{
     TerminalMode,
     event::{InputSet, KeyMessage},
@@ -224,20 +224,18 @@ impl Held {
     }
 
     /// Applies an admitted report; `end` is how a hold it creates is released.
-    fn apply(&mut self, event: KeyEvent, end: Release, frame: Stamp, out: &mut Vec<KeyboardInput>) {
-        let Some(Mapped { id, input, flags }) = mapping::map(event) else {
-            return;
-        };
-        if event.kind == KeyEventKind::Release {
+    fn apply(&mut self, key: Mapped, end: Release, frame: Stamp, out: &mut Vec<KeyboardInput>) {
+        let Mapped { id, input, flags } = key;
+        if input.state == ButtonState::Released {
             self.release(|d| !matches!(d.role, Role::Synthetic(_)) && d.id == id, out);
-            if let TermKey::Modifier(m) = event.code {
+            if let HoldId::Modifier(m) = id {
                 self.strip_modifiers(mapping::modifier(m).2);
             }
             self.sync_modifiers(frame, false, out);
             return;
         }
-        let role = match event.code {
-            TermKey::Modifier(m) => Role::Native(mapping::modifier(m).2, end),
+        let role = match id {
+            HoldId::Modifier(m) => Role::Native(mapping::modifier(m).2, end),
             _ => Role::Key(flags, end),
         };
         // Any key carrying modifier flags keeps the real modifiers it uses alive.
@@ -265,7 +263,7 @@ impl Held {
             }
         } else {
             // Older timed holds may never get a release report, whatever this hold gets.
-            if event.kind == KeyEventKind::Press && matches!(role, Role::Key(..)) {
+            if !input.repeat && matches!(role, Role::Key(..)) {
                 self.release(
                     |d| match d.role {
                         Role::Key(_, Release::Timer) => true,
@@ -290,7 +288,7 @@ struct Keyboard {
     held: Held,
     frame: u64,
     /// The session, and keys staged for the next update.
-    staged: Staged<KeyEvent>,
+    staged: Staged<Mapped>,
 }
 
 fn forward_keys(
@@ -306,8 +304,8 @@ fn forward_keys(
     let frame = Stamp(keyboard.frame, time.elapsed());
     let held = &mut keyboard.held;
     let mut edges = Vec::new();
-    // Refused reports change no key, so they do not count toward a burst either.
-    let mut begin = input.begin(&mut keyboard.staged, |&e| mapping::map(e).is_some());
+    // Refused reports change no key, so they are not staged and do not count toward a burst.
+    let begin = input.begin(&mut keyboard.staged, |key| mapping::map(key.0));
     // Whether the session reports releases, so holds born in this update wait for theirs: the
     // Windows console always does, others with Kitty on. No report can change it.
     let native = keyboard.staged.session.is_some()
@@ -329,27 +327,26 @@ fn forward_keys(
 
     let mut out: Vec<KeyboardInput> = Vec::new();
     let mut staged = Held::default();
-    while let Some(event) = begin.events.next() {
+    forward(&mut keyboard.staged.pending, |key| {
         // Stage the entire event, including implicit modifier and supersession
         // edges. Deferring only its final release would split a chord in half.
         let stage = !begin.flush && !out.is_empty();
         if stage {
             staged.0.clone_from(&held.0);
         }
-        held.apply(event, release, frame, &mut edges);
+        held.apply(key.clone(), release, frame, &mut edges);
         if stage && edges.iter().any(|edge| staged.hides(edge, &out, frame.0)) {
             std::mem::swap(&mut staged, held);
-            keyboard.staged.pending.push(event);
-            keyboard.staged.pending.extend(&mut begin.events);
-            break;
+            return false;
         }
         out.append(&mut edges);
-    }
+        true
+    });
 
     let queued = |d: &Down| {
         let presses = keyboard.staged.pending.iter();
-        let presses = presses.filter(|e| e.kind != KeyEventKind::Release);
-        presses.filter_map(|&e| mapping::map(e)).any(|e| {
+        let mut presses = presses.filter(|e| e.input.state == ButtonState::Pressed);
+        presses.any(|e| {
             e.id == d.id || matches!(d.role, Role::Native(bit, _) if e.flags.intersects(bit))
         })
     };

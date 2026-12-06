@@ -115,6 +115,13 @@ impl<T> Default for Staged<T> {
     }
 }
 
+/// Forwards `pending` input in wire order while `accept` takes it; the first input it defers, and
+/// all input after it, stay pending for the next update.
+fn forward<T>(pending: &mut Vec<T>, mut accept: impl FnMut(&T) -> bool) {
+    let accepted = pending.iter().take_while(|&input| accept(input)).count();
+    pending.drain(..accepted);
+}
+
 /// What both forwarders read: the session, its input and focus changes.
 #[derive(SystemParam)]
 struct TerminalInput<'w, 's, M: Message> {
@@ -125,21 +132,19 @@ struct TerminalInput<'w, 's, M: Message> {
 
 /// The start of a forwarder's update: whether the session changed (dropping staged
 /// input), focus was lost (any loss among the update's focus changes), and to forward
-/// every event at once, on focus loss or for a burst of more than [`MAX_PENDING`]; and the staged
-/// input, then this update's, in wire order.
-struct Begin<T> {
+/// every event at once, on focus loss or for a burst of more than [`MAX_PENDING`].
+struct Begin {
     changed: bool,
     lost: bool,
     flush: bool,
-    events: std::vec::IntoIter<T>,
 }
 
-impl<'w, 's, M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'w, 's, M> {
+impl<M: Message> TerminalInput<'_, '_, M> {
     /// Follows the active session (an inactive context, ended by a caught panic, has none), and
-    /// takes the input. With no session, input already read is dropped: a suspended app is not
-    /// polled, so only input it writes itself arrives. Only input `admit` accepts counts toward a
-    /// burst.
-    fn begin(&mut self, staged: &mut Staged<T>, admit: impl Fn(&T) -> bool) -> Begin<T> {
+    /// stages the input that `admit` parses after any staged before; input it refuses is dropped,
+    /// so it does not count toward a burst. With no session, input already read is dropped: a
+    /// suspended app is not polled, so only input it writes itself arrives.
+    fn begin<T>(&mut self, staged: &mut Staged<T>, admit: impl Fn(&M) -> Option<T>) -> Begin {
         let focus = self.focus.read().map(|f| *f == FocusMessage::Lost);
         // Not `any`: read every message, so none is left for the next update.
         let lost = focus.fold(false, |any, lost| any | lost);
@@ -153,14 +158,12 @@ impl<'w, 's, M: Message + std::ops::Deref<Target = T>, T: Copy> TerminalInput<'w
                 self.input.clear();
             }
         }
-        let mut events = std::mem::take(&mut staged.pending);
-        events.extend(self.input.read().map(|m| **m));
-        let flush = lost || events.iter().filter(|e| admit(e)).count() > MAX_PENDING;
+        staged.pending.extend(self.input.read().filter_map(admit));
+        let flush = lost || staged.pending.len() > MAX_PENDING;
         Begin {
             changed,
             lost,
             flush,
-            events: events.into_iter(),
         }
     }
 }

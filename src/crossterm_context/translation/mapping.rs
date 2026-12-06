@@ -150,6 +150,7 @@ pub(super) fn fold(s: &str) -> String {
 }
 
 /// An admitted report: its hold, its Bevy projection and its modifier flags.
+#[derive(Clone)]
 pub(super) struct Mapped {
     pub(super) id: HoldId,
     pub(super) input: KeyboardInput,
