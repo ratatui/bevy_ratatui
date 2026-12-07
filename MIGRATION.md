@@ -1,8 +1,8 @@
-# Migrating from 0.13 to the next release
+# Migrating from 0.13 to 0.14
 
-This guide takes an app from bevy_ratatui 0.13.0 to the next release, one
-change at a time, most common first. Each `before` is 0.13 code; each `after`
-compiles against this release (the snippets are checked as doctests).
+This guide takes an app from bevy_ratatui 0.13.0 to 0.14.0, one change at a
+time, most common first. Each `before` is 0.13 code; each `after` compiles
+against 0.14 (the snippets are checked as doctests).
 
 ## Plugin setup: one group per backend
 
@@ -101,7 +101,8 @@ fn size(context: Res<CrosstermContext>) -> Result {
     }
     Ok(())
 }
-// several systems composing one frame
+// alternative: several systems composing one frame (do not run next to `draw`
+// in the same frame; the second call replaces the first)
 fn compose(mut context: ResMut<CrosstermContext>) -> Result {
     if let Some(buffer) = context.frame_buffer()? {
         "hello".render(buffer.area, buffer); // fitted to the terminal first
@@ -109,28 +110,32 @@ fn compose(mut context: ResMut<CrosstermContext>) -> Result {
     context.present_buffer(None)?; // nothing while suspended
     Ok(())
 }
-App::new().add_systems(Update, (draw, size, compose));
+App::new().add_systems(Update, (draw, size));
+App::new().add_systems(Update, compose);
 ```
 
 `RatatuiContext::draw` returns an error when there is no context, when there
 are two, or when a panic hook has ended the terminal session. `CrosstermContext`
 no longer derefs to `Terminal`, and no method lends one out: `draw`,
 `frame_buffer`/`present_buffer`, `size`, `window_size` and `is_active` replace
-the `Terminal` API (`clear`, cursor and `backend` methods have no substitute).
-`size` and `window_size` return an error while the session is suspended or
-ended. `WindowedContext` still derefs to its `Terminal`.
+the `Terminal` API (`clear`, direct `Terminal` cursor queries/writes and
+`backend` methods have no substitute; set the cursor inside `draw` or via
+`present_buffer(Some(position))`). `size` and `window_size` return an error
+while the session is suspended or ended. `WindowedContext` still derefs to its
+`Terminal`.
 
 ## Cargo features
 
 `keyboard` and `mouse` are folded into `crossterm`, which also turns on
-`bevy/std`. `std`, `async_executor`, `libm` and `critical-section` are removed.
+`bevy/std`. `std`, `async_executor`, `libm`, `critical-section` and the
+implicit `soft_ratatui` feature (from the old optional dependency) are removed.
 Building with neither `crossterm` nor `windowed` is a compile error. The crate
-now declares `rust-version = "1.97.1"`.
+now declares `rust-version = "1.97.1"` and depends on `ratatui` `0.30.1`.
 
 ```toml
 # before
 bevy_ratatui = { version = "0.13", default-features = false, features = ["crossterm", "keyboard", "mouse", "std"] }
-# after (breaking changes make the next release 0.14)
+# after
 bevy_ratatui = { version = "0.14", default-features = false, features = ["crossterm"] }
 ```
 
@@ -154,7 +159,10 @@ root (`EventPlugin` stays in `event`, `WindowedPlugin` in `windowed`).
 `ErrorPlugin` and `KittyPlugin` have no replacement to add: the session
 restores the terminal itself, once and in order, when it is suspended, when the
 context drops, on `AppExit` and from a panic hook that starting a session
-installs (also under `panic = "abort"`).
+installs (also under `panic = "abort"`). `EventPlugin` now reads terminal input
+only while a `CrosstermContext` session is active: with no context (for
+example, your own terminal setup), no messages are sent and Ctrl+C does not
+exit.
 
 ```rust,ignore
 // before
@@ -197,10 +205,12 @@ App::new().add_plugins((MinimalPlugins, TerminalPlugins.build().disable::<Termin
 
 `EmulationPolicy`, `Capability`, `Detected` and `Emulate` are removed, and so is
 `InputSet::CheckEmulation`; order against `InputSet::EmitBevy` or
-`InputSet::Post` instead, and delete code that only showed them. Only
-`ReleaseKey` is left to configure. It keeps its four variants (`Immediate`,
-`Duration`, `FrameCount` and `OnNextKey`), but its default changed from a
-one-second `Duration` to `Immediate`.
+`InputSet::Post` instead, and delete code that only showed them. `InputSet` is
+now ordered around Bevy's `InputSystems` (`EmitBevy` before, `Post` after), so
+`ButtonInput` is ready in `Post`. Only `ReleaseKey` is left to configure. It
+keeps its four variants (`Immediate`, `Duration`, `FrameCount` and `OnNextKey`),
+but its default changed from a one-second `Duration` to `Immediate`, and
+`Duration` now uses real time (`Time<Real>`) rather than virtual `Time`.
 
 ```rust,ignore
 // before
@@ -221,18 +231,21 @@ app.insert_resource(ReleaseKey::Duration(Duration::from_millis(500)));
 
 Behaviour you can notice without a compile error:
 
-- **Key holds.** Whether a key waits for its release report is decided when it
-  is pressed: it waits if the session reports releases (Kitty on, or the
-  Windows console), otherwise `ReleaseKey` releases it. No later report changes
-  that. Under the new default, a key held on a terminal without releases (for
-  example xterm) turns off and on at each gap between repeats; use a
+- **Key holds and repeats.** Whether a key waits for its release report is
+  decided when it is pressed: it waits if the session reports releases (Kitty on,
+  or the Windows console), otherwise `ReleaseKey` releases it. No later report
+  changes that. Under the new default, a key held on a terminal without releases
+  (for example xterm) turns off and on at each gap between repeats; use a
   `ReleaseKey::Duration` longer than the repeat delay for steady holds.
-- **Taps span two updates.** A press and release read in one poll arrive in
-  two updates, so `ButtonInput` readers see the key down. Focus loss and bursts
-  of more than 32 pending keys skip that staging; read `KeyMessage` for
-  unstaged timing.
-- **Focus loss** releases every key this crate holds (the key plugin turns on
-  focus reporting for each session), and so does the end of a session.
+  `Repeat` reports now emit `ButtonState::Pressed` with `repeat: true` instead
+  of synthetic release/repress pairs.
+- **Taps normally span two updates.** A press and release read in one poll
+  arrive in two updates, so `ButtonInput` readers see the key down. Focus loss
+  and bursts of more than 32 pending keys skip that staging; read `KeyMessage`
+  for unstaged timing.
+- **Focus loss** releases every key and mouse button this crate holds (the key
+  and mouse plugins turn on focus reporting for each session), and so does the
+  end of a session.
 - Reports Bevy cannot represent (`F(0)`, `Null`, ...) are not forwarded; read
   them as `KeyMessage`. `KeyboardInput::window` is `Entity::PLACEHOLDER`; no
   stand-in window entity is spawned.
@@ -272,13 +285,16 @@ App::new()
     .add_systems(Update, click);
 ```
 
-`MouseCell` is one cell per update, not per report. Like a key tap, a click
-read in one poll spans two updates, with `MouseCell` on the press's cell in the
-first. Focus loss and bursts of more than 32 reports skip that staging: their
-update shows the cell of its last press, and the final cell (`None` after focus
-loss) follows an update later. For every button and each report's own
-coordinates, keep the `MouseMessage` reader above. Mouse capture begins with
-the session's first update, so a `Startup` system sees it off.
+`MouseCell` is one cell per update, not per report, and in a terminal requires
+`TerminalMousePlugin` (`Res<MouseCell>` fails without it). Like a key tap, a
+click read in one poll normally spans two updates, with `MouseCell` on the
+press's cell in the first. Focus loss and bursts of more than 32 reports skip
+that staging: if that update includes a `Down` press, `MouseCell` shows the
+last press's cell and the final cell (`None` after focus loss) follows an
+update later; with no press in that update, the final cell (`None` on focus
+loss) shows at once. For every button and each report's own coordinates, keep
+the `MouseMessage` reader above. Mouse capture begins with the session's first
+update, so a `Startup` system sees it off.
 
 ## Terminal modes: `mode_enabled` and `enable_mode`
 
@@ -301,8 +317,11 @@ use bevy_ratatui::{CrosstermContext, TerminalMode};
 fn sys(context: Res<CrosstermContext>) -> Result {
     let _kitty = context.mode_enabled(TerminalMode::Kitty);
     let _mouse = context.mode_enabled(TerminalMode::Mouse);
-    // Ok(false) only for Kitty, when support was not established
-    let _pushed: bool = context.enable_mode(TerminalMode::Kitty)?;
+    if context.is_active() {
+        // Ok(true) once on (including if already on); Ok(false) only for Kitty
+        // when support was not established. Errors while suspended or revoked.
+        let _enabled: bool = context.enable_mode(TerminalMode::Kitty)?;
+    }
     Ok(())
 }
 App::new().add_systems(Update, sys);
@@ -387,8 +406,12 @@ use bevy_ratatui::crossterm::event::{KeyCode, KeyEventKind};
 // after
 fn edit(mut keys: MessageReader<KeyMessage>, mut context: ResMut<CrosstermContext>) -> Result {
     // Press only: with the Kitty protocol, the terminal also reports the key's
-    // release, which would run the editor a second time.
-    if keys.read().any(|k| k.kind == KeyEventKind::Press && k.code == KeyCode::Char('e')) {
+    // release, which would run the editor a second time. Drain the reader so
+    // later keys in the same poll do not carry over after resuming.
+    let open = keys.read().fold(false, |open, k| {
+        open || (k.kind == KeyEventKind::Press && k.code == KeyCode::Char('e'))
+    });
+    if open {
         context.suspend()?;
         let editor = std::process::Command::new("vi").status();
         context.resume()?; // resume even if the editor failed to start
@@ -427,10 +450,13 @@ No code change, but an app can notice:
   observers no longer track the session: ask `is_active()`.
 - **Exit.** The session ends in `Last`, in Bevy's `OnAppExitSystems`, and the
   context stays, inactive; write `AppExit` before that set.
-- **At most 512 terminal reports per update.** A flood (an unbracketed paste, a
-  mouse storm) no longer holds one frame forever. Reports crossterm has already
-  read wait, in order, for the next updates. On Unix, bytes still in the kernel
-  may wait for crossterm's next wake-up, which only new input brings.
+- **At most 512 terminal reports per update, and focus changes end the batch.**
+  A flood (an unbracketed paste, a mouse storm) no longer holds one frame
+  forever, and a focus change (`FocusLost` or `FocusGained`) ends the batch
+  after that report so input on either side is handled on separate frames.
+  Reports crossterm has already read wait, in order, for the next updates. On
+  Unix, bytes still in the kernel may wait for crossterm's next wake-up, which
+  only new input brings.
 - **Windows console mode is restored exactly.** Ending a session sets the
   console input mode back to what it was, instead of turning on line input,
   echo and processed input.
@@ -492,12 +518,17 @@ Behaviour you can notice:
 - **The grid fits the camera.** It starts at 80×24 (not 100×50) and every frame
   fills the viewport of the camera showing it (the whole window without a
   viewport), at the window's scale factor times `UiScale`, instead of following
-  `WindowResized`. A frame drawn at a grid that does not fit is never shown, so
-  the first frames can be blank.
-- **The camera.** The terminal is shown on Bevy UI's default camera, else the
-  highest-order usable camera on the primary window, else a `Camera2d` the
-  plugin spawns and despawns once the app has its own. It follows camera
-  changes. In 0.13 the plugin always spawned a camera.
+  `WindowResized` (manual `backend_mut().resize(..)` and
+  `TerminalRenderConfig::raster.scale` are overwritten each frame). A texture
+  is shown only while measured and fitted to that viewport, so the first
+  frames, a replaced context (including `*context = WindowedContext::init()?`)
+  until refitted, and loading or failed measurement states are blank.
+- **The camera.** The terminal is shown on Bevy UI's default camera if it is an
+  active `Camera2d`/`Camera3d` on the primary window with room for a cell, else
+  the highest-order such camera, else a fallback `Camera2d` the plugin spawns,
+  keeps while no app camera qualifies (including in a window smaller than a
+  cell), and despawns once the app has its own. It follows camera changes. In
+  0.13 the plugin always spawned a camera.
 - **Fonts.** The default is Bevy's built-in font: ASCII and one face, so bold
   and italic look regular and other symbols need a font set on
   `TerminalRenderConfig` (box-drawing, block and braille are drawn without one).
