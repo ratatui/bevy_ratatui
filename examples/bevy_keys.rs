@@ -48,7 +48,7 @@ fn draw_scene_system(
         });
         text.push_line(format!(
             "Press 'r' to cycle the policy for keys pressed without release reports, currently {:?}",
-            release_key
+            *release_key
         ));
 
         text.push_line("Press any key. Press 'q' to Quit.");
