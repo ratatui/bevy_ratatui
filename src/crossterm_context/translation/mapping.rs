@@ -34,20 +34,18 @@ fn character(c: char, state: KeyEventState) -> (KeyCode, bool) {
     const _: () = assert!(BASE.len() == CODES.len());
     const _: () = assert!(SHIFTED.len() + 1 == CODES.len());
     const _: () = assert!(KEYPAD_CHARS.len() == KEYPAD.len());
-    let code = |table: &[KeyCode], i: usize| table.get(i).copied().unwrap_or(UNKNOWN);
-    if state.contains(KeyEventState::KEYPAD)
-        && let Some(i) = KEYPAD_CHARS.find(c)
-    {
-        return (code(&KEYPAD, i), false);
-    }
-    if let Some(i) = BASE.find(c) {
-        return (code(&CODES, i), false);
-    }
+    // The tables are ASCII and their lengths are asserted above, so a found index has a code.
+    let at = |s: &str, codes: &[KeyCode], shift| Some((*codes.get(s.find(c)?)?, shift));
+    let keypad = state.contains(KeyEventState::KEYPAD);
     // Caps Lock, not Shift, explains an uppercase letter it is on for.
     let shifted = !(c.is_ascii_uppercase() && state.contains(KeyEventState::CAPS_LOCK));
-    SHIFTED
-        .find(c)
-        .map_or((UNKNOWN, false), |i| (code(&CODES, i), shifted))
+    // A keypad character first, then an unshifted one, then a shifted one.
+    keypad
+        .then(|| at(KEYPAD_CHARS, &KEYPAD, false))
+        .flatten()
+        .or_else(|| at(BASE, &CODES, false))
+        .or_else(|| at(SHIFTED, &CODES, shifted))
+        .unwrap_or((UNKNOWN, false))
 }
 
 fn function_key(n: u8) -> (KeyCode, Key) {

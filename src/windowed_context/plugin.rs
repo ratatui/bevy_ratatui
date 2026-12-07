@@ -55,7 +55,7 @@ impl Plugin for WindowedPlugin {
                 WindowedSystems.after(InputSystems).before(UiSystems::Focus),
             )
             .add_observer(unfit)
-            .add_systems(PreUpdate, setup.before(WindowedSystems))
+            .add_systems(PreUpdate, report_unshown.before(WindowedSystems))
             // After every startup schedule, so a camera spawned in any of them is seen. Before any
             // `Update` system draws, so a resize never clears a frame already drawn.
             .add_systems(
@@ -80,6 +80,18 @@ impl Plugin for WindowedPlugin {
                     .chain()
                     .after(TerminalSystems::Sync),
             );
+        app.world_mut().spawn((
+            TerminalView,
+            ImageNode {
+                image_mode: NodeImageMode::Stretch,
+                ..default()
+            },
+            Node {
+                justify_self: JustifySelf::Center,
+                align_self: AlignSelf::Center,
+                ..default()
+            },
+        ));
     }
 }
 
@@ -95,17 +107,15 @@ impl RatatuiSource for WindowedContext {
     }
 }
 
-/// The UI node that displays the terminal texture, and whether the context was fitted to its
-/// camera since it was inserted: until then the texture holds the 80×24 grid it starts with.
-#[derive(Component, Default)]
-struct TerminalView {
-    fitted: bool,
-}
+/// The UI node that displays the terminal texture.
+#[derive(Component)]
+struct TerminalView;
 
-/// Forgets the fit of a context that is replaced or removed.
-fn unfit(_: On<Discard<WindowedContext>>, mut views: Query<&mut TerminalView>) {
-    for mut view in &mut views {
-        view.fitted = false;
+/// Forgets any fit an inserted context carries, as one removed and inserted again does.
+fn unfit(insert: On<Insert<WindowedContext>>, mut contexts: Query<&mut WindowedContext>) {
+    // The inserted value is on `insert.entity`; no match is no context to reset.
+    if let Ok(mut context) = contexts.get_mut(insert.entity) {
+        context.bypass_change_detection().fitted = false;
     }
 }
 
@@ -116,42 +126,23 @@ struct FallbackCamera;
 /// Bevy UI renders only to `Camera2d` and `Camera3d` cameras.
 type UiCameraFilter = Or<(With<Camera2d>, With<Camera3d>)>;
 
-/// Spawns the UI node showing the terminal, and reports a context inserted since the last check
-/// that can never be shown.
-fn setup(
-    mut commands: Commands,
-    view: Query<(), With<TerminalView>>,
-    unshown: Query<Has<TerminalRenderConfig>, (Added<WindowedContext>, Without<TerminalTexture>)>,
+/// Reports a context inserted since the last check that can never be shown. Without a match, the
+/// valid case of no new context or one the renderer took up, the system is skipped.
+fn report_unshown(
+    unshown: Single<Has<TerminalRenderConfig>, (Added<WindowedContext>, Without<TerminalTexture>)>,
 ) -> Result {
-    if view.is_empty() {
-        commands.spawn((
-            TerminalView::default(),
-            ImageNode {
-                image_mode: NodeImageMode::Stretch,
-                ..default()
-            },
-            Node {
-                justify_self: JustifySelf::Center,
-                align_self: AlignSelf::Center,
-                ..default()
-            },
-        ));
-    }
-    // No match is the valid case: no new context, or one the renderer took up.
-    if let Some(configured) = unshown.iter().next() {
-        let missing = if configured {
-            "Assets<Image>"
-        } else {
-            "WindowedPlugin"
-        };
-        return Err(format!(
-            "WindowedContext was inserted before {missing} existed, so it is never shown: add \
-             WindowedPlugin and Assets<Image> (DefaultPlugins, or AssetPlugin plus \
-             init_asset::<Image>()) before inserting the context"
-        )
-        .into());
-    }
-    Ok(())
+    // With its render configuration, only the renderer's `Assets<Image>` was missing.
+    let missing = if *unshown {
+        "Assets<Image>"
+    } else {
+        "WindowedPlugin"
+    };
+    Err(format!(
+        "WindowedContext was inserted before {missing} existed, so it is never shown: add \
+         WindowedPlugin and Assets<Image> (DefaultPlugins, or AssetPlugin plus \
+         init_asset::<Image>()) before inserting the context"
+    )
+    .into())
 }
 
 /// Binds the view to its camera as [`WindowedPlugin`] documents.
@@ -271,11 +262,10 @@ fn fit_to_window(
     window: Single<&Window, With<PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
     fitting: Single<(&TerminalTexture, &mut WindowedContext)>,
-    view: Single<(&mut TerminalView, &UiTargetCamera)>,
+    camera: Single<&UiTargetCamera, With<TerminalView>>,
     cameras: Query<&Camera>,
 ) {
     let (texture, mut context) = fitting.into_inner();
-    let (view, camera) = view.into_inner();
     let camera = cameras.get(camera.0).ok();
     // A minimized window has no size; keep the grid, and what is drawn in it, until it returns.
     let Some(grid) = fitted_grid(&window, ui_scale.as_deref(), camera, texture) else {
@@ -285,7 +275,7 @@ fn fit_to_window(
     if grid != context.backend().grid().size() {
         context.backend_mut().resize(grid.width, grid.height);
     }
-    view.map_unchanged(|view| &mut view.fitted).set_if_neq(true);
+    context.bypass_change_detection().fitted = true;
 }
 
 #[derive(QueryData)]
@@ -312,10 +302,9 @@ fn track_cursor(
         let grid = texture.measured()?.grid();
         let view = view.as_deref()?;
 
-        // `content_box()` below asserts on a non-finite size.
+        // `content_box()` below asserts on a NaN or negative size; `+∞` reaches the span check.
         if !view.visibility.get()
-            || !view.computed.size().is_finite()
-            || view.computed.is_empty()
+            || !view.computed.size().cmpgt(Vec2::ZERO).all()
             || view.image.image != *texture.image()
             || view.image.color.is_fully_transparent()
         {
@@ -329,14 +318,14 @@ fn track_cursor(
 
         // Not `physical_viewport_rect()`: its `min + size` can overflow `u32`.
         let target_size = camera.physical_target_size()?;
-        let viewport_size = camera.physical_viewport_size()?;
-        if target_size.min_element() == 0 || viewport_size.min_element() == 0 {
+        if target_size.min_element() == 0 {
             return None;
         }
-        let viewport_origin = camera
-            .viewport
-            .as_ref()
-            .map_or(UVec2::ZERO, |v| v.physical_position);
+        // As `physical_viewport_size()`; a zero axis fails the half-open bounds below.
+        let (viewport_origin, viewport_size) = match &camera.viewport {
+            Some(viewport) => (viewport.physical_position, viewport.physical_size),
+            None => (UVec2::ZERO, target_size),
+        };
         let viewport_pos = window.physical_cursor_position()? - viewport_origin.as_vec2();
         if !viewport_pos.cmpge(Vec2::ZERO).all()
             || !viewport_pos.cmplt(viewport_size.as_vec2()).all()
@@ -352,9 +341,6 @@ fn track_cursor(
         let m = view.transform.matrix2;
         let (x, y) = (m.x_axis.as_dvec2(), m.y_axis.as_dvec2());
         let det = x.perp_dot(y);
-        if !det.is_finite() || det == 0.0 {
-            return None;
-        }
         let delta = viewport_pos.as_dvec2() - view.transform.translation.as_dvec2();
         let adj = DVec2::new(delta.perp_dot(y), x.perp_dot(delta));
 
@@ -363,7 +349,8 @@ fn track_cursor(
         let offset = (adj - min * det) * det.signum();
         let span = (content.max.as_dvec2() - min) * det.abs();
         // Enough: comparisons with NaN are false, and `0 <= offset < span` with a finite `span`
-        // rules out an infinite `offset` and a NaN, infinite, zero or negative extent.
+        // rules out an infinite `offset`, a NaN, infinite, zero or negative extent, and a zero,
+        // infinite or NaN `det`, which makes `span` zero, infinite or NaN.
         if !span.is_finite() || !offset.cmpge(DVec2::ZERO).all() || !offset.cmplt(span).all() {
             return None;
         }
@@ -385,21 +372,16 @@ fn present(
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     ui_scale: Option<Res<UiScale>>,
     cameras: Query<&Camera>,
-    texture: Option<Single<&TerminalTexture, With<WindowedContext>>>,
-    view: Single<(
-        &TerminalView,
-        Option<&UiTargetCamera>,
-        &mut Node,
-        &mut ImageNode,
-    )>,
+    context: Option<Single<(&TerminalTexture, &WindowedContext)>>,
+    view: Single<(Option<&UiTargetCamera>, &mut Node, &mut ImageNode), With<TerminalView>>,
 ) {
-    let (view, camera, mut node, image) = view.into_inner();
+    let (camera, mut node, image) = view.into_inner();
     let camera = camera.and_then(|camera| cameras.get(camera.0).ok());
     let fit = |texture: &TerminalTexture| {
         fitted_grid(window.as_deref()?, ui_scale.as_deref(), camera, texture)
     };
     // None if not fitted since the context was inserted, or removed.
-    let texture = texture.as_deref().filter(|_| view.fitted);
+    let texture = context.and_then(|c| c.1.fitted.then_some(c.0));
     let (width, height, shown) = match texture.and_then(|t| Some((t, t.measured()?))) {
         Some((texture, geometry)) if Some(geometry.grid()) == fit(texture) => {
             let size = geometry.logical_size();

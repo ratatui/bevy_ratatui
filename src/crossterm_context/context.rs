@@ -197,14 +197,14 @@ impl SessionBackend {
 }
 
 /// Crossterm's `MoveTo` adds one to each coordinate, which overflows at `u16::MAX`.
-fn movable(x: u16, y: u16) -> io::Result<Position> {
-    if x == u16::MAX || y == u16::MAX {
+fn movable(position: Position) -> io::Result<Position> {
+    if position.x == u16::MAX || position.y == u16::MAX {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "cannot move the cursor to u16::MAX",
         ));
     }
-    Ok(Position { x, y })
+    Ok(position)
 }
 
 impl Backend for SessionBackend {
@@ -216,7 +216,7 @@ impl Backend for SessionBackend {
     {
         // Collected before taking stdout, so no iterator runs under that lock.
         let cells: Vec<_> = content
-            .map(|(x, y, cell)| movable(x, y).map(|_| (x, y, cell)))
+            .map(|(x, y, cell)| movable(Position::new(x, y)).map(|_| (x, y, cell)))
             .collect::<io::Result<_>>()?;
         self.gate(|out| out.draw(cells.into_iter()))
     }
@@ -239,8 +239,7 @@ impl Backend for SessionBackend {
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
-        let Position { x, y } = position.into();
-        let position = movable(x, y)?;
+        let position = movable(position.into())?;
         self.gate(|out| out.set_cursor_position(position))
     }
 
