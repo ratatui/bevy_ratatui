@@ -1749,6 +1749,42 @@ fn a_documented_post_update_draw_is_unambiguous() {
     assert_eq!(on_context.count(), 0);
 }
 
+/// The view is there, with what `Node` requires, before the first `PreUpdate`, even with Bevy UI
+/// added after the plugin.
+#[test]
+fn the_view_exists_in_startup_with_ui_added_after_the_plugin() {
+    let mut app = ui_app();
+    app.init_resource::<Ran>().add_systems(
+        Startup,
+        |views: Query<(&ImageNode, &ComputedNode, &UiTransform)>, mut ran: ResMut<Ran>| {
+            ran.0 = views.iter().count() == 1;
+        },
+    );
+    app.update();
+    assert!(app.world().resource::<Ran>().0, "no single view in Startup");
+}
+
+/// A context that cannot be shown is reported once, not again when it is later written to.
+#[test]
+fn a_context_that_cannot_be_shown_is_reported_once() {
+    use std::sync::Mutex;
+    static ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default(), TextPlugin))
+        .init_asset::<Image>()
+        .insert_resource(WindowedContext::init().expect("a context"))
+        .add_plugins(WindowedPlugins)
+        .set_error_handler(|err, _| ERRORS.lock().expect("errors").push(err.to_string()));
+    app.update();
+    app.world_mut()
+        .resource_mut::<WindowedContext>()
+        .set_changed();
+    frames(&mut app, 2);
+    let errors = ERRORS.lock().expect("errors").clone();
+    let reported = errors.iter().filter(|e| e.contains("never shown"));
+    assert_eq!(reported.count(), 1, "{errors:?}");
+}
+
 #[test]
 fn a_context_that_cannot_be_shown_is_an_error_naming_the_order() {
     let images: fn(&mut App) = |app| {

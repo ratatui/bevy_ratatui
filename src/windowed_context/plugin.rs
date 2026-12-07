@@ -55,7 +55,7 @@ impl Plugin for WindowedPlugin {
                 WindowedSystems.after(InputSystems).before(UiSystems::Focus),
             )
             .add_observer(unfit)
-            .add_systems(PreUpdate, setup.before(WindowedSystems))
+            .add_systems(PreUpdate, report_unshown.before(WindowedSystems))
             // After every startup schedule, so a camera spawned in any of them is seen. Before any
             // `Update` system draws, so a resize never clears a frame already drawn.
             .add_systems(
@@ -80,6 +80,18 @@ impl Plugin for WindowedPlugin {
                     .chain()
                     .after(TerminalSystems::Sync),
             );
+        app.world_mut().spawn((
+            TerminalView,
+            ImageNode {
+                image_mode: NodeImageMode::Stretch,
+                ..default()
+            },
+            Node {
+                justify_self: JustifySelf::Center,
+                align_self: AlignSelf::Center,
+                ..default()
+            },
+        ));
     }
 }
 
@@ -114,42 +126,23 @@ struct FallbackCamera;
 /// Bevy UI renders only to `Camera2d` and `Camera3d` cameras.
 type UiCameraFilter = Or<(With<Camera2d>, With<Camera3d>)>;
 
-/// Spawns the UI node showing the terminal, and reports a context inserted since the last check
-/// that can never be shown.
-fn setup(
-    mut commands: Commands,
-    view: Query<(), With<TerminalView>>,
-    unshown: Query<Has<TerminalRenderConfig>, (Added<WindowedContext>, Without<TerminalTexture>)>,
+/// Reports a context inserted since the last check that can never be shown. Without a match, the
+/// valid case of no new context or one the renderer took up, the system is skipped.
+fn report_unshown(
+    unshown: Single<Has<TerminalRenderConfig>, (Added<WindowedContext>, Without<TerminalTexture>)>,
 ) -> Result {
-    if view.is_empty() {
-        commands.spawn((
-            TerminalView,
-            ImageNode {
-                image_mode: NodeImageMode::Stretch,
-                ..default()
-            },
-            Node {
-                justify_self: JustifySelf::Center,
-                align_self: AlignSelf::Center,
-                ..default()
-            },
-        ));
-    }
-    // No match is the valid case: no new context, or one the renderer took up.
-    if let Some(configured) = unshown.iter().next() {
-        let missing = if configured {
-            "Assets<Image>"
-        } else {
-            "WindowedPlugin"
-        };
-        return Err(format!(
-            "WindowedContext was inserted before {missing} existed, so it is never shown: add \
-             WindowedPlugin and Assets<Image> (DefaultPlugins, or AssetPlugin plus \
-             init_asset::<Image>()) before inserting the context"
-        )
-        .into());
-    }
-    Ok(())
+    // With its render configuration, only the renderer's `Assets<Image>` was missing.
+    let missing = if *unshown {
+        "Assets<Image>"
+    } else {
+        "WindowedPlugin"
+    };
+    Err(format!(
+        "WindowedContext was inserted before {missing} existed, so it is never shown: add \
+         WindowedPlugin and Assets<Image> (DefaultPlugins, or AssetPlugin plus \
+         init_asset::<Image>()) before inserting the context"
+    )
+    .into())
 }
 
 /// Binds the view to its camera as [`WindowedPlugin`] documents.
