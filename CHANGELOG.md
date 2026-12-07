@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ## [0.14.0](https://github.com/ratatui/bevy_ratatui/compare/v0.13.0...v0.14.0) - 2026-12-07
 
+Upgrading from 0.13? See the [0.13 → 0.14 migration guide](https://github.com/ratatui/bevy_ratatui/blob/v0.14.0/MIGRATION.md) (all snippets verified as doctests).
+
+**Highlights:** `TerminalPlugins` / `WindowedPlugins` choose the backend by plugin group while `RatatuiContext` draws through either; Bevy keyboard input is forwarded by default (`TerminalMousePlugin` opts into mouse capture and `MouseCell`); terminal sessions persist in place with `suspend()` / `resume()`, bracketed paste, and unified `TerminalMode` handling; and the `windowed` backend now renders on the GPU via `bevy_terminal_ratatui` 0.12.1.
+
 ### Added
 
 - [**breaking**] the terminal context persists; suspend and resume its session in place ([#160](https://github.com/ratatui/bevy_ratatui/pull/160))
