@@ -534,6 +534,9 @@ fn maps_characters_keypad_and_named_keys() {
         ),
         (C::Char('\x01'), none, unknown, logical('\x01'), None, false),
         (C::Char('A'), caps, KeyA, logical('A'), Some("A"), false),
+        // Not on the keypad: falls through to the letter tables.
+        (C::Char('a'), keypad, KeyA, logical('a'), Some("a"), false),
+        (C::Char('Q'), keypad, KeyQ, logical('Q'), Some("Q"), true),
         (C::CapsLock, none, CapsLock, Key::CapsLock, None, false),
         (
             C::KeypadBegin,
