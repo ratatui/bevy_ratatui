@@ -1710,18 +1710,18 @@ dependencies = [
 
 [[package]]
 name = "bevy_terminal"
-version = "0.12.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9c4825e5e3f05de25cafb522e675fa7fe9d3c2c94e440c1617c2770a0e4dbb3"
+checksum = "03c4579b7a03745998c432b6edc65637ba5df166715aa2cffac82fa49238b8d7"
 dependencies = [
  "bevy",
 ]
 
 [[package]]
 name = "bevy_terminal_ratatui"
-version = "0.12.0"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7586485ce62c5a23b42370bf78a7cd396c7719506b7686ad892d4e865402283f"
+checksum = "e9cf6e982f6d528fccac524c2bbaea6f05d06df234288b0f1ab4d58dc42df1c1"
 dependencies = [
  "bevy",
  "bevy_terminal",
