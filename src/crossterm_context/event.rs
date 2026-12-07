@@ -117,9 +117,9 @@ pub struct TerminalModeFailed {
 
 /// The most reports one update reads, however fast the terminal sends (an unbracketed paste, a stuck
 /// key, a mouse storm); it bounds their count, not one report's size. Reports crossterm has already
-/// read wait, in order, for the next update; bytes still in the kernel wait for crossterm's next
-/// wake-up, which only new input brings. It is far more than a person sends in one frame, at about
-/// a microsecond per small report in release builds.
+/// read wait, in order, for the next update; on Unix, bytes still in the kernel may wait for
+/// crossterm's next wake-up, which only new input brings. It is far more than a person sends in
+/// one frame, at about a microsecond per small report in release builds.
 const MAX_REPORTS_PER_UPDATE: usize = 512;
 
 /// Passes `emit` the reports `next` has ready, at most [`MAX_REPORTS_PER_UPDATE`], ending after a
