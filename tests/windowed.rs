@@ -1490,6 +1490,39 @@ fn stale_cursor_is_cleared_and_change_detection_stays_quiet() {
         frames(&mut app, 1);
         assert_eq!(app.world().resource::<MouseCell>().0, None);
     }
+
+    // 13. A `+∞` size, alone or with an infinite inset, clears to `None` without a bogus hit.
+    for infinite_inset in [false, true] {
+        let mut app = hovered_ui_app();
+        app.configure_sets(PreUpdate, UiSystems::Focus.run_if(|| false));
+        let mut computed = app
+            .world_mut()
+            .query_filtered::<&mut ComputedNode, With<ImageNode>>()
+            .single_mut(app.world_mut())
+            .expect("computed node");
+        computed.size = Vec2::INFINITY;
+        if infinite_inset {
+            computed.padding.min_inset = Vec2::INFINITY;
+        }
+        frames(&mut app, 1);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
+    }
+
+    // 14. A viewport with one zero axis clears the cursor.
+    {
+        let mut app = hovered_ui_app();
+        app.configure_sets(PreUpdate, UiSystems::Focus.run_if(|| false));
+        app.world_mut()
+            .query::<&mut Camera>()
+            .single_mut(app.world_mut())
+            .expect("one camera")
+            .viewport = Some(Viewport {
+            physical_size: UVec2::new(640, 0),
+            ..default()
+        });
+        frames(&mut app, 1);
+        assert_eq!(app.world().resource::<MouseCell>().0, None);
+    }
 }
 
 #[test]

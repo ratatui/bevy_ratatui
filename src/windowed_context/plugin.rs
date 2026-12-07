@@ -302,10 +302,9 @@ fn track_cursor(
         let grid = texture.measured()?.grid();
         let view = view.as_deref()?;
 
-        // `content_box()` below asserts on a non-finite size.
+        // `content_box()` below asserts on a NaN or negative size; `+∞` reaches the span check.
         if !view.visibility.get()
-            || !view.computed.size().is_finite()
-            || view.computed.is_empty()
+            || !view.computed.size().cmpgt(Vec2::ZERO).all()
             || view.image.image != *texture.image()
             || view.image.color.is_fully_transparent()
         {
@@ -319,14 +318,14 @@ fn track_cursor(
 
         // Not `physical_viewport_rect()`: its `min + size` can overflow `u32`.
         let target_size = camera.physical_target_size()?;
-        let viewport_size = camera.physical_viewport_size()?;
-        if target_size.min_element() == 0 || viewport_size.min_element() == 0 {
+        if target_size.min_element() == 0 {
             return None;
         }
-        let viewport_origin = camera
-            .viewport
-            .as_ref()
-            .map_or(UVec2::ZERO, |v| v.physical_position);
+        // As `physical_viewport_size()`; a zero axis fails the half-open bounds below.
+        let (viewport_origin, viewport_size) = match &camera.viewport {
+            Some(viewport) => (viewport.physical_position, viewport.physical_size),
+            None => (UVec2::ZERO, target_size),
+        };
         let viewport_pos = window.physical_cursor_position()? - viewport_origin.as_vec2();
         if !viewport_pos.cmpge(Vec2::ZERO).all()
             || !viewport_pos.cmplt(viewport_size.as_vec2()).all()
@@ -342,9 +341,6 @@ fn track_cursor(
         let m = view.transform.matrix2;
         let (x, y) = (m.x_axis.as_dvec2(), m.y_axis.as_dvec2());
         let det = x.perp_dot(y);
-        if !det.is_finite() || det == 0.0 {
-            return None;
-        }
         let delta = viewport_pos.as_dvec2() - view.transform.translation.as_dvec2();
         let adj = DVec2::new(delta.perp_dot(y), x.perp_dot(delta));
 
@@ -353,7 +349,8 @@ fn track_cursor(
         let offset = (adj - min * det) * det.signum();
         let span = (content.max.as_dvec2() - min) * det.abs();
         // Enough: comparisons with NaN are false, and `0 <= offset < span` with a finite `span`
-        // rules out an infinite `offset` and a NaN, infinite, zero or negative extent.
+        // rules out an infinite `offset`, a NaN, infinite, zero or negative extent, and a zero,
+        // infinite or NaN `det`, which makes `span` zero, infinite or NaN.
         if !span.is_finite() || !offset.cmpge(DVec2::ZERO).all() || !offset.cmplt(span).all() {
             return None;
         }
