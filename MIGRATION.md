@@ -127,10 +127,10 @@ while the session is suspended or ended. `WindowedContext` still derefs to its
 ## Cargo features
 
 `keyboard` and `mouse` are folded into `crossterm`, which also turns on
-`bevy/std`. `std`, `async_executor`, `libm`, `critical-section` and the
-implicit `soft_ratatui` feature (from the old optional dependency) are removed.
+`bevy/std`. `std`, `async_executor`, `libm` and `critical-section` are removed.
 Building with neither `crossterm` nor `windowed` is a compile error. The crate
-now declares `rust-version = "1.97.1"` and depends on `ratatui` `0.30.1`.
+now declares `rust-version = "1.97.1"` and depends on `bevy` `0.20` and
+`ratatui` `0.30.1`.
 
 ```toml
 # before
@@ -161,8 +161,8 @@ restores the terminal itself, once and in order, when it is suspended, when the
 context drops, on `AppExit` and from a panic hook that starting a session
 installs (also under `panic = "abort"`). `EventPlugin` now reads terminal input
 only while a `CrosstermContext` session is active: with no context (for
-example, your own terminal setup), no messages are sent and Ctrl+C does not
-exit.
+example, your own terminal setup), no terminal messages are polled, so typing
+Ctrl+C is not handled by the plugin.
 
 ```rust,ignore
 // before
@@ -206,11 +206,12 @@ App::new().add_plugins((MinimalPlugins, TerminalPlugins.build().disable::<Termin
 `EmulationPolicy`, `Capability`, `Detected` and `Emulate` are removed, and so is
 `InputSet::CheckEmulation`; order against `InputSet::EmitBevy` or
 `InputSet::Post` instead, and delete code that only showed them. `InputSet` is
-now ordered around Bevy's `InputSystems` (`EmitBevy` before, `Post` after), so
-`ButtonInput` is ready in `Post`. Only `ReleaseKey` is left to configure. It
-keeps its four variants (`Immediate`, `Duration`, `FrameCount` and `OnNextKey`),
-but its default changed from a one-second `Duration` to `Immediate`, and
-`Duration` now uses real time (`Time<Real>`) rather than virtual `Time`.
+now ordered around Bevy's `InputSystems` in `PreUpdate` (`EmitBevy` before,
+`Post` after), so with `InputPlugin` installed `ButtonInput` is ready in `Post`.
+Only `ReleaseKey` is left to configure. It keeps its four variants (`Immediate`,
+`Duration`, `FrameCount` and `OnNextKey`), but its default changed from a
+one-second `Duration` to `Immediate`, and `Duration` now uses real time
+(`Time<Real>`) rather than virtual `Time`.
 
 ```rust,ignore
 // before
@@ -237,8 +238,9 @@ Behaviour you can notice without a compile error:
   changes that. Under the new default, a key held on a terminal without releases
   (for example xterm) turns off and on at each gap between repeats; use a
   `ReleaseKey::Duration` longer than the repeat delay for steady holds.
-  `Repeat` reports now emit `ButtonState::Pressed` with `repeat: true` instead
-  of synthetic release/repress pairs.
+  Forwarded `Repeat` reports now emit `ButtonState::Pressed` with `repeat: true`
+  instead of synthetic release/repress pairs, and `KeyboardInput::text` is
+  `None` on releases and Ctrl/Alt/Super/Hyper/Meta chords.
 - **Taps normally span two updates.** A press and release read in one poll
   arrive in two updates, so `ButtonInput` readers see the key down. Focus loss
   and bursts of more than 32 pending keys skip that staging; read `KeyMessage`
@@ -319,7 +321,8 @@ fn sys(context: Res<CrosstermContext>) -> Result {
     let _mouse = context.mode_enabled(TerminalMode::Mouse);
     if context.is_active() {
         // Ok(true) once on (including if already on); Ok(false) only for Kitty
-        // when support was not established. Errors while suspended or revoked.
+        // when support was not established. Errors while suspended or revoked,
+        // or if the probe or write fails.
         let _enabled: bool = context.enable_mode(TerminalMode::Kitty)?;
     }
     Ok(())
@@ -406,12 +409,13 @@ use bevy_ratatui::crossterm::event::{KeyCode, KeyEventKind};
 // after
 fn edit(mut keys: MessageReader<KeyMessage>, mut context: ResMut<CrosstermContext>) -> Result {
     // Press only: with the Kitty protocol, the terminal also reports the key's
-    // release, which would run the editor a second time. Drain the reader so
-    // later keys in the same poll do not carry over after resuming.
-    let open = keys.read().fold(false, |open, k| {
-        open || (k.kind == KeyEventKind::Press && k.code == KeyCode::Char('e'))
+    // release, which would run the editor a second time. Clear the reader to
+    // discard the rest of this update's messages before suspending.
+    let open = keys.read().any(|k| {
+        k.kind == KeyEventKind::Press && k.modifiers.is_empty() && k.code == KeyCode::Char('e')
     });
     if open {
+        keys.clear();
         context.suspend()?;
         let editor = std::process::Command::new("vi").status();
         context.resume()?; // resume even if the editor failed to start
@@ -515,14 +519,16 @@ App::new().add_systems(Startup, larger_text);
 
 Behaviour you can notice:
 
-- **The grid fits the camera.** It starts at 80×24 (not 100×50) and every frame
-  fills the viewport of the camera showing it (the whole window without a
-  viewport), at the window's scale factor times `UiScale`, instead of following
-  `WindowResized` (manual `backend_mut().resize(..)` and
-  `TerminalRenderConfig::raster.scale` are overwritten each frame). A texture
-  is shown only while measured and fitted to that viewport, so the first
-  frames, a replaced context (including `*context = WindowedContext::init()?`)
-  until refitted, and loading or failed measurement states are blank.
+- **The grid fits the camera.** It starts at 80×24 (not 100×50) and in
+  `PreUpdate`, once measured and while the viewport is visible, fills the
+  visible part of the camera's viewport (the whole window without a viewport),
+  at the window's scale factor times `UiScale`, instead of following
+  `WindowResized` (a minimized window keeps its grid; manual
+  `backend_mut().resize(..)` and `TerminalRenderConfig::raster.scale` are
+  overwritten each `PreUpdate`). A texture is shown only while measured and
+  fitted to that viewport, so the first frames, a replaced context (including
+  `*context = WindowedContext::init()?`) until refitted, and loading or failed
+  measurement states are blank.
 - **The camera.** The terminal is shown on Bevy UI's default camera if it is an
   active `Camera2d`/`Camera3d` on the primary window with room for a cell, else
   the highest-order such camera, else a fallback `Camera2d` the plugin spawns,
