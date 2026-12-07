@@ -95,17 +95,15 @@ impl RatatuiSource for WindowedContext {
     }
 }
 
-/// The UI node that displays the terminal texture, and whether the context was fitted to its
-/// camera since it was inserted: until then the texture holds the 80×24 grid it starts with.
-#[derive(Component, Default)]
-struct TerminalView {
-    fitted: bool,
-}
+/// The UI node that displays the terminal texture.
+#[derive(Component)]
+struct TerminalView;
 
-/// Forgets the fit of a context that is replaced or removed.
-fn unfit(_: On<Discard<WindowedContext>>, mut views: Query<&mut TerminalView>) {
-    for mut view in &mut views {
-        view.fitted = false;
+/// Forgets any fit an inserted context carries, as one removed and inserted again does.
+fn unfit(insert: On<Insert<WindowedContext>>, mut contexts: Query<&mut WindowedContext>) {
+    // The inserted value is on `insert.entity`; no match is no context to reset.
+    if let Ok(mut context) = contexts.get_mut(insert.entity) {
+        context.bypass_change_detection().fitted = false;
     }
 }
 
@@ -125,7 +123,7 @@ fn setup(
 ) -> Result {
     if view.is_empty() {
         commands.spawn((
-            TerminalView::default(),
+            TerminalView,
             ImageNode {
                 image_mode: NodeImageMode::Stretch,
                 ..default()
@@ -271,11 +269,10 @@ fn fit_to_window(
     window: Single<&Window, With<PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
     fitting: Single<(&TerminalTexture, &mut WindowedContext)>,
-    view: Single<(&mut TerminalView, &UiTargetCamera)>,
+    camera: Single<&UiTargetCamera, With<TerminalView>>,
     cameras: Query<&Camera>,
 ) {
     let (texture, mut context) = fitting.into_inner();
-    let (view, camera) = view.into_inner();
     let camera = cameras.get(camera.0).ok();
     // A minimized window has no size; keep the grid, and what is drawn in it, until it returns.
     let Some(grid) = fitted_grid(&window, ui_scale.as_deref(), camera, texture) else {
@@ -285,7 +282,7 @@ fn fit_to_window(
     if grid != context.backend().grid().size() {
         context.backend_mut().resize(grid.width, grid.height);
     }
-    view.map_unchanged(|view| &mut view.fitted).set_if_neq(true);
+    context.bypass_change_detection().fitted = true;
 }
 
 #[derive(QueryData)]
@@ -385,21 +382,16 @@ fn present(
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     ui_scale: Option<Res<UiScale>>,
     cameras: Query<&Camera>,
-    texture: Option<Single<&TerminalTexture, With<WindowedContext>>>,
-    view: Single<(
-        &TerminalView,
-        Option<&UiTargetCamera>,
-        &mut Node,
-        &mut ImageNode,
-    )>,
+    context: Option<Single<(&TerminalTexture, &WindowedContext)>>,
+    view: Single<(Option<&UiTargetCamera>, &mut Node, &mut ImageNode), With<TerminalView>>,
 ) {
-    let (view, camera, mut node, image) = view.into_inner();
+    let (camera, mut node, image) = view.into_inner();
     let camera = camera.and_then(|camera| cameras.get(camera.0).ok());
     let fit = |texture: &TerminalTexture| {
         fitted_grid(window.as_deref()?, ui_scale.as_deref(), camera, texture)
     };
     // None if not fitted since the context was inserted, or removed.
-    let texture = texture.as_deref().filter(|_| view.fitted);
+    let texture = context.and_then(|c| c.1.fitted.then_some(c.0));
     let (width, height, shown) = match texture.and_then(|t| Some((t, t.measured()?))) {
         Some((texture, geometry)) if Some(geometry.grid()) == fit(texture) => {
             let size = geometry.logical_size();

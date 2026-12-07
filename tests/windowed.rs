@@ -1673,6 +1673,82 @@ fn no_unfitted_frame_is_shown() {
     assert_eq!(view(&mut app).1, image(&mut app), "shown once fitted");
 }
 
+/// A context assigned through `ResMut`, or removed and inserted again, waits for a fit even where
+/// the 80×24 grid it holds is the very grid that fits: 640×384 pixels of 8×16 cells.
+#[test]
+fn a_new_or_reinserted_context_is_shown_only_after_a_fit_at_the_same_size() {
+    #[derive(Resource, Default)]
+    struct Shown(Vec<bool>);
+    let mut app = app();
+    window(&mut app, |window| {
+        window.resolution.set_physical_resolution(640, 384);
+    });
+    app.init_resource::<Shown>()
+        .add_systems(
+            PostStartup,
+            |mut config: Single<&mut TerminalRenderConfig, With<WindowedContext>>| {
+                config.sizing = TerminalSizing::Fixed {
+                    cell_size: Vec2::new(8.0, 16.0),
+                    font_size: 12.0,
+                };
+            },
+        )
+        // Frame 5: a fresh value assigned in place. Frame 8: the fitted value removed and inserted.
+        .add_systems(Update, |world: &mut World, mut frame: Local<u32>| {
+            *frame += 1;
+            if *frame == 5 {
+                *world.resource_mut::<WindowedContext>() =
+                    WindowedContext::init().expect("a context");
+            }
+            if *frame == 8 {
+                let context = world.remove_resource::<WindowedContext>();
+                world.insert_resource(context.expect("a context"));
+            }
+        })
+        .add_systems(
+            Last,
+            |view: Single<&ImageNode>,
+             texture: Single<&TerminalTexture, With<WindowedContext>>,
+             mut shown: ResMut<Shown>| {
+                shown.0.push(view.image == *texture.image());
+            },
+        );
+    frames(&mut app, 9);
+    assert_eq!(ready(&mut app).grid(), GridSize::new(80, 24));
+    let shown = &app.world().resource::<Shown>().0;
+    // Frames 4 to 9, counted from 1.
+    assert_eq!(
+        shown[3..],
+        [true, false, true, true, false, true],
+        "{shown:?}"
+    );
+}
+
+/// A draw in `PostUpdate` before `TerminalSystems::Sync`, as documented, is ordered against every
+/// system reading the context there. Strict detection on the whole schedule would also report
+/// conflicts between Bevy's and the renderer's own systems, so only those on the context count.
+#[test]
+fn a_documented_post_update_draw_is_unambiguous() {
+    let mut app = app();
+    app.add_systems(
+        PostUpdate,
+        (|mut context: ResMut<WindowedContext>| -> Result {
+            context.draw(|frame| frame.render_widget("late", frame.area()))?;
+            Ok(())
+        })
+        .before(TerminalSystems::Sync),
+    );
+    frames(&mut app, 4);
+    assert_eq!(view(&mut app).1, image(&mut app));
+    assert_eq!(first_row(&app).trim_end(), "late");
+    let context = app.world().component_id::<WindowedContext>();
+    let context = context.expect("a registered context");
+    let schedule = app.get_schedule(PostUpdate).expect("PostUpdate");
+    let conflicts = schedule.graph().conflicting_systems().iter();
+    let on_context = conflicts.filter(|(.., on)| on.contains(&context));
+    assert_eq!(on_context.count(), 0);
+}
+
 #[test]
 fn a_context_that_cannot_be_shown_is_an_error_naming_the_order() {
     let images: fn(&mut App) = |app| {
