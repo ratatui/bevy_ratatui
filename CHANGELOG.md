@@ -4,6 +4,63 @@ All notable changes to this project will be documented in this file.
 
 ## [unreleased]
 
+## [0.14.0](https://github.com/ratatui/bevy_ratatui/compare/v0.13.0...v0.14.0) - 2026-12-08
+
+Upgrading from 0.13? See the [0.13 → 0.14 migration guide](https://github.com/ratatui/bevy_ratatui/blob/v0.14.0/MIGRATION.md) (all snippets verified as doctests).
+
+**Highlights:** `TerminalPlugins` / `WindowedPlugins` choose the backend by plugin group while `RatatuiContext` draws through either; Bevy keyboard input is forwarded by default (`TerminalMousePlugin` opts into mouse capture and `MouseCell`); terminal sessions persist in place with `suspend()` / `resume()`, bracketed paste, and unified `TerminalMode` handling; and the `windowed` backend now renders on the GPU via `bevy_terminal_ratatui` 0.12.2.
+
+### Added
+
+- [**breaking**] the terminal context persists; suspend and resume its session in place ([#160](https://github.com/ratatui/bevy_ratatui/pull/160))
+- [**breaking**] Bevy input for both backends, with an opt-in TerminalMousePlugin ([#146](https://github.com/ratatui/bevy_ratatui/pull/146))
+- enable bracketed paste for terminal sessions ([#144](https://github.com/ratatui/bevy_ratatui/pull/144))
+- [**breaking**] choose the backend by plugin group, and draw through a backend-neutral RatatuiContext ([#143](https://github.com/ratatui/bevy_ratatui/pull/143))
+- [**breaking**] require backend feature, clean up manifest features, and test combinations in CI ([#128](https://github.com/ratatui/bevy_ratatui/pull/128))
+- create RatatuiContext in PreStartup and keep pre-existing context ([#126](https://github.com/ratatui/bevy_ratatui/pull/126))
+- [**breaking**] unify keyboard forwarding with same-frame taps and focus loss ([#16](https://github.com/ratatui/bevy_ratatui/pull/16)) ([#123](https://github.com/ratatui/bevy_ratatui/pull/123))
+- *(windowed)* add WindowedCursor, the terminal cell under the mouse ([#120](https://github.com/ratatui/bevy_ratatui/pull/120))
+- [**breaking**] replace soft_ratatui with bevy_terminal_ratatui in the windowed backend ([#119](https://github.com/ratatui/bevy_ratatui/pull/119))
+
+### Fixed
+
+- *(windowed)* hide the view while the texture is unmeasured ([#165](https://github.com/ratatui/bevy_ratatui/pull/165))
+- *(mouse)* show a press's cell in its update even under a flushed burst ([#158](https://github.com/ratatui/bevy_ratatui/pull/158))
+- *(crossterm)* restore the Windows console input mode exactly after a session ([#155](https://github.com/ratatui/bevy_ratatui/pull/155))
+- read at most 1024 terminal reports per update ([#154](https://github.com/ratatui/bevy_ratatui/pull/154))
+- [**breaking**] one owner decides each key hold's lifetime at its birth ([#153](https://github.com/ratatui/bevy_ratatui/pull/153))
+- *(windowed)* [**breaking**] follow camera changes, fit the camera viewport, never show the starting grid ([#152](https://github.com/ratatui/bevy_ratatui/pull/152))
+- [**breaking**] refuse a terminal session when stdout is not a terminal or both backends are added ([#151](https://github.com/ratatui/bevy_ratatui/pull/151))
+- [**breaking**] a stale terminal context cannot write a byte ([#148](https://github.com/ratatui/bevy_ratatui/pull/148))
+- write no cursor show from a stale context, and require one show per session ([#140](https://github.com/ratatui/bevy_ratatui/pull/140))
+- [**breaking**] make the terminal context the session ([#137](https://github.com/ratatui/bevy_ratatui/pull/137))
+- [**breaking**] keep keyboard holds independent, and drop EmulationPolicy ([#135](https://github.com/ratatui/bevy_ratatui/pull/135))
+- *(windowed)* map WindowedCursor from laid-out UI view and add WindowedSystems ([#127](https://github.com/ratatui/bevy_ratatui/pull/127))
+- [**breaking**] restore the terminal exactly once, in order ([#104](https://github.com/ratatui/bevy_ratatui/pull/104)) ([#122](https://github.com/ratatui/bevy_ratatui/pull/122))
+
+### Other
+
+- *(deps)* update bevy_terminal_ratatui to 0.12.2 ([#171](https://github.com/ratatui/bevy_ratatui/pull/171))
+- docs(readme), examples(bevy_keys): pre-0.14.0 polish ([#169](https://github.com/ratatui/bevy_ratatui/pull/169))
+- *(deps)* update bevy_terminal_ratatui to 0.12.1 ([#168](https://github.com/ratatui/bevy_ratatui/pull/168))
+- *(migration)* cover EventPlugin session requirement, 0.14 title, and recent windowed/input details ([#167](https://github.com/ratatui/bevy_ratatui/pull/167))
+- context-owned fit latch, build-time view spawn, unified cursor guards and character lookup pipeline ([#166](https://github.com/ratatui/bevy_ratatui/pull/166))
+- migration guide from 0.13, checked as doctests ([#157](https://github.com/ratatui/bevy_ratatui/pull/157))
+- one camera pass, perp_dot cursor inversion, exit run condition, LIFO teardown and stricter library lints ([#164](https://github.com/ratatui/bevy_ratatui/pull/164))
+- pure mouse transition, keys parsed once, session id as authority; fix mouse focus loss and fallback camera churn ([#163](https://github.com/ratatui/bevy_ratatui/pull/163))
+- one source of truth for session modes, camera choice by data, collected teardown results ([#162](https://github.com/ratatui/bevy_ratatui/pull/162))
+- plain mouse masks, one context-setup helper, one keyboard output path ([#161](https://github.com/ratatui/bevy_ratatui/pull/161))
+- [**breaking**] one terminal-mode API: mode_enabled and enable_mode ([#156](https://github.com/ratatui/bevy_ratatui/pull/156))
+- *(pty)* per-session retry checks, one termios verdict, no stale_leak ([#150](https://github.com/ratatui/bevy_ratatui/pull/150))
+- gate MSRV and OS feature sets, the packaged examples, and library panics ([#149](https://github.com/ratatui/bevy_ratatui/pull/149))
+- [**breaking**] one owner for terminal session modes, and a smaller input layer ([#147](https://github.com/ratatui/bevy_ratatui/pull/147))
+- check restored termios from inside the PTY child, and run the PTY suite on macOS ([#138](https://github.com/ratatui/bevy_ratatui/pull/138))
+- use run conditions, set_if_neq, and one session helper ([#134](https://github.com/ratatui/bevy_ratatui/pull/134))
+- drop tests and examples that check upstream crates, and read input in Update ([#133](https://github.com/ratatui/bevy_ratatui/pull/133))
+- trim and simplify doc comments, comments, and READMEs ([#132](https://github.com/ratatui/bevy_ratatui/pull/132))
+- declare MSRV, test terminal-only builds, and run tests on macOS and Windows ([#131](https://github.com/ratatui/bevy_ratatui/pull/131))
+- document single-draw rule and multi-system composition ([#129](https://github.com/ratatui/bevy_ratatui/pull/129))
+
 ## [0.13.0](https://github.com/ratatui/bevy_ratatui/compare/v0.12.0...v0.13.0) - 2026-10-12
 
 ### Other
