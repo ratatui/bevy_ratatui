@@ -21,7 +21,7 @@ features = ["windowed"]
 [dependencies]
 bevy = { version = "0.20.0", default-features = false }
 ratatui = { version = "0.30.1", default-features = false }
-bevy_terminal_ratatui = { version = "0.12.1", default-features = false, optional = true }
+bevy_terminal_ratatui = { version = "0.12.2", default-features = false, optional = true }
 
 # Saves and restores the console input mode around raw mode (crossterm's own dependency).
 [target.'cfg(windows)'.dependencies]
